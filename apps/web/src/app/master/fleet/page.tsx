@@ -1,0 +1,809 @@
+"use client";
+
+import * as React from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { AlertCircle, Edit3, Plus, RefreshCw } from "lucide-react";
+import {
+  ApiClientError,
+  createFleetCard,
+  createRentalVendor,
+  createVehicle,
+  createVehicleDocument,
+  getFleetCards,
+  getPools,
+  getRentalVendors,
+  getVehicleDocuments,
+  getVehicles,
+  updateVehicle,
+  upsertCustomFieldValues,
+} from "@/lib/api";
+import type {
+  CustomFieldDef,
+  FleetCard,
+  Pool,
+  RentalVendor,
+  Vehicle,
+  VehicleCategory,
+  VehicleDocument,
+} from "@/lib/types";
+import { formatCurrencyIDR, formatNumberID } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { DataTable } from "@/components/ui/DataTable";
+import { DrawerModal } from "@/components/ui/DrawerModal";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
+import {
+  DynamicFieldRenderer,
+  validateDynamicFields,
+} from "@/components/domain/DynamicFieldRenderer";
+
+type TabKey = "vehicles" | "documents" | "cards" | "vendors";
+
+function daysUntil(dateStr: string): number {
+  const target = new Date(`${dateStr}T00:00:00`).getTime();
+  const today = new Date().setHours(0, 0, 0, 0);
+  return Math.ceil((target - today) / 86400000);
+}
+
+function FleetMasterContent() {
+  const { can } = useRole();
+  const canEdit = can("action:edit_master");
+
+  const [tab, setTab] = React.useState<TabKey>("vehicles");
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [pools, setPools] = React.useState<Pool[]>([]);
+  const [vendors, setVendors] = React.useState<RentalVendor[]>([]);
+  const [docs, setDocs] = React.useState<Array<VehicleDocument & { plate: string }>>([]);
+  const [cards, setCards] = React.useState<FleetCard[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+
+  // Vehicle modal state
+  const [vehModal, setVehModal] = React.useState(false);
+  const [editingVeh, setEditingVeh] = React.useState<Vehicle | null>(null);
+  const [plate, setPlate] = React.useState("");
+  const [brand, setBrand] = React.useState("");
+  const [model, setModel] = React.useState("");
+  const [category, setCategory] = React.useState<VehicleCategory>("MPV");
+  const [ownership, setOwnership] = React.useState<"OWNED" | "RENTED">("OWNED");
+  const [vehPoolId, setVehPoolId] = React.useState("");
+  const [vehVendorId, setVehVendorId] = React.useState("");
+  const [contractEnd, setContractEnd] = React.useState("");
+  const [vehStatus, setVehStatus] = React.useState("AVAILABLE");
+  const [allowPersonal, setAllowPersonal] = React.useState(true);
+  const [allowExternal, setAllowExternal] = React.useState(true);
+  const [cfValues, setCfValues] = React.useState<Record<string, unknown>>({});
+  const [cfDefs, setCfDefs] = React.useState<CustomFieldDef[]>([]);
+  const [cfErrors, setCfErrors] = React.useState<Record<string, string>>({});
+
+  // Document modal state
+  const [docModal, setDocModal] = React.useState(false);
+  const [docVehId, setDocVehId] = React.useState("");
+  const [docType, setDocType] = React.useState<VehicleDocument["doc_type"]>("STNK_ANNUAL");
+  const [docNo, setDocNo] = React.useState("");
+  const [docExpiry, setDocExpiry] = React.useState("");
+  const [docCost, setDocCost] = React.useState("0");
+
+  // Card modal state
+  const [cardModal, setCardModal] = React.useState(false);
+  const [cardVehId, setCardVehId] = React.useState("");
+  const [cardType, setCardType] = React.useState<"ETOLL" | "FUEL_CARD">("ETOLL");
+  const [cardNo, setCardNo] = React.useState("");
+  const [cardProvider, setCardProvider] = React.useState("Mandiri E-Money");
+  const [cardBalance, setCardBalance] = React.useState("0");
+
+  // Vendor modal state
+  const [vendorModal, setVendorModal] = React.useState(false);
+  const [vendorName, setVendorName] = React.useState("");
+  const [vendorPic, setVendorPic] = React.useState("");
+  const [vendorPhone, setVendorPhone] = React.useState("");
+
+  const [saving, setSaving] = React.useState(false);
+  const [formError, setFormError] = React.useState<string | null>(null);
+
+  const loadAll = React.useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const [vehRes, poolList, vendorList, cardList] = await Promise.all([
+        getVehicles({ limit: 100 }),
+        getPools(),
+        getRentalVendors(),
+        getFleetCards(),
+      ]);
+      setVehicles(vehRes.items);
+      setPools(poolList);
+      setVendors(vendorList);
+      setCards(cardList);
+
+      const docArrays = await Promise.all(
+        vehRes.items.map((v) =>
+          getVehicleDocuments(v.id)
+            .then((arr) => arr.map((d) => ({ ...d, plate: v.plate_number })))
+            .catch(() => [])
+        )
+      );
+      setDocs(docArrays.flat().sort((a, b) => a.expiry_date.localeCompare(b.expiry_date)));
+    } catch (err) {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat master armada.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const vehMap = React.useMemo(() => new Map(vehicles.map((v) => [v.id, v.plate_number])), [vehicles]);
+  const poolMap = React.useMemo(() => new Map(pools.map((p) => [p.id, p.code])), [pools]);
+  const vendorMap = React.useMemo(() => new Map(vendors.map((v) => [v.id, v.name])), [vendors]);
+
+  const openCreateVehicle = () => {
+    setEditingVeh(null);
+    setPlate("");
+    setBrand("");
+    setModel("");
+    setCategory("MPV");
+    setOwnership("OWNED");
+    setVehPoolId(pools[0]?.id ?? "");
+    setVehVendorId("");
+    setContractEnd("");
+    setVehStatus("AVAILABLE");
+    setAllowPersonal(true);
+    setAllowExternal(true);
+    setFormError(null);
+    setVehModal(true);
+  };
+
+  const openEditVehicle = (v: Vehicle) => {
+    setEditingVeh(v);
+    setPlate(v.plate_number);
+    setBrand(v.brand);
+    setModel(v.model);
+    setCategory(v.category);
+    setOwnership(v.ownership_type);
+    setVehPoolId(v.current_pool_id ?? "");
+    setVehVendorId(v.vendor_id ?? "");
+    setContractEnd(v.contract_end_date ?? "");
+    setVehStatus(v.status);
+    setAllowPersonal(v.allow_personal_trip);
+    setAllowExternal(v.allow_external_driver);
+    setFormError(null);
+    setVehModal(true);
+  };
+
+  const saveVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs = validateDynamicFields(cfDefs, cfValues);
+    if (Object.keys(errs).length > 0) {
+      setCfErrors(errs);
+      return;
+    }
+    setCfErrors({});
+    setSaving(true);
+    setFormError(null);
+    try {
+      let savedId = editingVeh?.id;
+      if (editingVeh) {
+        await updateVehicle(editingVeh.id, {
+          current_pool_id: vehPoolId || null,
+          status: vehStatus,
+          vendor_id: vehVendorId || null,
+          contract_end_date: contractEnd || null,
+          allow_personal_trip: allowPersonal,
+          allow_external_driver: allowExternal,
+        });
+      } else {
+        const created = await createVehicle({
+          plate_number: plate.trim().toUpperCase(),
+          brand: brand.trim(),
+          model: model.trim(),
+          category,
+          ownership_type: ownership,
+          current_pool_id: vehPoolId || null,
+          vendor_id: ownership === "RENTED" && vehVendorId ? vehVendorId : null,
+          contract_end_date: ownership === "RENTED" && contractEnd ? contractEnd : null,
+          status: vehStatus,
+          allow_personal_trip: allowPersonal,
+          allow_external_driver: allowExternal,
+        });
+        savedId = created.id;
+      }
+      if (savedId && cfDefs.length > 0 && Object.keys(cfValues).length > 0) {
+        await upsertCustomFieldValues("VEHICLE", savedId, cfValues).catch(() => {});
+      }
+      setCfValues({});
+      setVehModal(false);
+      await loadAll();
+    } catch (err) {
+      setFormError(err instanceof ApiClientError ? `[${err.code}] ${err.message}` : "Gagal menyimpan kendaraan.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docVehId || !docExpiry) {
+      setFormError("Kendaraan dan tanggal jatuh tempo wajib diisi.");
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      await createVehicleDocument(docVehId, {
+        doc_type: docType,
+        doc_number: docNo.trim() || undefined,
+        expiry_date: docExpiry,
+        cost_amount: Number(docCost) || 0,
+      });
+      setDocModal(false);
+      await loadAll();
+    } catch (err) {
+      setFormError(err instanceof ApiClientError ? `[${err.code}] ${err.message}` : "Gagal menyimpan dokumen.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFormError(null);
+    try {
+      await createFleetCard({
+        vehicle_id: cardVehId || undefined,
+        card_type: cardType,
+        card_number: cardNo.trim(),
+        provider: cardProvider.trim() || undefined,
+        last_balance: Number(cardBalance) || 0,
+      });
+      setCardModal(false);
+      await loadAll();
+    } catch (err) {
+      setFormError(err instanceof ApiClientError ? `[${err.code}] ${err.message}` : "Gagal menyimpan kartu.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveVendor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFormError(null);
+    try {
+      await createRentalVendor({
+        name: vendorName.trim(),
+        pic_name: vendorPic.trim() || undefined,
+        pic_phone: vendorPhone.trim() || undefined,
+      });
+      setVendorModal(false);
+      await loadAll();
+    } catch (err) {
+      setFormError(err instanceof ApiClientError ? `[${err.code}] ${err.message}` : "Gagal menyimpan vendor.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const vehicleColumns = React.useMemo<ColumnDef<Vehicle, unknown>[]>(
+    () => [
+      {
+        accessorKey: "plate_number",
+        header: "Plat",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs font-bold tabular-nums">{row.original.plate_number}</span>
+        ),
+      },
+      {
+        accessorKey: "model",
+        header: "Unit",
+        cell: ({ row }) => `${row.original.brand} ${row.original.model} (${row.original.category})`,
+      },
+      {
+        accessorKey: "ownership_type",
+        header: "Tipe",
+        cell: ({ row }) => <StatusBadge status={row.original.ownership_type} showDot={false} />,
+      },
+      {
+        id: "pool",
+        header: "Pool",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.current_pool_id ? poolMap.get(row.original.current_pool_id) ?? "-" : "-",
+      },
+      {
+        accessorKey: "current_odometer_km",
+        header: "Odometer",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs tabular-nums">
+            {formatNumberID(row.original.current_odometer_km)} km
+          </span>
+        ),
+      },
+      {
+        id: "vendor",
+        header: "Vendor / Kontrak",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.ownership_type === "RENTED"
+            ? `${row.original.vendor_id ? vendorMap.get(row.original.vendor_id) ?? "-" : "-"} (${row.original.contract_end_date || "-"})`
+            : "-",
+      },
+      {
+        accessorKey: "status",
+        header: "Status",
+        cell: ({ row }) => <StatusBadge status={row.original.status} />,
+      },
+      {
+        id: "actions",
+        header: "Aksi",
+        enableSorting: false,
+        cell: ({ row }) =>
+          canEdit ? (
+            <Button size="sm" variant="ghost" onClick={() => openEditVehicle(row.original)}>
+              <Edit3 className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-subtle">Read-only</span>
+          ),
+      },
+    ],
+    [canEdit, poolMap, vendorMap]
+  );
+
+  const docColumns = React.useMemo<ColumnDef<VehicleDocument & { plate: string }, unknown>[]>(
+    () => [
+      {
+        accessorKey: "plate",
+        header: "Unit",
+        cell: ({ row }) => <span className="font-mono text-xs font-bold tabular-nums">{row.original.plate}</span>,
+      },
+      { accessorKey: "doc_type", header: "Jenis Dokumen" },
+      {
+        accessorKey: "doc_number",
+        header: "No. Dokumen",
+        cell: ({ row }) => <span className="font-mono text-xs">{row.original.doc_number || "-"}</span>,
+      },
+      {
+        accessorKey: "expiry_date",
+        header: "Jatuh Tempo",
+        cell: ({ row }) => <span className="font-mono text-xs tabular-nums">{row.original.expiry_date}</span>,
+      },
+      {
+        id: "due_status",
+        header: "Status Tempo",
+        enableSorting: false,
+        cell: ({ row }) => {
+          const left = daysUntil(row.original.expiry_date);
+          if (left < 0) return <StatusBadge status="OVERDUE" label="Lewat Tempo" />;
+          if (left <= 30) return <StatusBadge status="DUE_SOON" label={`H-${left}`} />;
+          return <StatusBadge status="AVAILABLE" label="Aman" />;
+        },
+      },
+      {
+        accessorKey: "cost_amount",
+        header: "Biaya",
+        cell: ({ row }) => <span className="tabular-nums text-xs">{formatCurrencyIDR(row.original.cost_amount)}</span>,
+      },
+    ],
+    []
+  );
+
+  const cardColumns = React.useMemo<ColumnDef<FleetCard, unknown>[]>(
+    () => [
+      {
+        accessorKey: "card_number",
+        header: "Nomor Kartu",
+        cell: ({ row }) => <span className="font-mono text-xs font-semibold tabular-nums">{row.original.card_number}</span>,
+      },
+      { accessorKey: "card_type", header: "Tipe" },
+      {
+        accessorKey: "provider",
+        header: "Provider",
+        cell: ({ row }) => row.original.provider || "-",
+      },
+      {
+        id: "veh",
+        header: "Unit Terkait",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.vehicle_id ? (
+            <span className="font-mono text-xs tabular-nums">{vehMap.get(row.original.vehicle_id) ?? "-"}</span>
+          ) : (
+            "-"
+          ),
+      },
+      {
+        accessorKey: "last_balance",
+        header: "Saldo Terakhir",
+        cell: ({ row }) => <span className="font-mono text-xs font-semibold tabular-nums">{formatCurrencyIDR(row.original.last_balance)}</span>,
+      },
+    ],
+    [vehMap]
+  );
+
+  const vendorColumns = React.useMemo<ColumnDef<RentalVendor, unknown>[]>(
+    () => [
+      {
+        accessorKey: "name",
+        header: "Nama Vendor",
+        cell: ({ row }) => <span className="font-medium text-foreground">{row.original.name}</span>,
+      },
+      {
+        accessorKey: "pic_name",
+        header: "PIC",
+        cell: ({ row }) => row.original.pic_name || "-",
+      },
+      {
+        accessorKey: "pic_phone",
+        header: "Telepon PIC",
+        cell: ({ row }) => <span className="font-mono text-xs tabular-nums">{row.original.pic_phone || "-"}</span>,
+      },
+      {
+        accessorKey: "emergency_phone",
+        header: "Darurat",
+        cell: ({ row }) => <span className="font-mono text-xs tabular-nums">{row.original.emergency_phone || "-"}</span>,
+      },
+      {
+        accessorKey: "is_active",
+        header: "Status",
+        cell: ({ row }) => <StatusBadge status={row.original.is_active ? "ACTIVE" : "INACTIVE"} />,
+      },
+    ],
+    []
+  );
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-heading text-xl font-semibold text-foreground">
+            Master Armada, Dokumen & Vendor
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Kelola unit OWNED/RENTED, dokumen STNK/KIR/Asuransi, kartu E-Toll/BBM, dan vendor rental.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={loadAll} disabled={loading}>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Muat Ulang
+          </Button>
+          {canEdit && tab === "vehicles" && (
+            <Button size="sm" variant="accent" onClick={openCreateVehicle}>
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Unit
+            </Button>
+          )}
+          {canEdit && tab === "documents" && (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => {
+                setDocVehId(vehicles[0]?.id ?? "");
+                setDocNo("");
+                setDocExpiry("");
+                setDocCost("0");
+                setFormError(null);
+                setDocModal(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Dokumen
+            </Button>
+          )}
+          {canEdit && tab === "cards" && (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => {
+                setCardVehId(vehicles[0]?.id ?? "");
+                setCardNo("");
+                setCardBalance("0");
+                setFormError(null);
+                setCardModal(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Kartu
+            </Button>
+          )}
+          {canEdit && tab === "vendors" && (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => {
+                setVendorName("");
+                setVendorPic("");
+                setVendorPhone("");
+                setFormError(null);
+                setVendorModal(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Vendor
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-border pb-2">
+        {(
+          [
+            ["vehicles", `Unit Kendaraan (${vehicles.length})`],
+            ["documents", `Dokumen Legal (${docs.length})`],
+            ["cards", `Kartu Armada (${cards.length})`],
+            ["vendors", `Vendor Rental (${vendors.length})`],
+          ] as Array<[TabKey, string]>
+        ).map(([k, label]) => (
+          <Button
+            key={k}
+            size="sm"
+            variant={tab === k ? "default" : "ghost"}
+            onClick={() => setTab(k)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {errorMsg && (
+        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {tab === "vehicles" && <DataTable columns={vehicleColumns} data={vehicles} loading={loading} />}
+      {tab === "documents" && <DataTable columns={docColumns} data={docs} loading={loading} emptyMessage="Belum ada dokumen legal tercatat." />}
+      {tab === "cards" && <DataTable columns={cardColumns} data={cards} loading={loading} emptyMessage="Belum ada kartu E-Toll / BBM." />}
+      {tab === "vendors" && <DataTable columns={vendorColumns} data={vendors} loading={loading} emptyMessage="Belum ada vendor rental." />}
+
+      {/* Vehicle Drawer */}
+      <DrawerModal
+        open={vehModal}
+        onClose={() => setVehModal(false)}
+        title={editingVeh ? `Edit ${editingVeh.plate_number}` : "Tambah Unit Kendaraan"}
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setVehModal(false)}>Batal</Button>
+            <Button type="submit" form="master-veh-form" disabled={saving}>
+              {saving ? "Menyimpan..." : "Simpan"}
+            </Button>
+          </>
+        }
+      >
+        <form id="master-veh-form" onSubmit={saveVehicle} className="space-y-3.5">
+          {formError && <p className="rounded bg-status-overdue-soft p-2.5 text-xs text-status-overdue">{formError}</p>}
+          {!editingVeh && (
+            <>
+              <div className="space-y-1">
+                <Label>Plat Nomor</Label>
+                <Input value={plate} onChange={(e) => setPlate(e.target.value)} placeholder="D 2026 SYG" required />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Merek</Label>
+                  <Input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Toyota" required />
+                </div>
+                <div className="space-y-1">
+                  <Label>Model</Label>
+                  <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Innova Zenix" required />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Kategori</Label>
+                  <Select value={category} onChange={(e) => setCategory(e.target.value as VehicleCategory)}>
+                    {["MPV", "SUV", "SEDAN", "PICKUP", "BOX", "MOTORCYCLE", "EV"].map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Kepemilikan</Label>
+                  <Select value={ownership} onChange={(e) => setOwnership(e.target.value as "OWNED" | "RENTED")}>
+                    <option value="OWNED">OWNED</option>
+                    <option value="RENTED">RENTED</option>
+                  </Select>
+                </div>
+              </div>
+            </>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>Pool</Label>
+              <Select value={vehPoolId} onChange={(e) => setVehPoolId(e.target.value)}>
+                <option value="">-- Pilih Pool --</option>
+                {pools.map((p) => (
+                  <option key={p.id} value={p.id}>{p.code}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label>Status</Label>
+              <Select value={vehStatus} onChange={(e) => setVehStatus(e.target.value)}>
+                {["AVAILABLE", "DUE_SOON", "BOOKED", "IN_USE", "MAINTENANCE", "OVERDUE", "OUT_OF_SERVICE"].map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          {ownership === "RENTED" && (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Vendor Rental</Label>
+                <Select value={vehVendorId} onChange={(e) => setVehVendorId(e.target.value)}>
+                  <option value="">-- Pilih Vendor --</option>
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>{v.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>Akhir Kontrak</Label>
+                <Input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} />
+              </div>
+            </div>
+          )}
+          <div className="space-y-2 pt-1 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={allowPersonal} onChange={(e) => setAllowPersonal(e.target.checked)} className="h-4 w-4 accent-primary" />
+              Izinkan perjalanan PRIBADI
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={allowExternal} onChange={(e) => setAllowExternal(e.target.checked)} className="h-4 w-4 accent-primary" />
+              Izinkan EXTERNAL_DRIVER
+            </label>
+          </div>
+          <DynamicFieldRenderer
+            entityType="VEHICLE"
+            entityId={editingVeh?.id}
+            values={cfValues}
+            onChange={setCfValues}
+            onDefsLoaded={setCfDefs}
+            errors={cfErrors}
+          />
+        </form>
+      </DrawerModal>
+
+      {/* Document Drawer */}
+      <DrawerModal
+        open={docModal}
+        onClose={() => setDocModal(false)}
+        title="Tambah Dokumen Legal"
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDocModal(false)}>Batal</Button>
+            <Button type="submit" form="master-doc-form" disabled={saving}>Simpan</Button>
+          </>
+        }
+      >
+        <form id="master-doc-form" onSubmit={saveDoc} className="space-y-3.5">
+          {formError && <p className="rounded bg-status-overdue-soft p-2.5 text-xs text-status-overdue">{formError}</p>}
+          <div className="space-y-1">
+            <Label>Kendaraan</Label>
+            <Select value={docVehId} onChange={(e) => setDocVehId(e.target.value)} required>
+              {vehicles.map((v) => <option key={v.id} value={v.id}>{v.plate_number} — {v.model}</option>)}
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label>Jenis Dokumen</Label>
+            <Select value={docType} onChange={(e) => setDocType(e.target.value as VehicleDocument["doc_type"])}>
+              {["STNK_ANNUAL", "STNK_5YEAR", "KIR", "INSURANCE", "TAX", "CONTRACT"].map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label>Nomor Dokumen</Label>
+            <Input value={docNo} onChange={(e) => setDocNo(e.target.value)} placeholder="STNK-..." />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>Tanggal Jatuh Tempo</Label>
+              <Input type="date" value={docExpiry} onChange={(e) => setDocExpiry(e.target.value)} required />
+            </div>
+            <div className="space-y-1">
+              <Label>Biaya (Rp)</Label>
+              <Input type="number" min={0} className="font-mono tabular-nums" value={docCost} onChange={(e) => setDocCost(e.target.value)} />
+            </div>
+          </div>
+        </form>
+      </DrawerModal>
+
+      {/* Fleet Card Drawer */}
+      <DrawerModal
+        open={cardModal}
+        onClose={() => setCardModal(false)}
+        title="Tambah Kartu Armada"
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCardModal(false)}>Batal</Button>
+            <Button type="submit" form="master-card-form" disabled={saving}>Simpan</Button>
+          </>
+        }
+      >
+        <form id="master-card-form" onSubmit={saveCard} className="space-y-3.5">
+          {formError && <p className="rounded bg-status-overdue-soft p-2.5 text-xs text-status-overdue">{formError}</p>}
+          <div className="space-y-1">
+            <Label>Tipe Kartu</Label>
+            <Select value={cardType} onChange={(e) => setCardType(e.target.value as "ETOLL" | "FUEL_CARD")}>
+              <option value="ETOLL">ETOLL</option>
+              <option value="FUEL_CARD">FUEL_CARD</option>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label>Nomor Kartu</Label>
+            <Input className="font-mono tabular-nums" value={cardNo} onChange={(e) => setCardNo(e.target.value)} required />
+          </div>
+          <div className="space-y-1">
+            <Label>Provider</Label>
+            <Input value={cardProvider} onChange={(e) => setCardProvider(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>Unit Terkait</Label>
+              <Select value={cardVehId} onChange={(e) => setCardVehId(e.target.value)}>
+                <option value="">-- Tidak Terikat --</option>
+                {vehicles.map((v) => <option key={v.id} value={v.id}>{v.plate_number}</option>)}
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label>Saldo Awal (Rp)</Label>
+              <Input type="number" min={0} className="font-mono tabular-nums" value={cardBalance} onChange={(e) => setCardBalance(e.target.value)} />
+            </div>
+          </div>
+        </form>
+      </DrawerModal>
+
+      {/* Vendor Drawer */}
+      <DrawerModal
+        open={vendorModal}
+        onClose={() => setVendorModal(false)}
+        title="Tambah Vendor Rental"
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setVendorModal(false)}>Batal</Button>
+            <Button type="submit" form="master-vendor-form" disabled={saving}>Simpan</Button>
+          </>
+        }
+      >
+        <form id="master-vendor-form" onSubmit={saveVendor} className="space-y-3.5">
+          {formError && <p className="rounded bg-status-overdue-soft p-2.5 text-xs text-status-overdue">{formError}</p>}
+          <div className="space-y-1">
+            <Label>Nama Vendor</Label>
+            <Input value={vendorName} onChange={(e) => setVendorName(e.target.value)} required />
+          </div>
+          <div className="space-y-1">
+            <Label>Nama PIC</Label>
+            <Input value={vendorPic} onChange={(e) => setVendorPic(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label>Telepon PIC</Label>
+            <Input value={vendorPhone} onChange={(e) => setVendorPhone(e.target.value)} />
+          </div>
+        </form>
+      </DrawerModal>
+    </div>
+  );
+}
+
+export default function MasterFleetPage() {
+  return (
+    <RouteGuard permission="view:master">
+      <FleetMasterContent />
+    </RouteGuard>
+  );
+}

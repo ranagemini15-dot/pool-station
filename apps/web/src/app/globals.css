@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Neutral & Surface Palette — docs/DESIGN.md Section 2A */
+    --background: 210 40% 98%;          /* #F8FAFC Slate 50 (bg-canvas) */
+    --foreground: 222 47% 11%;          /* #0F172A Slate 900 (text-primary) */
+
+    --card: 0 0% 100%;                  /* #FFFFFF (bg-surface) */
+    --card-foreground: 222 47% 11%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+
+    --primary: 217 33% 17%;             /* #1E293B Slate 800 (brand-primary) */
+    --primary-foreground: 0 0% 100%;
+
+    --brand-accent: 221 83% 53%;        /* #2563EB Blue 600 (brand-accent) */
+    --brand-accent-foreground: 0 0% 100%;
+
+    --secondary: 210 40% 96%;           /* #F1F5F9 Slate 100 (bg-subtle) */
+    --secondary-foreground: 222 47% 11%;
+
+    --muted: 210 40% 96%;               /* #F1F5F9 Slate 100 */
+    --muted-foreground: 215 19% 35%;    /* #475569 Slate 600 (text-secondary) */
+
+    --text-subtle: 215 20% 65%;         /* #94A3B8 Slate 400 (text-muted) */
+
+    --accent: 214 95% 95%;
+    --accent-foreground: 221 83% 45%;
+
+    --destructive: 0 84% 60%;           /* #EF4444 Rose */
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 214 32% 91%;              /* #E2E8F0 Slate 200 (border-default) */
+    --input: 214 32% 87%;
+    --ring: 221 83% 53%;                /* Blue 600 focus ring */
+
+    --radius: 0.5rem;                   /* 8px rounded-lg */
+
+    /* Semantic Status Colors — docs/DESIGN.md Section 2B */
+    --status-available: 160 84% 39%;         /* #10B981 Emerald */
+    --status-available-soft: 152 81% 96%;    /* #ECFDF5 */
+
+    --status-due-soon: 38 92% 45%;           /* #F59E0B Amber */
+    --status-due-soon-soft: 48 100% 96%;     /* #FFFBEB */
+
+    --status-booked: 217 91% 60%;            /* #3B82F6 Blue */
+    --status-booked-soft: 214 100% 97%;      /* #EFF6FF */
+
+    --status-maintenance: 25 95% 53%;        /* #F97316 Orange */
+    --status-maintenance-soft: 34 100% 96%;  /* #FFF7ED */
+
+    --status-overdue: 0 84% 60%;             /* #EF4444 Rose */
+    --status-overdue-soft: 0 86% 97%;        /* #FEF2F2 */
+
+    --status-out-of-service: 215 16% 47%;    /* #64748B Slate */
+    --status-out-of-service-soft: 210 40% 96%; /* #F1F5F9 */
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply font-heading tracking-tight;
+  }
+}
+
+@layer utilities {
+  /* Diagonal hatched tail for 30-minute booking buffer zone on Gantt timeline */
+  .bg-buffer-hatch {
+    background-image: repeating-linear-gradient(
+      -45deg,
+      hsl(var(--status-booked) / 0.14),
+      hsl(var(--status-booked) / 0.14) 4px,
+      hsl(var(--card)) 4px,
+      hsl(var(--card)) 8px
+    );
+  }
+}
+
+/* Crisp subtle scrollbars for Gantt Board & tables */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: hsl(var(--muted));
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--text-subtle));
+}

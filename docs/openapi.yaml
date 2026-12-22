@@ -1,0 +1,2616 @@
+openapi: 3.0.3
+info:
+  title: Pool Station REST API
+  version: 2.6.0
+  description: >-
+    Kontrak resmi REST API Pool Station Enterprise (PRD v2.6 & DESIGN.md v2.6)
+    berbasis PostgreSQL 16 + PostGIS 3.7.0 dengan total 43 tabel ber-RLS
+    multi-tenant: 23 tabel inti (000001) + 9 tabel enterprise sys_ (000003) +
+    11 tabel adaptasi Fleetio (000004). Mencakup seluruh endpoint inti dan
+    Gelombang 1 Enterprise (RBAC 3D Scopes, Delegations, Sessions & Kiosk Tokens,
+    Dynamic References, Custom Fields, Integration Connectors, Inbound/Outbound
+    Webhooks + Delivery Logs/Replay, Issue Triage, dan Work Order Items).
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local Development (Windows)
+
+tags:
+  - name: Health
+    description: Pemeriksaan kesehatan API dan koneksi database
+  - name: Auth & System
+    description: Autentikasi JWT, kebijakan tenant, dan master pool PostGIS
+  - name: RBAC 3D & Sessions
+    description: Data scope/record set, delegasi Plt/Acting, sesi aktif, dan Kiosk Device Token
+  - name: Dynamic Master & Custom Fields
+    description: Referensi dropdown dinamis dan definisi/nilai custom field per tenant
+  - name: Integration Hub & Webhooks
+    description: Konektor eksternal (HRIS/ERP/WA/GPS/SSO), webhooks inbound/outbound, delivery logs & replay
+  - name: HRIS & Employees
+    description: Master karyawan, ketersediaan supir internal, dan webhook HRIS
+  - name: Fleet
+    description: Kendaraan OWNED/RENTED, unit pengganti, vendor, dokumen legal, dan kartu E-Toll/BBM
+  - name: Bookings
+    description: Pemesanan anti-bentrok 3 arah, break-glass emergency, approval, dan swap unit
+  - name: Issue Triage
+    description: Backlog temuan lapangan/inspeksi/DTC/recall terpisah dari Work Order
+  - name: Operations & Maintenance
+    description: Template inspeksi dinamis, QR check-out/in, biaya perjalanan, Work Orders & line items, insiden, dan E-TLE
+  - name: Geolocation
+    description: Geofence PostGIS, ingest telemetri GPS, lokasi unit, dan alerts
+  - name: Audit
+    description: Audit log append-only (immutable), export, dan akses PII teraudit
+
+security:
+  - BearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Cek status API dan koneksi PostgreSQL
+      security: []
+      responses:
+        "200":
+          description: API dan database sehat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  # ---------------------------------------------------------------------------
+  # A. Auth, Tenant & Pool (sys_)
+  # ---------------------------------------------------------------------------
+  /auth/login:
+    post:
+      tags: [Auth & System]
+      summary: Login dan terbitkan JWT access/refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: admin@poolstation.local }
+                password: { type: string, format: password }
+                device_name: { type: string, example: Chrome Desktop - Office }
+                session_type:
+                  type: string
+                  enum: [WEB, MOBILE, API_TOKEN]
+                  default: WEB
+      responses:
+        "200":
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /auth/refresh:
+    post:
+      tags: [Auth & System]
+      summary: Rotasi refresh token dan terbitkan access token baru
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: Token diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /auth/logout:
+    post:
+      tags: [Auth & System]
+      summary: Akhiri sesi saat ini dan revoke token
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Logout berhasil
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /auth/me:
+    get:
+      tags: [Auth & System]
+      summary: Profil user aktif, multi-role, record set scopes, dan izin menu
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      responses:
+        "200":
+          description: Profil user aktif
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /tenants/policies:
+    get:
+      tags: [Auth & System]
+      summary: Baca konfigurasi sys_tenant_policies
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      tags: [Auth & System]
+      summary: Ubah konfigurasi sys_tenant_policies (SUPER_ADMIN / ADMIN_GA)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantPolicyUpdateRequest"
+      responses:
+        "200":
+          description: Kebijakan diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /pools:
+    get:
+      tags: [Auth & System]
+      summary: Daftar lokasi pool
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Auth & System]
+      summary: Tambah lokasi pool beserta koordinat PostGIS SRID 4326 (ADMIN_GA)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PoolRequest"
+      responses:
+        "201":
+          description: Pool dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /pools/{id}:
+    patch:
+      tags: [Auth & System]
+      summary: Ubah metadata, koordinat PostGIS, atau radius check-in pool
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PoolRequest"
+      responses:
+        "200":
+          description: Pool diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  # ---------------------------------------------------------------------------
+  # B. RBAC 3 Dimensi, Delegasi Plt, Sesi & Kiosk Tokens (sys_ 000003)
+  # ---------------------------------------------------------------------------
+  /users/scopes:
+    get:
+      tags: [RBAC 3D & Sessions]
+      summary: Daftar RBAC 3D data scopes / record sets (sys_user_scopes)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: role_code
+          in: query
+          schema:
+            $ref: "#/components/schemas/RoleCode"
+        - name: scope_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ScopeType"
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Daftar scope RBAC 3D
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Tambahkan role & data scope baru untuk pengguna (mencatat audit log)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserScopeRequest"
+      responses:
+        "201":
+          description: Scope pengguna dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /users/scopes/{id}:
+    patch:
+      tags: [RBAC 3D & Sessions]
+      summary: Perbarui izin JSON, scope pool/divisi/ownership, atau status aktif scope
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserScopeRequest"
+      responses:
+        "200":
+          description: Scope diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [RBAC 3D & Sessions]
+      summary: Hapus / cabut data scope pengguna (mencatat audit log)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Scope dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /approval-delegations:
+    get:
+      tags: [RBAC 3D & Sessions]
+      summary: Daftar delegasi approval Acting/Plt (sys_approval_delegations)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: delegator_user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: delegate_user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: active_only
+          in: query
+          schema: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Daftar delegasi approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Buat delegasi approval berbatas waktu (validasi bukan diri sendiri)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateApprovalDelegationRequest"
+      responses:
+        "201":
+          description: Delegasi dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /approval-delegations/{id}/revoke:
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Nonaktifkan delegasi approval lebih awal (wajib reason)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Delegasi dinonaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /sessions:
+    get:
+      tags: [RBAC 3D & Sessions]
+      summary: Daftar sesi aktif WEB/MOBILE/API_TOKEN/KIOSK_DEVICE (sys_user_sessions)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: session_type
+          in: query
+          schema:
+            type: string
+            enum: [WEB, MOBILE, KIOSK_DEVICE, API_TOKEN]
+        - name: active_only
+          in: query
+          schema: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Daftar sesi (tanpa mengembalikan token_hash)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /sessions/{id}/revoke:
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Force logout / revoke sesi tertentu (wajib reason & tercatat di audit log)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Sesi berhasil dicabut
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /kiosk-tokens:
+    get:
+      tags: [RBAC 3D & Sessions]
+      summary: Daftar perangkat Kiosk Pos Security yang terdaftar
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: pool_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Daftar perangkat kiosk
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Terbitkan Kiosk Device Token read-only baru (plain token hanya tampil 1x)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateKioskTokenRequest"
+      responses:
+        "201":
+          description: Kiosk Device Token diterbitkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /kiosk-tokens/{id}/revoke:
+    post:
+      tags: [RBAC 3D & Sessions]
+      summary: Cabut Kiosk Device Token (wajib reason)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Kiosk Device Token dicabut
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /kiosk/board:
+    get:
+      tags: [RBAC 3D & Sessions]
+      summary: Feed read-only Mode Kiosk (/board?kiosk=true) 3 kolom (Di Pool, Di Luar, Di Bengkel)
+      security:
+        - KioskTokenAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: pool_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Snapshot status armada untuk monitor pos security
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  # ---------------------------------------------------------------------------
+  # C. Dynamic Master References & Custom Fields (sys_ 000003)
+  # ---------------------------------------------------------------------------
+  /references:
+    get:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Daftar item referensi dinamis (sys_reference_items)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: category
+          in: query
+          description: Contoh VEHICLE_CATEGORY, EXPENSE_TYPE, LEGAL_DOC_TYPE, OVERRIDE_REASON, ISSUE_CATEGORY, FUEL_TYPE
+          schema: { type: string }
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Tambah item referensi dinamis per tenant
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReferenceItemRequest"
+      responses:
+        "201":
+          description: Item referensi dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /references/{id}:
+    patch:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Perbarui label, urutan, metadata, atau status aktif item referensi
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReferenceItemUpdateRequest"
+      responses:
+        "200":
+          description: Item referensi diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Nonaktifkan atau hapus item referensi non-sistem (is_system = false)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Item referensi dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /custom-fields/definitions:
+    get:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Daftar definisi custom field dinamis (sys_custom_field_defs)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: entity_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/CustomFieldEntityType"
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Buat definisi custom field baru untuk DynamicFieldRenderer
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomFieldDefRequest"
+      responses:
+        "201":
+          description: Definisi custom field dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /custom-fields/definitions/{id}:
+    patch:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Perbarui definisi custom field (label, opsi, validasi, urutan, tampil tabel/mobile)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomFieldDefUpdateRequest"
+      responses:
+        "200":
+          description: Definisi diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Nonaktifkan atau hapus definisi custom field
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Definisi dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /custom-fields/values/{entity_type}/{entity_id}:
+    get:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Ambil nilai custom field (sys_custom_field_values) untuk satu record entitas
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: entity_type
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/CustomFieldEntityType"
+        - name: entity_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Nilai custom field JSONB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    put:
+      tags: [Dynamic Master & Custom Fields]
+      summary: Simpan/upsert nilai custom field JSONB untuk satu record entitas
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - name: entity_type
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/CustomFieldEntityType"
+        - name: entity_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values_json]
+              properties:
+                values_json:
+                  type: object
+                  additionalProperties: true
+                  example: { cost_center_owner: "Divisi Operasional", sticker_code: "STG-2026-09" }
+      responses:
+        "200":
+          description: Nilai custom field disimpan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  # ---------------------------------------------------------------------------
+  # D. Integration Hub & Webhooks (sys_ 000003)
+  # ---------------------------------------------------------------------------
+  /integrations/connectors:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Daftar konektor integrasi HRIS, ERP SYSPro, WA Evolution, GPS, SSO (rahasia selalu masked)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: connector_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ConnectorType"
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Tambah konektor integrasi (auth_config dienkripsi AES-256-GCM; audit log redacted)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConnectorRequest"
+      responses:
+        "201":
+          description: Konektor dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /integrations/connectors/{id}:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Detail konektor integrasi (kredensial sensitif selalu [REDACTED])
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    patch:
+      tags: [Integration Hub & Webhooks]
+      summary: Perbarui konfigurasi, auth, endpoint, field mapping, atau jadwal cron konektor
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateConnectorRequest"
+      responses:
+        "200":
+          description: Konektor diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [Integration Hub & Webhooks]
+      summary: Hapus konektor integrasi (mencatat audit log)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Konektor dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /integrations/connectors/{id}/test:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Uji konektivitas & autentikasi konektor eksternal
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Hasil uji koneksi (status HTTP & latensi ms)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /integrations/connectors/{id}/dry-run:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Dry-Run Preview transformasi Dynamic Field Mapping (maks 5 baris) tanpa menulis ke DB
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sample_payload:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+                field_mapping_json:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "200":
+          description: Pratinjau hasil mapping
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /integrations/connectors/{id}/sync:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Picu sinkronisasi manual (Sync Now) untuk konektor aktif
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "202":
+          description: Sinkronisasi dimulai / dijadwalkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Daftar webhook INBOUND dan OUTBOUND (sys_webhooks; secret selalu masked)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [INBOUND, OUTBOUND]
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Buat konfigurasi webhook baru (signing secret hanya tampil 1x saat dibuat)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWebhookRequest"
+      responses:
+        "201":
+          description: Webhook dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks/{id}:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Detail konfigurasi webhook (secret masked)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    patch:
+      tags: [Integration Hub & Webhooks]
+      summary: Perbarui URL, events, scope_filter_json, retry, timeout, atau status aktif webhook
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWebhookRequest"
+      responses:
+        "200":
+          description: Webhook diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [Integration Hub & Webhooks]
+      summary: Hapus webhook (mencatat audit log)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Webhook dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks/{id}/rotate-secret:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Rotasi HMAC signing secret dengan grace period 24 jam
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grace_hours: { type: integer, minimum: 1, maximum: 168, default: 24 }
+      responses:
+        "200":
+          description: Secret baru diterbitkan (plain hanya tampil 1x)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks/{id}/test:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Kirim test event ke endpoint webhook OUTBOUND dan catat ke delivery log
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event_name: { type: string, example: system.ping }
+                payload: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Hasil pengiriman test event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks/inbound/{endpoint_token}:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Endpoint dinamis penerima webhook inbound (verifikasi HMAC & idempotency)
+      security:
+        - WebhookHmacSignature: []
+      parameters:
+        - name: endpoint_token
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Payload diterima (atau duplikat idempotent diabaikan)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /webhooks/{id}/deliveries:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Daftar log pengiriman & status retry webhook (sys_webhook_deliveries)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, DELIVERED, RETRYING, FAILED, DEAD_LETTER]
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        "200":
+          description: Daftar delivery log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhook-deliveries/{id}:
+    get:
+      tags: [Integration Hub & Webhooks]
+      summary: Detail request/response pengiriman webhook (header sensitif redacted)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Detail delivery log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhook-deliveries/{id}/replay:
+    post:
+      tags: [Integration Hub & Webhooks]
+      summary: Replay manual pengiriman webhook gagal / DEAD_LETTER
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "202":
+          description: Payload dijadwalkan untuk dikirim ulang
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  # ---------------------------------------------------------------------------
+  # E. Karyawan, Supir & Webhook HRIS (emp_)
+  # ---------------------------------------------------------------------------
+  /employees:
+    get:
+      tags: [HRIS & Employees]
+      summary: Daftar karyawan dari cache HRIS (emp_user)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /drivers/available:
+    get:
+      tags: [HRIS & Employees]
+      summary: Cek supir internal bebas bentrok dan dalam jadwal SHIFT
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: start_time
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: end_time
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Daftar supir tersedia
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /webhooks/hris/employees:
+    post:
+      tags: [HRIS & Employees]
+      summary: Webhook sinkronisasi karyawan dan auto-offboarding
+      security:
+        - HrisHmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event_id, tenant_code, employee_id, status]
+              properties:
+                event_id: { type: string }
+                tenant_code: { type: string, example: SYGMA }
+                employee_id: { type: string, example: EMP-0005 }
+                full_name: { type: string }
+                email: { type: string, format: email }
+                department: { type: string }
+                status: { type: string, enum: [ACTIVE, RESIGNED, INACTIVE, SUSPENDED] }
+      responses:
+        "200":
+          description: Event diproses
+
+  /webhooks/hris/driver-schedules:
+    post:
+      tags: [HRIS & Employees]
+      summary: Webhook sinkronisasi SHIFT, LEAVE, SICK, PERMIT, dan OFF supir
+      security:
+        - HrisHmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HrisDriverScheduleWebhook"
+      responses:
+        "200":
+          description: Jadwal supir disinkronkan
+
+  # ---------------------------------------------------------------------------
+  # F. Fleet Management, Rental & Kartu (flt_)
+  # ---------------------------------------------------------------------------
+  /vehicles:
+    get:
+      tags: [Fleet]
+      summary: Daftar kendaraan (filter pool, status, ownership_type)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: pool_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [AVAILABLE, DUE_SOON, BOOKED, IN_USE, MAINTENANCE, OVERDUE, OUT_OF_SERVICE]
+        - name: ownership_type
+          in: query
+          schema: { type: string, enum: [OWNED, RENTED] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Fleet]
+      summary: Tambah kendaraan baru (ADMIN_GA)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Unit ditambahkan
+
+  /vehicles/{id}:
+    get:
+      tags: [Fleet]
+      summary: Detail kendaraan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+    patch:
+      tags: [Fleet]
+      summary: Update status, odometer, atau atribut sewa kendaraan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Unit diperbarui
+
+  /vehicles/{id}/replacement:
+    post:
+      tags: [Fleet]
+      summary: Tautkan mobil pengganti sementara untuk kendaraan RENTED
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [replacement_vehicle_id, reason]
+              properties:
+                replacement_vehicle_id: { type: string, format: uuid }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Unit pengganti ditautkan
+
+  /rental-vendors:
+    get:
+      tags: [Fleet]
+      summary: Daftar vendor rental
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Fleet]
+      summary: Tambah vendor rental
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Vendor dibuat
+
+  /vehicles/{id}/documents:
+    get:
+      tags: [Fleet]
+      summary: Daftar dokumen legal (STNK, KIR, pajak, asuransi, kontrak)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Fleet]
+      summary: Tambah dokumen legal kendaraan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Dokumen ditambahkan
+
+  /fleet-cards:
+    get:
+      tags: [Fleet]
+      summary: Daftar kartu E-Toll dan kartu BBM
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Fleet]
+      summary: Tambah kartu E-Toll / BBM
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Kartu ditambahkan
+
+  # ---------------------------------------------------------------------------
+  # G. Booking, Approval & Relokasi Unit (bkg_)
+  # ---------------------------------------------------------------------------
+  /bookings:
+    get:
+      tags: [Bookings]
+      summary: Daftar booking untuk Pool Station Board
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, CHECKED_OUT, CHECKED_IN, COMPLETED, CANCELLED, AUTO_RELEASED]
+        - name: vehicle_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Bookings]
+      summary: Buat pengajuan booking (validasi anti-bentrok 3 arah + buffer)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookingRequest"
+      responses:
+        "201":
+          description: Booking dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /bookings/emergency:
+    post:
+      tags: [Bookings]
+      summary: Booking darurat (break-glass override, wajib override_reason)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/CreateBookingRequest"
+                - type: object
+                  required: [override_reason]
+                  properties:
+                    override_reason: { type: string, example: Kebutuhan mendesak direksi }
+      responses:
+        "201":
+          description: Booking darurat dibuat dan dicatat ke audit log
+
+  /bookings/{id}/approvals:
+    get:
+      tags: [Bookings]
+      summary: Daftar tahapan persetujuan booking (Atasan, Dispatch GA, atau Konfirmasi Pemohon/Direktur)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Daftar tahapan persetujuan booking
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /bookings/{id}/approve:
+    post:
+      tags: [Bookings]
+      summary: Setujui atau tolak tahapan booking aktif (Atasan → Dispatch GA, atau Konfirmasi Pemohon/Direktur atas nama GA, termasuk delegasi Plt/Acting)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveBookingRequest"
+      responses:
+        "200":
+          description: Keputusan approval tersimpan
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /bookings/{id}/dispatch:
+    patch:
+      tags: [Bookings]
+      summary: Penjadwalan / ubah unit & supir oleh Admin GA (validasi anti-bentrok 3 arah)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DispatchBookingRequest"
+      responses:
+        "200":
+          description: Unit dan/atau supir booking berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /bookings/{id}/cancel:
+    post:
+      tags: [Bookings]
+      summary: Batalkan booking (hanya sebelum CHECKED_OUT)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Booking dibatalkan
+
+  /bookings/{id}/reassign-vehicle:
+    post:
+      tags: [Bookings]
+      summary: Swap / relokasi unit kendaraan (wajib reason)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReassignVehicleRequest"
+      responses:
+        "200":
+          description: Unit berhasil dipindahkan dan tercatat di riwayat & audit
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  # ---------------------------------------------------------------------------
+  # H. Issue Triage (ops_issues — 000004)
+  # ---------------------------------------------------------------------------
+  /issues:
+    get:
+      tags: [Issue Triage]
+      summary: Daftar backlog temuan kendaraan (ops_issues) berprioritas
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: vehicle_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/IssueStatus"
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/IssuePriority"
+        - name: source
+          in: query
+          schema:
+            $ref: "#/components/schemas/IssueSource"
+        - name: is_unsafe_to_drive
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Daftar issues
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Issue Triage]
+      summary: Lapor issue baru (is_unsafe_to_drive=true mengunci unit menjadi MAINTENANCE)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIssueRequest"
+      responses:
+        "201":
+          description: Issue berhasil dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /issues/{id}:
+    get:
+      tags: [Issue Triage]
+      summary: Detail issue kendaraan beserta rekomendasi garansi terkait
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    patch:
+      tags: [Issue Triage]
+      summary: Update status, prioritas, assignee, atau catatan resolusi issue
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateIssueRequest"
+      responses:
+        "200":
+          description: Issue diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /issues/convert-to-work-order:
+    post:
+      tags: [Issue Triage]
+      summary: Gabungkan satu atau beberapa issue pada unit yang sama menjadi Work Order
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConvertIssuesToWorkOrderRequest"
+      responses:
+        "201":
+          description: Work Order dibuat dan seluruh issue ditautkan (IN_WORK_ORDER)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+
+  # ---------------------------------------------------------------------------
+  # I. Serah Terima QR, Biaya, Work Order, Items, Insiden & Tilang (ops_)
+  # ---------------------------------------------------------------------------
+  /inspection-templates:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Ambil checklist dinamis berdasarkan vehicle_category
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: vehicle_category
+          in: query
+          schema:
+            type: string
+            enum: [MPV, SUV, SEDAN, PICKUP, BOX, MOTORCYCLE, EV]
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Operations & Maintenance]
+      summary: Tambah item template inspeksi dinamis
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Template inspeksi ditambahkan
+
+  /bookings/{id}/check-out:
+    post:
+      tags: [Operations & Maintenance]
+      summary: Check-Out unit (scan QR, KM, BBM, e-toll, checklist, foto, GPS)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckOutRequest"
+      responses:
+        "200":
+          description: Check-Out berhasil
+
+  /bookings/{id}/check-in:
+    post:
+      tags: [Operations & Maintenance]
+      summary: Check-In pengembalian unit + validasi radius pool via PostGIS
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckOutRequest"
+      responses:
+        "200":
+          description: Check-In berhasil
+
+  /bookings/{id}/expenses:
+    post:
+      tags: [Operations & Maintenance]
+      summary: Catat klaim biaya BBM, E-Toll, parkir, atau cuci
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expense_type, amount, billed_to]
+              properties:
+                expense_type: { type: string, enum: [FUEL, ETOLL, PARKING, WASH, FINE, OTHER] }
+                amount: { type: number, example: 150000 }
+                liters: { type: number, example: 15.0 }
+                fleet_card_id: { type: string, format: uuid }
+                billed_to: { type: string, enum: [COMPANY, PERSONAL] }
+                receipt_url: { type: string }
+      responses:
+        "201":
+          description: Biaya dicatat
+
+  /work-orders:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Daftar tiket perawatan/servis kendaraan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Operations & Maintenance]
+      summary: Buat Work Order servis (memblokir jadwal unit di Pool Board)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkOrderRequest"
+      responses:
+        "201":
+          description: Work Order dibuat
+
+  /work-orders/{id}:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Detail Work Order beserta line items (LABOR/PART/SUBLET/FEE/DISCOUNT) & info garansi
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Detail Work Order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /work-orders/{id}/status:
+    patch:
+      tags: [Operations & Maintenance]
+      summary: Update status Work Order (buka kunci unit saat COMPLETED)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [OPEN, IN_PROGRESS, WAITING_PARTS, COMPLETED, CANCELLED] }
+                parts_cost: { type: number }
+                labor_cost: { type: number }
+      responses:
+        "200":
+          description: Status Work Order diperbarui
+
+  /work-orders/{id}/items:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Daftar line item jasa, sparepart, sublet, biaya & diskon pada Work Order (ops_work_order_items)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Daftar line item Work Order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Operations & Maintenance]
+      summary: Tambah line item Work Order (hitung ulang subtotal & total biaya Work Order)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkOrderItemRequest"
+      responses:
+        "201":
+          description: Line item Work Order ditambahkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /work-orders/{id}/items/{item_id}:
+    patch:
+      tags: [Operations & Maintenance]
+      summary: Perbarui qty, biaya, pajak, atau status klaim garansi pada line item Work Order
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+        - name: item_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkOrderItemRequest"
+      responses:
+        "200":
+          description: Line item diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    delete:
+      tags: [Operations & Maintenance]
+      summary: Hapus line item Work Order dan hitung ulang total biaya
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+        - name: item_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Line item dihapus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /incidents:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Daftar laporan insiden / kecelakaan / kerusakan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Operations & Maintenance]
+      summary: Lapor insiden / kecelakaan / kerusakan beserta GPS dan foto
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIncidentRequest"
+      responses:
+        "201":
+          description: Laporan insiden tersimpan
+
+  /traffic-fines:
+    get:
+      tags: [Operations & Maintenance]
+      summary: Daftar tilang E-TLE
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Operations & Maintenance]
+      summary: Catat tilang E-TLE dan lacak peminjam berdasarkan violation_at
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vehicle_id, violation_at, amount, billed_to]
+              properties:
+                vehicle_id: { type: string, format: uuid }
+                violation_at: { type: string, format: date-time }
+                ticket_number: { type: string }
+                amount: { type: number, example: 250000 }
+                billed_to: { type: string, enum: [COMPANY, PERSONAL] }
+      responses:
+        "201":
+          description: Tilang dicatat
+
+  # ---------------------------------------------------------------------------
+  # J. Geolocation, Geofencing & Alert (geo_)
+  # ---------------------------------------------------------------------------
+  /geofences:
+    get:
+      tags: [Geolocation]
+      summary: Daftar zona geofence
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Geolocation]
+      summary: Tambah zona poligon geofence (GeoJSON Polygon)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Geofence dibuat
+
+  /telemetry/ingest:
+    post:
+      tags: [Geolocation]
+      summary: Kirim koordinat GPS berkala (Mobile / Hardware Tracker)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TelemetryIngestRequest"
+      responses:
+        "202":
+          description: Telemetry diterima
+
+  /vehicles/{id}/location:
+    get:
+      tags: [Geolocation]
+      summary: Posisi terakhir dan riwayat jejak rute unit
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+
+  /geofence-alerts:
+    get:
+      tags: [Geolocation]
+      summary: Daftar alert keluar zona / after-hours / overdue
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: OK
+
+  # ---------------------------------------------------------------------------
+  # K. Audit System (aud_)
+  # ---------------------------------------------------------------------------
+  /audit-logs:
+    get:
+      tags: [Audit]
+      summary: Pencarian audit log read-only (immutable / append-only)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: module
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /audit-logs/export:
+    get:
+      tags: [Audit]
+      summary: Export audit log CSV/Excel (mencatat event export ke aud_audit_logs)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: File export
+
+  /bookings/{id}/pii-access:
+    get:
+      tags: [Audit]
+      summary: Buka foto KTP/SIM EXTERNAL_DRIVER (mencatat event PII_VIEWED)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Tautan akses terbatas PII (presigned URL)
+
+# =============================================================================
+# COMPONENTS
+# =============================================================================
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    KioskTokenAuth:
+      type: apiKey
+      in: header
+      name: X-Kiosk-Token
+      description: Read-only device token untuk /kiosk/board (terikat pool_id)
+    HrisHmacSignature:
+      type: apiKey
+      in: header
+      name: X-HRIS-Signature
+      description: Format sha256=<hmac_hex>
+    WebhookHmacSignature:
+      type: apiKey
+      in: header
+      name: X-Webhook-Signature
+      description: Format sha256=<hmac_hex> untuk webhook dinamis inbound
+
+  parameters:
+    TenantIdHeader:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+      example: 11111111-1111-1111-1111-111111111111
+    PlatformHeader:
+      name: X-Platform
+      in: header
+      required: false
+      schema: { type: string, enum: [WEB, MOBILE, API], default: API }
+    UserIdHeader:
+      name: X-User-ID
+      in: header
+      required: false
+      description: Khusus mode development sebelum JWT aktif
+      schema: { type: string, format: uuid }
+      example: 33333333-3333-3333-3333-333333333305
+    UserRoleHeader:
+      name: X-User-Role
+      in: header
+      required: false
+      description: Khusus mode development sebelum JWT aktif
+      schema:
+        $ref: "#/components/schemas/RoleCode"
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Mencegah duplikasi eksekusi pada mutasi lapangan dan webhook
+      schema: { type: string }
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    ErrorResponse:
+      description: Request tidak valid atau tidak terautentikasi
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    ConflictError:
+      description: Konflik jadwal (kendaraan, work order, atau jadwal supir HRIS)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            success: false
+            error:
+              code: BOOKING_CONFLICT_VEHICLE
+              message: "Kendaraan sudah terpakai pada rentang waktu tersebut (termasuk buffer 30 menit)."
+
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string, example: OK }
+        data: { type: object, additionalProperties: true }
+        meta:
+          type: object
+          properties:
+            page: { type: integer, example: 1 }
+            limit: { type: integer, example: 20 }
+            total: { type: integer, example: 120 }
+
+    ApiError:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        error:
+          type: object
+          properties:
+            code: { type: string, example: BOOKING_CONFLICT_VEHICLE }
+            message: { type: string }
+
+    ReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3, example: "Disesuaikan berdasarkan arahan Pool Manager" }
+
+    RoleCode:
+      type: string
+      enum: [SUPER_ADMIN, ADMIN_GA, APPROVER, SECURITY, DRIVER, USER]
+
+    ScopeType:
+      type: string
+      enum: [ALL_TENANT, POOL, DEPARTMENT, OWNERSHIP]
+
+    CustomFieldEntityType:
+      type: string
+      enum: [VEHICLE, EMPLOYEE, BOOKING, WORK_ORDER, VENDOR, INCIDENT, ISSUE, EQUIPMENT]
+
+    CustomFieldDataType:
+      type: string
+      enum: [TEXT, NUMBER, DATE, SELECT, MULTI_SELECT, BOOLEAN]
+
+    ConnectorType:
+      type: string
+      enum: [HRIS, ERP, WHATSAPP, GPS_TRACKER, SSO_OIDC]
+
+    AuthType:
+      type: string
+      enum: [NONE, API_KEY, BEARER, BASIC, OAUTH2_CLIENT]
+
+    IssueSource:
+      type: string
+      enum: [INSPECTION, MOBILE, WEB, DTC, RECALL, DRIVER_REPORT]
+
+    IssuePriority:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, CRITICAL]
+
+    IssueStatus:
+      type: string
+      enum: [OPEN, TRIAGED, IN_WORK_ORDER, RESOLVED, CLOSED, WONT_FIX]
+
+    GpsPoint:
+      type: object
+      required: [latitude, longitude]
+      properties:
+        latitude: { type: number, format: double, example: -6.94352 }
+        longitude: { type: number, format: double, example: 107.65119 }
+
+    TenantPolicyUpdateRequest:
+      type: object
+      properties:
+        default_buffer_minutes: { type: integer, example: 30 }
+        noshow_autorelease_enabled: { type: boolean, example: true }
+        noshow_release_minutes: { type: integer, example: 45 }
+        approval_sla_hours: { type: integer, example: 4 }
+        max_driver_hours_per_day: { type: integer, example: 10 }
+        min_driver_rest_minutes: { type: integer, example: 30 }
+        pool_checkin_radius_meters: { type: integer, example: 200 }
+        pii_purge_enabled: { type: boolean, example: true }
+        pii_retention_days: { type: integer, example: 60 }
+        telemetry_retention_days: { type: integer, example: 180 }
+        allow_personal_trip_global: { type: boolean, example: true }
+        allow_external_driver_global: { type: boolean, example: true }
+
+    PoolRequest:
+      type: object
+      required: [code, name, latitude, longitude]
+      properties:
+        code: { type: string, example: POOL-BDG-HQ }
+        name: { type: string, example: Pool Kantor Pusat Bandung }
+        address: { type: string }
+        latitude: { type: number, format: double, minimum: -90, maximum: 90, example: -6.9435 }
+        longitude: { type: number, format: double, minimum: -180, maximum: 180, example: 107.6512 }
+        radius_meters: { type: integer, minimum: 1, example: 150 }
+        is_active: { type: boolean, default: true }
+
+    # --- RBAC 3D & Sessions ---
+    CreateUserScopeRequest:
+      type: object
+      required: [user_id, role_code, scope_type]
+      properties:
+        user_id: { type: string, format: uuid }
+        role_code:
+          $ref: "#/components/schemas/RoleCode"
+        scope_type:
+          $ref: "#/components/schemas/ScopeType"
+        pool_id: { type: string, format: uuid, nullable: true }
+        department_code: { type: string, nullable: true, example: OPS-BDG }
+        ownership_type: { type: string, enum: [OWNED, RENTED], nullable: true }
+        permissions_json:
+          type: array
+          items: { type: string }
+          example: ["booking:approve", "fleet:read", "issue:triage"]
+        is_active: { type: boolean, default: true }
+
+    UpdateUserScopeRequest:
+      type: object
+      properties:
+        role_code:
+          $ref: "#/components/schemas/RoleCode"
+        scope_type:
+          $ref: "#/components/schemas/ScopeType"
+        pool_id: { type: string, format: uuid, nullable: true }
+        department_code: { type: string, nullable: true }
+        ownership_type: { type: string, enum: [OWNED, RENTED], nullable: true }
+        permissions_json:
+          type: array
+          items: { type: string }
+        is_active: { type: boolean }
+
+    CreateApprovalDelegationRequest:
+      type: object
+      required: [delegator_user_id, delegate_user_id, valid_from, valid_until, reason]
+      properties:
+        delegator_user_id: { type: string, format: uuid }
+        delegate_user_id: { type: string, format: uuid }
+        valid_from: { type: string, format: date-time }
+        valid_until: { type: string, format: date-time }
+        reason: { type: string, example: "Cuti tahunan 26-30 Desember 2026" }
+
+    CreateKioskTokenRequest:
+      type: object
+      required: [device_name, pool_id, expires_at]
+      properties:
+        device_name: { type: string, example: "TV Pos Security Gerbang Utama" }
+        pool_id: { type: string, format: uuid }
+        expires_at: { type: string, format: date-time }
+
+    # --- Dynamic Master & Custom Fields ---
+    ReferenceItemRequest:
+      type: object
+      required: [category, code, label]
+      properties:
+        category: { type: string, example: VEHICLE_CATEGORY }
+        code: { type: string, example: VAN_CARGO }
+        label: { type: string, example: Blind Van Kargo }
+        description: { type: string }
+        sort_order: { type: integer, default: 0 }
+        is_active: { type: boolean, default: true }
+        metadata: { type: object, additionalProperties: true }
+
+    ReferenceItemUpdateRequest:
+      type: object
+      properties:
+        label: { type: string }
+        description: { type: string }
+        sort_order: { type: integer }
+        is_active: { type: boolean }
+        metadata: { type: object, additionalProperties: true }
+
+    CustomFieldDefRequest:
+      type: object
+      required: [entity_type, field_key, label, data_type]
+      properties:
+        entity_type:
+          $ref: "#/components/schemas/CustomFieldEntityType"
+        field_key: { type: string, example: gps_vendor_id }
+        label: { type: string, example: ID Perangkat GPS }
+        data_type:
+          $ref: "#/components/schemas/CustomFieldDataType"
+        options_json:
+          type: array
+          items: { type: string }
+        validation_json: { type: object, additionalProperties: true }
+        is_required: { type: boolean, default: false }
+        show_in_table: { type: boolean, default: false }
+        show_in_mobile: { type: boolean, default: true }
+        sort_order: { type: integer, default: 0 }
+        is_active: { type: boolean, default: true }
+
+    CustomFieldDefUpdateRequest:
+      type: object
+      properties:
+        label: { type: string }
+        options_json:
+          type: array
+          items: { type: string }
+        validation_json: { type: object, additionalProperties: true }
+        is_required: { type: boolean }
+        show_in_table: { type: boolean }
+        show_in_mobile: { type: boolean }
+        sort_order: { type: integer }
+        is_active: { type: boolean }
+
+    # --- Integration Connectors & Webhooks ---
+    CreateConnectorRequest:
+      type: object
+      required: [code, name, connector_type, base_url, auth_type, auth_config]
+      properties:
+        code: { type: string, example: HRIS-SYGMA-PROD }
+        name: { type: string, example: HRIS Internal Sygma }
+        connector_type:
+          $ref: "#/components/schemas/ConnectorType"
+        base_url: { type: string, format: uri, example: https://hris.example.local/api/v1 }
+        auth_type:
+          $ref: "#/components/schemas/AuthType"
+        auth_config:
+          type: object
+          description: Akan dienkripsi AES-256-GCM sebelum disimpan dan selalu [REDACTED] di respons/audit
+          additionalProperties: true
+        endpoints_json: { type: object, additionalProperties: true }
+        field_mapping_json: { type: object, additionalProperties: true }
+        sync_enabled: { type: boolean, default: false }
+        sync_cron: { type: string, example: "0 */6 * * *" }
+        is_active: { type: boolean, default: true }
+
+    UpdateConnectorRequest:
+      type: object
+      properties:
+        name: { type: string }
+        base_url: { type: string, format: uri }
+        auth_type:
+          $ref: "#/components/schemas/AuthType"
+        auth_config:
+          type: object
+          additionalProperties: true
+        endpoints_json: { type: object, additionalProperties: true }
+        field_mapping_json: { type: object, additionalProperties: true }
+        sync_enabled: { type: boolean }
+        sync_cron: { type: string }
+        is_active: { type: boolean }
+
+    CreateWebhookRequest:
+      type: object
+      required: [direction, name, events]
+      properties:
+        connector_id: { type: string, format: uuid, nullable: true }
+        direction: { type: string, enum: [INBOUND, OUTBOUND] }
+        name: { type: string, example: "Notifikasi Booking ke n8n WA" }
+        target_url: { type: string, format: uri, nullable: true }
+        events:
+          type: array
+          items: { type: string }
+          example: ["booking.approved", "booking.overdue", "work_order.created"]
+        scope_filter_json: { type: object, additionalProperties: true }
+        custom_headers:
+          type: object
+          additionalProperties: { type: string }
+        timeout_ms: { type: integer, default: 10000 }
+        max_retries: { type: integer, default: 5 }
+        is_active: { type: boolean, default: true }
+
+    UpdateWebhookRequest:
+      type: object
+      properties:
+        name: { type: string }
+        target_url: { type: string, format: uri, nullable: true }
+        events:
+          type: array
+          items: { type: string }
+        scope_filter_json: { type: object, additionalProperties: true }
+        custom_headers:
+          type: object
+          additionalProperties: { type: string }
+        timeout_ms: { type: integer }
+        max_retries: { type: integer }
+        is_active: { type: boolean }
+
+    # --- Issue Triage & Work Order Items ---
+    CreateIssueRequest:
+      type: object
+      required: [vehicle_id, source, category, title]
+      properties:
+        vehicle_id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid, nullable: true }
+        source:
+          $ref: "#/components/schemas/IssueSource"
+        category: { type: string, example: BRAKE_SYSTEM }
+        title: { type: string, example: "Rem depan berbunyi saat pengereman mendadak" }
+        description: { type: string }
+        dtc_code: { type: string, nullable: true, example: "P0301" }
+        priority:
+          $ref: "#/components/schemas/IssuePriority"
+        is_unsafe_to_drive: { type: boolean, default: false }
+        odometer_km: { type: integer, nullable: true, example: 24500 }
+        photo_urls:
+          type: array
+          items: { type: string }
+
+    UpdateIssueRequest:
+      type: object
+      properties:
+        priority:
+          $ref: "#/components/schemas/IssuePriority"
+        status:
+          $ref: "#/components/schemas/IssueStatus"
+        is_unsafe_to_drive: { type: boolean }
+        assigned_to: { type: string, format: uuid, nullable: true }
+        work_order_id: { type: string, format: uuid, nullable: true }
+        resolution_notes: { type: string }
+
+    ConvertIssuesToWorkOrderRequest:
+      type: object
+      required: [vehicle_id, issue_ids, order_type, issue_summary]
+      properties:
+        vehicle_id: { type: string, format: uuid }
+        issue_ids:
+          type: array
+          minItems: 1
+          items: { type: string, format: uuid }
+        order_type: { type: string, enum: [PREVENTIVE, CORRECTIVE, VENDOR_SERVICE] }
+        is_unsafe_to_drive: { type: boolean, default: false }
+        workshop_name: { type: string }
+        issue_summary: { type: string }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+
+    WorkOrderItemRequest:
+      type: object
+      required: [item_type, description, qty, unit_cost]
+      properties:
+        item_type: { type: string, enum: [LABOR, PART, SUBLET, FEE, DISCOUNT] }
+        part_id: { type: string, format: uuid, nullable: true }
+        description: { type: string, example: "Kampas Rem Depan Original" }
+        qty: { type: number, minimum: 0.01, example: 1 }
+        unit_cost: { type: number, example: 650000 }
+        tax_amount: { type: number, default: 0 }
+        warranty_id: { type: string, format: uuid, nullable: true }
+        warranty_claimed: { type: boolean, default: false }
+
+    # --- Existing Core Schemas ---
+    ExternalDriverInput:
+      type: object
+      required: [name, phone, license_no, license_expiry, ktp_url, sim_url, waiver_accepted]
+      properties:
+        name: { type: string, example: Andi Wijaya }
+        relation: { type: string, example: Adik Kandung }
+        phone: { type: string, example: "081234567890" }
+        license_no: { type: string, example: SIM-A-99887766 }
+        license_expiry: { type: string, format: date, example: "2028-09-10" }
+        ktp_url: { type: string, example: "s3://pool-pii/encrypted/ktp-uuid.enc" }
+        sim_url: { type: string, example: "s3://pool-pii/encrypted/sim-uuid.enc" }
+        waiver_accepted: { type: boolean, example: true }
+
+    CreateBookingRequest:
+      type: object
+      required: [vehicle_id, trip_purpose, driver_mode, destination, passenger_count, start_time, end_time]
+      properties:
+        requester_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Opsional khusus SUPER_ADMIN/ADMIN_GA untuk mengajukan booking atas nama karyawan/Direktur (Concierge Mode). Jika diisi berbeda dari actor, konfirmasi unit & supir dikirim ke pemohon/Direktur tersebut.
+        vehicle_id: { type: string, format: uuid, example: 66666666-6666-6666-6666-666666666601 }
+        pickup_pool_id: { type: string, format: uuid, example: 22222222-2222-2222-2222-222222222201 }
+        return_pool_id: { type: string, format: uuid, example: 22222222-2222-2222-2222-222222222201 }
+        trip_purpose: { type: string, enum: [OPERASIONAL, PRIBADI] }
+        driver_mode: { type: string, enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER] }
+        internal_driver_id: { type: string, format: uuid, nullable: true }
+        destination: { type: string, example: "Lembang, Bandung Barat" }
+        passenger_count: { type: integer, minimum: 1, example: 5 }
+        start_time: { type: string, format: date-time, example: "2026-12-26T08:00:00+07:00" }
+        end_time: { type: string, format: date-time, example: "2026-12-26T20:00:00+07:00" }
+        notes: { type: string }
+        external_driver:
+          $ref: "#/components/schemas/ExternalDriverInput"
+
+    ApproveBookingRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [APPROVED, REJECTED] }
+        comment: { type: string }
+
+    ReassignVehicleRequest:
+      type: object
+      required: [new_vehicle_id, reason]
+      properties:
+        new_vehicle_id: { type: string, format: uuid, example: 66666666-6666-6666-6666-666666666602 }
+        reason: { type: string, example: "Unit D 1001 SYG masuk servis mendadak" }
+
+    DispatchBookingRequest:
+      type: object
+      properties:
+        vehicle_id: { type: string, format: uuid, nullable: true }
+        driver_mode: { type: string, enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER] }
+        internal_driver_id: { type: string, format: uuid, nullable: true }
+        reason:
+          type: string
+          description: Wajib diisi jika mengganti vehicle_id atau mengubah jadwal booking yang sudah APPROVED.
+
+    CheckOutRequest:
+      type: object
+      required: [vehicle_qr_code, odometer_km, checklist_result, photo_urls]
+      properties:
+        vehicle_qr_code: { type: string, example: QR-VEH-D1001SYG }
+        odometer_km: { type: integer, example: 24500 }
+        fuel_level_pct: { type: integer, minimum: 0, maximum: 100, example: 85 }
+        fleet_card_id: { type: string, format: uuid, nullable: true }
+        card_balance: { type: number, nullable: true, example: 250000 }
+        checklist_result: { type: object, additionalProperties: { type: boolean } }
+        photo_urls:
+          type: array
+          items: { type: string }
+        gps:
+          $ref: "#/components/schemas/GpsPoint"
+        notes: { type: string }
+
+    HrisDriverScheduleWebhook:
+      type: object
+      required: [event_id, tenant_code, employee_id, schedules]
+      properties:
+        event_id: { type: string, example: evt_hris_20261223_001 }
+        tenant_code: { type: string, example: SYGMA }
+        employee_id: { type: string, example: EMP-0006 }
+        schedules:
+          type: array
+          items:
+            type: object
+            required: [hris_ref_id, schedule_type, start_time, end_time]
+            properties:
+              hris_ref_id: { type: string, example: HRIS-LV-20261228 }
+              schedule_type: { type: string, enum: [SHIFT, LEAVE, SICK, PERMIT, OFF] }
+              start_time: { type: string, format: date-time }
+              end_time: { type: string, format: date-time }
+              notes: { type: string }
+
+    TelemetryIngestRequest:
+      type: object
+      required: [vehicle_id, source, latitude, longitude, recorded_at]
+      properties:
+        vehicle_id: { type: string, format: uuid }
+        booking_id: { type: string, format: uuid, nullable: true }
+        source: { type: string, enum: [MOBILE_GPS, HARDWARE_GPS] }
+        latitude: { type: number, format: double, example: -6.917464 }
+        longitude: { type: number, format: double, example: 107.619123 }
+        speed_kmh: { type: number, example: 42.5 }
+        heading: { type: number, example: 180.0 }
+        accuracy_m: { type: number, example: 8.0 }
+        recorded_at: { type: string, format: date-time }
+
+    CreateWorkOrderRequest:
+      type: object
+      required: [vehicle_id, order_type, issue_summary]
+      properties:
+        vehicle_id: { type: string, format: uuid }
+        order_type: { type: string, enum: [PREVENTIVE, CORRECTIVE, VENDOR_SERVICE] }
+        is_unsafe_to_drive: { type: boolean, default: false }
+        workshop_name: { type: string }
+        issue_summary: { type: string }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+
+    CreateIncidentRequest:
+      type: object
+      required: [vehicle_id, incident_type, chronology, occurred_at]
+      properties:
+        booking_id: { type: string, format: uuid, nullable: true }
+        vehicle_id: { type: string, format: uuid }
+        incident_type: { type: string, enum: [ACCIDENT, BREAKDOWN, DAMAGE, THEFT] }
+        chronology: { type: string }
+        location:
+          $ref: "#/components/schemas/GpsPoint"
+        photo_urls:
+          type: array
+          items: { type: string }
+        occurred_at: { type: string, format: date-time }

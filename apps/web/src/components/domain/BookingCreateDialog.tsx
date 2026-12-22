@@ -1,0 +1,566 @@
+"use client";
+
+import * as React from "react";
+import { AlertCircle, ShieldAlert } from "lucide-react";
+import {
+  ApiClientError,
+  createBooking,
+  getAvailableDrivers,
+  getPools,
+  getVehicles,
+  upsertCustomFieldValues,
+} from "@/lib/api";
+import type {
+  AvailableDriver,
+  CustomFieldDef,
+  DriverMode,
+  Pool,
+  TripPurpose,
+  Vehicle,
+} from "@/lib/types";
+import {
+  toLocalDateTimeInputValue,
+  toRFC3339WithOffset,
+} from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { DrawerModal } from "@/components/ui/DrawerModal";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { DriverAvailabilityPill } from "./DriverAvailabilityPill";
+import {
+  DynamicFieldRenderer,
+  validateDynamicFields,
+} from "./DynamicFieldRenderer";
+
+interface BookingCreateDialogProps {
+  open: boolean;
+  onClose: () => void;
+  defaultVehicleId?: string;
+  onSuccess?: () => void;
+}
+
+export function BookingCreateDialog({
+  open,
+  onClose,
+  defaultVehicleId,
+  onSuccess,
+}: BookingCreateDialogProps) {
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [pools, setPools] = React.useState<Pool[]>([]);
+  const [drivers, setDrivers] = React.useState<AvailableDriver[]>([]);
+  const [loadingRefs, setLoadingRefs] = React.useState(false);
+  const [loadingDrivers, setLoadingDrivers] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+
+  // Core booking fields
+  const [vehicleId, setVehicleId] = React.useState("");
+  const [pickupPoolId, setPickupPoolId] = React.useState("");
+  const [returnPoolId, setReturnPoolId] = React.useState("");
+  const [tripPurpose, setTripPurpose] = React.useState<TripPurpose>("OPERASIONAL");
+  const [driverMode, setDriverMode] = React.useState<DriverMode>("SELF");
+  const [internalDriverId, setInternalDriverId] = React.useState("");
+  const [destination, setDestination] = React.useState("");
+  const [passengerCount, setPassengerCount] = React.useState(1);
+  const [startTime, setStartTime] = React.useState("");
+  const [endTime, setEndTime] = React.useState("");
+  const [notes, setNotes] = React.useState("");
+  const [cfValues, setCfValues] = React.useState<Record<string, unknown>>({});
+  const [cfDefs, setCfDefs] = React.useState<CustomFieldDef[]>([]);
+  const [cfErrors, setCfErrors] = React.useState<Record<string, string>>({});
+
+  // External driver fields
+  const [extName, setExtName] = React.useState("");
+  const [extRelation, setExtRelation] = React.useState("");
+  const [extPhone, setExtPhone] = React.useState("");
+  const [extLicenseNo, setExtLicenseNo] = React.useState("");
+  const [extLicenseExpiry, setExtLicenseExpiry] = React.useState("");
+  const [extKtpUrl, setExtKtpUrl] = React.useState("");
+  const [extSimUrl, setExtSimUrl] = React.useState("");
+  const [extWaiver, setExtWaiver] = React.useState(false);
+
+  // Initialize default dates & load vehicles/pools when dialog opens
+  React.useEffect(() => {
+    if (!open) return;
+    setErrorMsg(null);
+
+    const tomorrowStart = new Date();
+    tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+    tomorrowStart.setHours(9, 0, 0, 0);
+    const tomorrowEnd = new Date(tomorrowStart);
+    tomorrowEnd.setHours(12, 0, 0, 0);
+    setStartTime((prev) => prev || toLocalDateTimeInputValue(tomorrowStart));
+    setEndTime((prev) => prev || toLocalDateTimeInputValue(tomorrowEnd));
+
+    setLoadingRefs(true);
+    Promise.all([getVehicles({ limit: 100 }), getPools()])
+      .then(([vehRes, poolList]) => {
+        setVehicles(vehRes.items);
+        setPools(poolList);
+        const preferred =
+          defaultVehicleId ||
+          vehRes.items.find(
+            (v) =>
+              v.is_active &&
+              v.status !== "MAINTENANCE" &&
+              v.status !== "OUT_OF_SERVICE"
+          )?.id ||
+          "";
+        setVehicleId(preferred);
+        if (poolList.length > 0) {
+          setPickupPoolId((prev) => prev || poolList[0].id);
+          setReturnPoolId((prev) => prev || poolList[0].id);
+        }
+      })
+      .catch((err) => {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? err.message
+            : "Gagal memuat daftar kendaraan dan pool."
+        );
+      })
+      .finally(() => setLoadingRefs(false));
+  }, [open, defaultVehicleId]);
+
+  // Fetch HRIS-available drivers whenever INTERNAL_DRIVER mode and valid time range are set
+  React.useEffect(() => {
+    if (!open || driverMode !== "INTERNAL_DRIVER" || !startTime || !endTime) {
+      return;
+    }
+    const startRFC = toRFC3339WithOffset(startTime);
+    const endRFC = toRFC3339WithOffset(endTime);
+    if (new Date(endTime) <= new Date(startTime)) {
+      setDrivers([]);
+      return;
+    }
+
+    setLoadingDrivers(true);
+    getAvailableDrivers(startRFC, endRFC)
+      .then((list) => {
+        setDrivers(list);
+        if (list.length > 0 && !list.some((d) => d.driver_id === internalDriverId)) {
+          setInternalDriverId(list[0].driver_id);
+        } else if (list.length === 0) {
+          setInternalDriverId("");
+        }
+      })
+      .catch(() => {
+        setDrivers([]);
+      })
+      .finally(() => setLoadingDrivers(false));
+  }, [open, driverMode, startTime, endTime, internalDriverId]);
+
+  const selectedVehicle = vehicles.find((v) => v.id === vehicleId);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!vehicleId) {
+      setErrorMsg("Silakan pilih kendaraan terlebih dahulu.");
+      return;
+    }
+    if (!destination.trim()) {
+      setErrorMsg("Tujuan perjalanan wajib diisi.");
+      return;
+    }
+    if (!startTime || !endTime || new Date(endTime) <= new Date(startTime)) {
+      setErrorMsg("Waktu selesai harus lebih besar dari waktu mulai.");
+      return;
+    }
+    if (driverMode === "INTERNAL_DRIVER" && !internalDriverId) {
+      setErrorMsg(
+        "Silakan pilih supir internal yang tersedia pada rentang waktu tersebut."
+      );
+      return;
+    }
+    if (driverMode === "EXTERNAL_DRIVER") {
+      if (
+        !extName.trim() ||
+        !extRelation.trim() ||
+        !extPhone.trim() ||
+        !extLicenseNo.trim() ||
+        !extLicenseExpiry.trim() ||
+        !extKtpUrl.trim() ||
+        !extSimUrl.trim() ||
+        !extWaiver
+      ) {
+        setErrorMsg(
+          "Untuk supir eksternal, seluruh field identitas, dokumen KTP/SIM, dan persetujuan Digital Waiver wajib dilengkapi."
+        );
+        return;
+      }
+    }
+
+    const dErrs = validateDynamicFields(cfDefs, cfValues);
+    if (Object.keys(dErrs).length > 0) {
+      setCfErrors(dErrs);
+      setErrorMsg("Mohon lengkapi informasi tambahan yang wajib diisi.");
+      return;
+    }
+    setCfErrors({});
+
+    setSubmitting(true);
+    try {
+      const created = await createBooking({
+        vehicle_id: vehicleId,
+        pickup_pool_id: pickupPoolId || undefined,
+        return_pool_id: returnPoolId || undefined,
+        trip_purpose: tripPurpose,
+        driver_mode: driverMode,
+        internal_driver_id:
+          driverMode === "INTERNAL_DRIVER" ? internalDriverId : null,
+        destination: destination.trim(),
+        passenger_count: Number(passengerCount) || 1,
+        start_time: toRFC3339WithOffset(startTime),
+        end_time: toRFC3339WithOffset(endTime),
+        notes: notes.trim() || undefined,
+        external_driver:
+          driverMode === "EXTERNAL_DRIVER"
+            ? {
+                name: extName.trim(),
+                relation: extRelation.trim(),
+                phone: extPhone.trim(),
+                license_no: extLicenseNo.trim(),
+                license_expiry: extLicenseExpiry.trim(),
+                ktp_url: extKtpUrl.trim(),
+                sim_url: extSimUrl.trim(),
+                waiver_accepted: extWaiver,
+              }
+            : undefined,
+      });
+
+      if (cfDefs.length > 0 && Object.keys(cfValues).length > 0) {
+        await upsertCustomFieldValues("BOOKING", created.id, cfValues).catch(() => {});
+      }
+
+      // Reset transient fields
+      setDestination("");
+      setNotes("");
+      setExtWaiver(false);
+      setCfValues({});
+      onSuccess?.();
+      onClose();
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setErrorMsg(`[${err.code}] ${err.message}`);
+      } else {
+        setErrorMsg("Terjadi kesalahan saat mengirim pengajuan booking.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <DrawerModal
+      open={open}
+      onClose={onClose}
+      title="Ajukan Booking Kendaraan"
+      description="Validasi anti-bentrok 3 arah (unit, work order bengkel, dan jadwal supir HRIS) dijalankan otomatis oleh server."
+      size="lg"
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={submitting}>
+            Batal
+          </Button>
+          <Button type="submit" form="create-booking-form" disabled={submitting || loadingRefs}>
+            {submitting ? "Menyimpan..." : "Kirim Pengajuan Booking"}
+          </Button>
+        </>
+      }
+    >
+      <form id="create-booking-form" onSubmit={handleSubmit} className="space-y-5">
+        {errorMsg && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3 text-sm text-status-overdue">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <Label htmlFor="bkg-vehicle">Kendaraan</Label>
+          <Select
+            id="bkg-vehicle"
+            value={vehicleId}
+            onChange={(e) => setVehicleId(e.target.value)}
+            disabled={loadingRefs}
+            required
+          >
+            <option value="">-- Pilih kendaraan --</option>
+            {vehicles.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.plate_number} — {v.brand} {v.model} ({v.ownership_type} · {v.status})
+              </option>
+            ))}
+          </Select>
+          {selectedVehicle && (
+            <p className="text-xs text-muted-foreground">
+              Kapasitas {selectedVehicle.seat_capacity} kursi · Pribadi:{" "}
+              {selectedVehicle.allow_personal_trip ? "Diizinkan" : "Tidak"} ·
+              Supir Eksternal:{" "}
+              {selectedVehicle.allow_external_driver ? "Diizinkan" : "Tidak"}
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="bkg-pickup">Pool Ambil</Label>
+            <Select
+              id="bkg-pickup"
+              value={pickupPoolId}
+              onChange={(e) => setPickupPoolId(e.target.value)}
+            >
+              {pools.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code} — {p.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="bkg-return">Pool Kembali</Label>
+            <Select
+              id="bkg-return"
+              value={returnPoolId}
+              onChange={(e) => setReturnPoolId(e.target.value)}
+            >
+              {pools.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code} — {p.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="bkg-start">Waktu Mulai</Label>
+            <Input
+              id="bkg-start"
+              type="datetime-local"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="bkg-end">Waktu Selesai</Label>
+            <Input
+              id="bkg-end"
+              type="datetime-local"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="space-y-2">
+            <Label htmlFor="bkg-purpose">Tujuan Perjalanan</Label>
+            <Select
+              id="bkg-purpose"
+              value={tripPurpose}
+              onChange={(e) => setTripPurpose(e.target.value as TripPurpose)}
+            >
+              <option value="OPERASIONAL">OPERASIONAL (Dinas)</option>
+              <option value="PRIBADI">PRIBADI (Keluarga)</option>
+            </Select>
+          </div>
+          <div className="space-y-2 sm:col-span-2">
+            <Label htmlFor="bkg-driver-mode">Mode Pengemudi</Label>
+            <Select
+              id="bkg-driver-mode"
+              value={driverMode}
+              onChange={(e) => setDriverMode(e.target.value as DriverMode)}
+            >
+              <option value="SELF">SELF — Lepas Kunci (Setir Sendiri)</option>
+              <option value="INTERNAL_DRIVER">
+                INTERNAL_DRIVER — Supir Kantor (HRIS)
+              </option>
+              <option value="EXTERNAL_DRIVER">
+                EXTERNAL_DRIVER — Pihak Ketiga / Keluarga (Wajib KTP/SIM)
+              </option>
+            </Select>
+          </div>
+        </div>
+
+        {driverMode === "INTERNAL_DRIVER" && (
+          <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5">
+            <div className="flex items-center justify-between">
+              <Label>Pilih Supir Internal Tersedia (Cek SHIFT HRIS)</Label>
+              {loadingDrivers && (
+                <span className="text-xs text-muted-foreground">
+                  Memeriksa jadwal...
+                </span>
+              )}
+            </div>
+            {drivers.length === 0 ? (
+              <p className="text-xs text-status-due-soon">
+                Tidak ada supir internal yang memenuhi SHIFT dan bebas bentrok
+                pada rentang waktu ini.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {drivers.map((drv) => (
+                  <DriverAvailabilityPill
+                    key={drv.driver_id}
+                    driver={drv}
+                    selected={internalDriverId === drv.driver_id}
+                    onSelect={(d) => setInternalDriverId(d.driver_id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {driverMode === "EXTERNAL_DRIVER" && (
+          <div className="space-y-4 rounded-lg border border-status-due-soon/30 bg-status-due-soon-soft/40 p-4">
+            <div className="flex items-start gap-2 text-xs text-foreground">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-due-soon" />
+              <p>
+                Sesuai kebijakan kepatuhan <strong>UU PDP</strong>, foto KTP &
+                SIM supir eksternal disimpan terenkripsi dan akan dihapus
+                otomatis setelah masa retensi selesai.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-name">Nama Lengkap Supir</Label>
+                <Input
+                  id="ext-name"
+                  placeholder="Andi Wijaya"
+                  value={extName}
+                  onChange={(e) => setExtName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-relation">Hubungan</Label>
+                <Input
+                  id="ext-relation"
+                  placeholder="Adik Kandung"
+                  value={extRelation}
+                  onChange={(e) => setExtRelation(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-phone">Nomor HP</Label>
+                <Input
+                  id="ext-phone"
+                  placeholder="081234567890"
+                  value={extPhone}
+                  onChange={(e) => setExtPhone(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-sim-no">Nomor SIM</Label>
+                <Input
+                  id="ext-sim-no"
+                  placeholder="SIM-A-99887766"
+                  value={extLicenseNo}
+                  onChange={(e) => setExtLicenseNo(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-sim-exp">Masa Berlaku SIM</Label>
+                <Input
+                  id="ext-sim-exp"
+                  type="date"
+                  value={extLicenseExpiry}
+                  onChange={(e) => setExtLicenseExpiry(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ext-ktp-url">URL Foto KTP (Terenkripsi)</Label>
+                <Input
+                  id="ext-ktp-url"
+                  placeholder="s3://pool-pii/encrypted/ktp.enc"
+                  value={extKtpUrl}
+                  onChange={(e) => setExtKtpUrl(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="ext-sim-url">URL Foto SIM (Terenkripsi)</Label>
+                <Input
+                  id="ext-sim-url"
+                  placeholder="s3://pool-pii/encrypted/sim.enc"
+                  value={extSimUrl}
+                  onChange={(e) => setExtSimUrl(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-input accent-primary"
+                checked={extWaiver}
+                onChange={(e) => setExtWaiver(e.target.checked)}
+              />
+              <span>
+                Saya menyetujui <strong>Digital Waiver</strong> dan bertanggung
+                jawab penuh atas penggunaan kendaraan oleh supir eksternal
+                tersebut.
+              </span>
+            </label>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="space-y-2 sm:col-span-2">
+            <Label htmlFor="bkg-dest">Destinasi / Lokasi Tujuan</Label>
+            <Input
+              id="bkg-dest"
+              placeholder="Contoh: Kantor Cabang Bandung"
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="bkg-pax">Jumlah Penumpang</Label>
+            <Input
+              id="bkg-pax"
+              type="number"
+              min={1}
+              max={20}
+              value={passengerCount}
+              onChange={(e) => setPassengerCount(Number(e.target.value))}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="bkg-notes">Catatan Tambahan (Opsional)</Label>
+          <Textarea
+            id="bkg-notes"
+            placeholder="Keperluan meeting, nomor PO, atau instruksi khusus..."
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+        </div>
+
+        <DynamicFieldRenderer
+          entityType="BOOKING"
+          values={cfValues}
+          onChange={setCfValues}
+          onDefsLoaded={setCfDefs}
+          errors={cfErrors}
+        />
+      </form>
+    </DrawerModal>
+  );
+}

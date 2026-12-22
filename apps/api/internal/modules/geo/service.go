@@ -1,0 +1,235 @@
+package geo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pool-station/api/internal/middleware"
+	"pool-station/api/internal/modules/aud"
+	"pool-station/api/internal/pkg"
+)
+
+// Service implements geofencing, telemetry ingestion, location history, and alerts.
+type Service struct {
+	pool *pgxpool.Pool
+	repo *Repository
+}
+
+// NewService creates a new geo Service.
+func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
+	return &Service{pool: pool, repo: repo}
+}
+
+func (s *Service) ListGeofences(ctx context.Context) ([]Geofence, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+
+	var items []Geofence
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		rows, err := s.repo.ListGeofences(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+		items = rows
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *Service) CreateGeofence(ctx context.Context, req CreateGeofenceRequest) (*Geofence, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Header X-User-ID wajib diisi untuk menambah geofence")
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	req.FenceType = strings.ToUpper(strings.TrimSpace(req.FenceType))
+	if req.Name == "" {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "name geofence wajib diisi")
+	}
+	switch req.FenceType {
+	case "POOL", "OPERATIONAL_ZONE", "WORKSHOP":
+	default:
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_FENCE_TYPE", "fence_type harus POOL, OPERATIONAL_ZONE, atau WORKSHOP")
+	}
+	if len(req.Area) == 0 {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_GEOFENCE_POLYGON", "area GeoJSON Polygon wajib diisi")
+	}
+	var geoHeader struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(req.Area, &geoHeader); err != nil || !strings.EqualFold(geoHeader.Type, "Polygon") {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_GEOFENCE_POLYGON", "area harus berupa GeoJSON dengan type Polygon")
+	}
+
+	var created *Geofence
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		g, err := s.repo.CreateGeofence(ctx, tx, meta.TenantID, req.Name, req.FenceType, req.Area)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && (pgErr.Code == "XX000" || pgErr.Code == "22023" || pgErr.Code == "22P02") {
+				return pkg.WrapAppError(http.StatusBadRequest, "INVALID_GEOFENCE_POLYGON", "Format GeoJSON Polygon tidak valid untuk PostGIS", err)
+			}
+			return err
+		}
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "geo", "GEOFENCE_CREATED", "geo_geofences", g.ID.String(), nil, g, "")); err != nil {
+			return err
+		}
+		created = g
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+func (s *Service) IngestTelemetry(ctx context.Context, req TelemetryIngestRequest) (*TelemetryLocation, *GeofenceAlert, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if req.VehicleID == uuid.Nil {
+		return nil, nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_VEHICLE_ID", "vehicle_id wajib diisi")
+	}
+	req.Source = strings.ToUpper(strings.TrimSpace(req.Source))
+	if req.Source != "MOBILE_GPS" && req.Source != "HARDWARE_GPS" {
+		return nil, nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_SOURCE", "source harus MOBILE_GPS atau HARDWARE_GPS")
+	}
+	if req.Latitude < -90 || req.Latitude > 90 || req.Longitude < -180 || req.Longitude > 180 {
+		return nil, nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_COORDINATES", "latitude (-90..90) atau longitude (-180..180) tidak valid")
+	}
+	if req.RecordedAt.IsZero() {
+		return nil, nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "recorded_at wajib diisi")
+	}
+
+	var (
+		saved *TelemetryLocation
+		alert *GeofenceAlert
+	)
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		exists, err := s.repo.VehicleExists(ctx, tx, meta.TenantID, req.VehicleID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
+		}
+
+		loc, err := s.repo.InsertTelemetry(ctx, tx, meta.TenantID, req)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+				return pkg.WrapAppError(http.StatusBadRequest, "INVALID_REFERENCE", "Referensi booking_id tidak valid", err)
+			}
+			return err
+		}
+		a, err := s.repo.CheckOperationalZoneAlert(ctx, tx, meta.TenantID, req)
+		if err != nil {
+			return err
+		}
+		saved = loc
+		alert = a
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return saved, alert, nil
+}
+
+func (s *Service) GetVehicleLocation(ctx context.Context, vehicleID uuid.UUID, from, to *time.Time, limit int) (*VehicleLocationResponse, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+
+	var resp *VehicleLocationResponse
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		exists, err := s.repo.VehicleExists(ctx, tx, meta.TenantID, vehicleID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
+		}
+
+		latest, history, err := s.repo.GetVehicleLocations(ctx, tx, meta.TenantID, vehicleID, from, to, limit)
+		if err != nil {
+			return err
+		}
+		resp = &VehicleLocationResponse{
+			VehicleID: vehicleID,
+			Latest:    latest,
+			History:   history,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (s *Service) ListAlerts(ctx context.Context, filter ListAlertsFilter) ([]GeofenceAlert, pkg.ApiMeta, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.ApiMeta{}, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if filter.AlertType != "" {
+		filter.AlertType = strings.ToUpper(strings.TrimSpace(filter.AlertType))
+		switch filter.AlertType {
+		case "EXIT_ZONE", "AFTER_HOURS", "OVERDUE":
+		default:
+			return nil, pkg.ApiMeta{}, pkg.NewAppError(http.StatusBadRequest, "INVALID_ALERT_TYPE", "alert_type harus EXIT_ZONE, AFTER_HOURS, atau OVERDUE")
+		}
+	}
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = 20
+	} else if filter.Limit > 200 {
+		filter.Limit = 200
+	}
+
+	var (
+		items []GeofenceAlert
+		total int
+	)
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		rows, count, err := s.repo.ListAlerts(ctx, tx, meta.TenantID, filter)
+		if err != nil {
+			return err
+		}
+		items = rows
+		total = count
+		return nil
+	})
+	if err != nil {
+		return nil, pkg.ApiMeta{}, err
+	}
+	return items, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: total}, nil
+}

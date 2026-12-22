@@ -1,0 +1,776 @@
+export type UserRole =
+  | "SUPER_ADMIN"
+  | "ADMIN_GA"
+  | "APPROVER"
+  | "SECURITY"
+  | "DRIVER"
+  | "USER";
+
+export type VehicleStatus =
+  | "AVAILABLE"
+  | "DUE_SOON"
+  | "BOOKED"
+  | "IN_USE"
+  | "MAINTENANCE"
+  | "OVERDUE"
+  | "OUT_OF_SERVICE";
+
+export type VehicleCategory =
+  | "MPV"
+  | "SUV"
+  | "SEDAN"
+  | "PICKUP"
+  | "BOX"
+  | "MOTORCYCLE"
+  | "EV";
+
+export type VehicleOwnership = "OWNED" | "RENTED";
+
+export type BookingStatus =
+  | "DRAFT"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "CHECKED_OUT"
+  | "CHECKED_IN"
+  | "COMPLETED"
+  | "CANCELLED"
+  | "AUTO_RELEASED";
+
+export type TripPurpose = "OPERASIONAL" | "PRIBADI";
+
+export type DriverMode =
+  | "SELF"
+  | "INTERNAL_DRIVER"
+  | "EXTERNAL_DRIVER"
+  | "VENDOR_DRIVER";
+
+export interface ApiMeta {
+  page: number;
+  limit: number;
+  total: number;
+}
+
+export interface ApiResponse<T> {
+  success: boolean;
+  message: string;
+  data: T;
+  meta?: ApiMeta;
+}
+
+export interface ApiErrorBody {
+  success: false;
+  error: {
+    code: string;
+    message: string;
+  };
+}
+
+export interface HealthData {
+  status: string;
+  env: string;
+  database: string;
+}
+
+export interface TenantPolicy {
+  tenant_id: string;
+  default_buffer_minutes: number;
+  noshow_autorelease_enabled: boolean;
+  noshow_release_minutes: number;
+  approval_sla_hours: number;
+  max_driver_hours_per_day: number;
+  min_driver_rest_minutes: number;
+  pool_checkin_radius_meters: number;
+  pii_purge_enabled: boolean;
+  pii_retention_days: number;
+  telemetry_retention_days: number;
+  allow_personal_trip_global: boolean;
+  allow_external_driver_global: boolean;
+  updated_at?: string;
+}
+
+export interface Pool {
+  id: string;
+  tenant_id: string;
+  code: string;
+  name: string;
+  address?: string;
+  latitude: number;
+  longitude: number;
+  radius_meters: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatePoolPayload {
+  code: string;
+  name: string;
+  address?: string;
+  latitude: number;
+  longitude: number;
+  radius_meters: number;
+}
+
+export interface UpdatePoolPayload {
+  name?: string;
+  address?: string;
+  latitude?: number;
+  longitude?: number;
+  radius_meters?: number;
+  is_active?: boolean;
+}
+
+export interface Vehicle {
+  id: string;
+  tenant_id: string;
+  current_pool_id?: string;
+  plate_number: string;
+  qr_code: string;
+  chassis_no?: string;
+  engine_no?: string;
+  brand: string;
+  model: string;
+  year?: number;
+  color?: string;
+  category: VehicleCategory;
+  transmission?: string;
+  fuel_type?: string;
+  seat_capacity: number;
+  current_odometer_km: number;
+  service_interval_km: number;
+  next_service_km?: number;
+  next_service_date?: string;
+  key_location_note?: string;
+  status: VehicleStatus;
+  purchase_date?: string;
+  purchase_cost: number;
+  monthly_depreciation: number;
+  ownership_type: VehicleOwnership;
+  vendor_id?: string;
+  contract_no?: string;
+  contract_start_date?: string;
+  contract_end_date?: string;
+  monthly_rental_cost: number;
+  km_quota_limit?: number;
+  allow_personal_trip: boolean;
+  allow_external_driver: boolean;
+  includes_vendor_driver: boolean;
+  is_replacement_unit: boolean;
+  replaces_vehicle_id?: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RentalVendor {
+  id: string;
+  tenant_id: string;
+  name: string;
+  pic_name?: string;
+  pic_phone?: string;
+  emergency_phone?: string;
+  sla_notes?: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VehicleDocument {
+  id: string;
+  tenant_id: string;
+  vehicle_id: string;
+  doc_type: "STNK_ANNUAL" | "STNK_5YEAR" | "KIR" | "INSURANCE" | "TAX" | "CONTRACT";
+  doc_number?: string;
+  expiry_date: string;
+  cost_amount: number;
+  file_url?: string;
+  reminder_h30_sent: boolean;
+  reminder_h7_sent: boolean;
+  reminder_h1_sent: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FleetCard {
+  id: string;
+  tenant_id: string;
+  vehicle_id?: string;
+  card_type: "ETOLL" | "FUEL_CARD";
+  card_number: string;
+  provider?: string;
+  last_balance: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Employee {
+  id: string;
+  tenant_id: string;
+  employee_id: string;
+  full_name: string;
+  email: string;
+  phone?: string;
+  department?: string;
+  cost_center_code?: string;
+  job_title?: string;
+  role: string;
+  status: "ACTIVE" | "RESIGNED" | "INACTIVE" | "SUSPENDED";
+  supervisor_id?: string;
+  delegate_approver_id?: string;
+  sim_number?: string;
+  sim_expiry_date?: string;
+  hris_synced_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DriverScheduleView {
+  id: string;
+  tenant_id: string;
+  driver_id: string;
+  employee_id: string;
+  driver_name: string;
+  sim_type?: string;
+  schedule_type: "SHIFT" | "LEAVE" | "SICK" | "PERMIT" | "OFF";
+  time_range: string;
+  start_time: string;
+  end_time: string;
+  hris_ref_id?: string;
+  notes?: string;
+  synced_at: string;
+}
+
+export interface InspectionTemplate {
+  id: string;
+  tenant_id: string;
+  vehicle_category: VehicleCategory;
+  item_code: string;
+  item_label: string;
+  is_required: boolean;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export interface ExternalDriverInput {
+  name: string;
+  relation: string;
+  phone: string;
+  license_no: string;
+  license_expiry: string;
+  ktp_url: string;
+  sim_url: string;
+  waiver_accepted: boolean;
+}
+
+export interface Booking {
+  id: string;
+  tenant_id: string;
+  booking_code: string;
+  requester_id: string;
+  vehicle_id: string;
+  driver_mode: DriverMode;
+  internal_driver_id?: string;
+  trip_purpose: TripPurpose;
+  cost_center_code?: string;
+  pickup_pool_id?: string;
+  return_pool_id?: string;
+  destination: string;
+  passenger_count: number;
+  notes?: string;
+  start_time: string;
+  end_time: string;
+  blocked_range: string;
+  is_emergency: boolean;
+  override_reason?: string;
+  external_driver_name?: string;
+  external_driver_relation?: string;
+  external_driver_phone?: string;
+  external_driver_license_no?: string;
+  external_driver_license_expiry?: string;
+  status: BookingStatus;
+  gate_pass_qr?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BookingPIIRecord {
+  booking_id: string;
+  booking_code: string;
+  driver_mode: string;
+  external_driver_name?: string;
+  external_driver_relation?: string;
+  external_driver_phone?: string;
+  external_driver_license_no?: string;
+  external_driver_license_expiry?: string;
+  external_driver_ktp_url?: string;
+  external_driver_sim_url?: string;
+  pii_expires_at?: string;
+  waiver_accepted_at?: string;
+}
+
+export interface CreateBookingRequest {
+  vehicle_id: string;
+  pickup_pool_id?: string;
+  return_pool_id?: string;
+  trip_purpose: TripPurpose;
+  driver_mode: DriverMode;
+  internal_driver_id?: string | null;
+  destination: string;
+  passenger_count: number;
+  start_time: string;
+  end_time: string;
+  notes?: string;
+  external_driver?: ExternalDriverInput;
+}
+
+export interface AvailableDriver {
+  driver_id: string;
+  user_id: string;
+  employee_id: string;
+  full_name: string;
+  phone?: string;
+  home_pool_id?: string;
+  sim_type?: string;
+  sim_number?: string;
+  is_available: boolean;
+}
+
+export interface WorkOrder {
+  id: string;
+  tenant_id: string;
+  vehicle_id: string;
+  vendor_id?: string;
+  order_type: string;
+  status: string;
+  is_unsafe_to_drive: boolean;
+  workshop_name?: string;
+  odometer_at_service?: number;
+  issue_summary: string;
+  blocked_range?: string;
+  parts_cost: number;
+  labor_cost: number;
+  warranty_until?: string;
+  estimated_finish_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeofenceAlert {
+  id: string;
+  tenant_id: string;
+  vehicle_id: string;
+  booking_id?: string;
+  alert_type: string;
+  message?: string;
+  latitude?: number;
+  longitude?: number;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  tenant_id: string;
+  actor_type: string;
+  actor_id?: string;
+  actor_role?: string;
+  module: string;
+  action: string;
+  entity_type: string;
+  entity_id?: string;
+  before_data?: Record<string, unknown> | null;
+  after_data?: Record<string, unknown> | null;
+  reason?: string;
+  ip_address?: string;
+  user_agent?: string;
+  platform?: string;
+  device_id?: string;
+  created_at: string;
+}
+
+export interface DevPersona {
+  id: string;
+  name: string;
+  role: UserRole;
+  label: string;
+}
+
+// ============================================================================
+// Enterprise Wave 1 Types (000003 & 000004 — OpenAPI v2.6.0)
+// ============================================================================
+
+export type ScopeType = "ALL_TENANT" | "POOL" | "DEPARTMENT" | "OWNERSHIP";
+
+export interface UserScope {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  role_code: UserRole;
+  scope_type: ScopeType;
+  pool_id?: string | null;
+  department_code?: string | null;
+  ownership_type?: VehicleOwnership | null;
+  permissions_json: string[];
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalDelegation {
+  id: string;
+  tenant_id: string;
+  delegator_user_id: string;
+  delegate_user_id: string;
+  valid_from: string;
+  valid_until: string;
+  reason: string;
+  is_active: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface UserSession {
+  id: string;
+  tenant_id: string;
+  user_id?: string | null;
+  session_type: "WEB" | "MOBILE" | "KIOSK_DEVICE" | "API_TOKEN";
+  device_name: string;
+  pool_id?: string | null;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  last_used_at?: string | null;
+  expires_at: string;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+  created_at: string;
+}
+
+export interface CreateKioskTokenResponse {
+  session: UserSession;
+  kiosk_token: string;
+}
+
+export interface ReferenceItem {
+  id: string;
+  tenant_id: string;
+  category: string;
+  code: string;
+  label: string;
+  description?: string | null;
+  sort_order: number;
+  is_system: boolean;
+  is_active: boolean;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CustomFieldEntityType =
+  | "VEHICLE"
+  | "EMPLOYEE"
+  | "BOOKING"
+  | "WORK_ORDER"
+  | "VENDOR"
+  | "INCIDENT"
+  | "ISSUE"
+  | "EQUIPMENT";
+
+export type CustomFieldDataType =
+  | "TEXT"
+  | "NUMBER"
+  | "DATE"
+  | "SELECT"
+  | "MULTI_SELECT"
+  | "BOOLEAN";
+
+export interface CustomFieldDef {
+  id: string;
+  tenant_id: string;
+  entity_type: CustomFieldEntityType;
+  field_key: string;
+  label: string;
+  data_type: CustomFieldDataType;
+  options_json: string[];
+  validation_json: Record<string, unknown>;
+  is_required: boolean;
+  show_in_table: boolean;
+  show_in_mobile: boolean;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomFieldValue {
+  id?: string;
+  tenant_id: string;
+  entity_type: CustomFieldEntityType;
+  entity_id: string;
+  values_json: Record<string, unknown>;
+  updated_by?: string | null;
+  updated_at?: string;
+}
+
+export type ConnectorType =
+  | "HRIS"
+  | "ERP"
+  | "WHATSAPP"
+  | "GPS_TRACKER"
+  | "SSO_OIDC";
+
+export type AuthType =
+  | "NONE"
+  | "API_KEY"
+  | "BEARER"
+  | "BASIC"
+  | "OAUTH2_CLIENT";
+
+export interface IntegrationConnector {
+  id: string;
+  tenant_id: string;
+  code: string;
+  name: string;
+  connector_type: ConnectorType;
+  base_url: string;
+  auth_type: AuthType;
+  auth_config_mask: string;
+  endpoints_json: Record<string, unknown>;
+  field_mapping_json: Record<string, string>;
+  sync_enabled: boolean;
+  sync_cron?: string | null;
+  last_sync_at?: string | null;
+  last_sync_status?: "SUCCESS" | "PARTIAL" | "FAILED" | null;
+  last_sync_summary: Record<string, unknown>;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConnectorTestResponse {
+  reachable: boolean;
+  status_code?: number;
+  latency_ms: number;
+  message: string;
+}
+
+export interface Webhook {
+  id: string;
+  tenant_id: string;
+  connector_id?: string | null;
+  direction: "INBOUND" | "OUTBOUND";
+  name: string;
+  endpoint_token?: string | null;
+  target_url?: string | null;
+  events: string[];
+  scope_filter_json: Record<string, unknown>;
+  signing_secret_mask: string;
+  has_previous_secret: boolean;
+  secret_grace_until?: string | null;
+  timeout_ms: number;
+  max_retries: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateWebhookResponse {
+  webhook: Webhook;
+  signing_secret: string;
+}
+
+export interface RotateSecretResponse {
+  webhook: Webhook;
+  signing_secret: string;
+  secret_grace_until: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  tenant_id: string;
+  webhook_id: string;
+  direction: "INBOUND" | "OUTBOUND";
+  event_name: string;
+  idempotency_key: string;
+  request_headers: Record<string, unknown>;
+  request_payload: Record<string, unknown>;
+  response_status?: number | null;
+  response_body?: string | null;
+  duration_ms?: number | null;
+  attempt_count: number;
+  status: "PENDING" | "DELIVERED" | "RETRYING" | "FAILED" | "DEAD_LETTER";
+  next_retry_at?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export type IssueSource =
+  | "INSPECTION"
+  | "MOBILE"
+  | "WEB"
+  | "DTC"
+  | "RECALL"
+  | "DRIVER_REPORT";
+
+export type IssuePriority = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+
+export type IssueStatus =
+  | "OPEN"
+  | "TRIAGED"
+  | "IN_WORK_ORDER"
+  | "RESOLVED"
+  | "CLOSED"
+  | "WONT_FIX";
+
+export interface WarrantySummary {
+  id: string;
+  vehicle_id: string;
+  coverage_type: string;
+  component_category: string;
+  policy_number?: string | null;
+  provider_name: string;
+  valid_from_date: string;
+  valid_until_date: string;
+  valid_until_km?: number | null;
+}
+
+export interface Issue {
+  id: string;
+  tenant_id: string;
+  issue_number: string;
+  vehicle_id: string;
+  booking_id?: string | null;
+  source: IssueSource;
+  category: string;
+  title: string;
+  description?: string | null;
+  dtc_code?: string | null;
+  priority: IssuePriority;
+  is_unsafe_to_drive: boolean;
+  status: IssueStatus;
+  odometer_km?: number | null;
+  photo_urls: string[];
+  work_order_id?: string | null;
+  reported_by?: string | null;
+  assigned_to?: string | null;
+  resolved_at?: string | null;
+  resolution_notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssueDetail {
+  issue: Issue;
+  active_warranties: WarrantySummary[];
+}
+
+export interface WorkOrderItem {
+  id: string;
+  tenant_id: string;
+  work_order_id: string;
+  item_type: "LABOR" | "PART" | "SUBLET" | "FEE" | "DISCOUNT";
+  part_id?: string | null;
+  description: string;
+  qty: number;
+  unit_cost: number;
+  tax_amount: number;
+  subtotal: number;
+  warranty_id?: string | null;
+  warranty_claimed: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkOrderDetail {
+  work_order: WorkOrder;
+  items: WorkOrderItem[];
+  active_warranties: WarrantySummary[];
+}
+
+export interface IncidentReport {
+  id: string;
+  tenant_id: string;
+  booking_id?: string | null;
+  vehicle_id: string;
+  incident_type: "ACCIDENT" | "BREAKDOWN" | "DAMAGE" | "THEFT";
+  chronology: string;
+  location?: { latitude: number; longitude: number } | null;
+  photo_urls: string[];
+  insurance_claim_no?: string | null;
+  own_risk_amount: number;
+  billed_to?: "COMPANY" | "PERSONAL" | null;
+  work_order_id?: string | null;
+  reported_by: string;
+  occurred_at: string;
+  created_at: string;
+}
+
+export interface TrafficFine {
+  id: string;
+  tenant_id: string;
+  vehicle_id: string;
+  booking_id?: string | null;
+  violation_at: string;
+  ticket_number?: string | null;
+  amount: number;
+  billed_to: "COMPANY" | "PERSONAL";
+  status: "UNPAID" | "PAID" | "DISPUTED";
+  driver_note?: string | null;
+  receipt_url?: string | null;
+  paid_at?: string | null;
+  created_at: string;
+}
+
+export interface Geofence {
+  id: string;
+  tenant_id: string;
+  name: string;
+  fence_type: "POOL" | "OPERATIONAL_ZONE" | "WORKSHOP";
+  area_geojson?: unknown;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VehicleLocationResponse {
+  vehicle_id: string;
+  latest?: {
+    latitude: number;
+    longitude: number;
+    speed_kmh?: number;
+    heading?: number;
+    source: string;
+    recorded_at: string;
+  } | null;
+  history: Array<{
+    latitude: number;
+    longitude: number;
+    speed_kmh?: number;
+    recorded_at: string;
+  }>;
+}
+
+export interface HandoverPayload {
+  vehicle_qr_code: string;
+  odometer_km: number;
+  fuel_level_pct?: number;
+  fleet_card_id?: string | null;
+  card_balance?: number | null;
+  checklist_result: Record<string, boolean>;
+  photo_urls: string[];
+  gps?: { latitude: number; longitude: number };
+  notes?: string;
+  inspection_duration_sec?: number;
+  client_submitted_at?: string;
+}
+
+export interface CreateExpensePayload {
+  expense_type: "FUEL" | "ETOLL" | "PARKING" | "WASH" | "FINE" | "OTHER";
+  amount: number;
+  liters?: number;
+  fleet_card_id?: string;
+  cost_center_code?: string;
+  billed_to: "COMPANY" | "PERSONAL";
+  receipt_url?: string;
+}

@@ -1,0 +1,9 @@
+﻿.env
+*.local
+bin/
+dist/
+node_modules/
+.next/
+build/
+.dart_tool/
+*.log

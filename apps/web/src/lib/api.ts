@@ -1,0 +1,1400 @@
+import type {
+  ApiErrorBody,
+  ApiMeta,
+  ApiResponse,
+  ApprovalDelegation,
+  AuditLog,
+  AvailableDriver,
+  Booking,
+  BookingPIIRecord,
+  ConnectorTestResponse,
+  CreateBookingRequest,
+  CreateExpensePayload,
+  CreateKioskTokenResponse,
+  CreatePoolPayload,
+  CreateWebhookResponse,
+  CustomFieldDef,
+  CustomFieldEntityType,
+  CustomFieldValue,
+  DevPersona,
+  DriverScheduleView,
+  Employee,
+  FleetCard,
+  Geofence,
+  GeofenceAlert,
+  HandoverPayload,
+  HealthData,
+  IncidentReport,
+  InspectionTemplate,
+  IntegrationConnector,
+  Issue,
+  IssueDetail,
+  Pool,
+  ReferenceItem,
+  RentalVendor,
+  RotateSecretResponse,
+  TenantPolicy,
+  TrafficFine,
+  UpdatePoolPayload,
+  UserScope,
+  UserSession,
+  Vehicle,
+  VehicleCategory,
+  VehicleDocument,
+  VehicleLocationResponse,
+  Webhook,
+  WebhookDelivery,
+  WorkOrder,
+  WorkOrderDetail,
+  WorkOrderItem,
+} from "./types";
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8080/api/v1";
+
+export const DEFAULT_TENANT_ID =
+  process.env.NEXT_PUBLIC_TENANT_ID || "11111111-1111-1111-1111-111111111111";
+
+export const DEV_PERSONAS: DevPersona[] = [
+  {
+    id: "33333333-3333-3333-3333-333333333301",
+    name: "Rana Super Admin",
+    role: "SUPER_ADMIN",
+    label: "Rana (SUPER_ADMIN)",
+  },
+  {
+    id: "33333333-3333-3333-3333-333333333302",
+    name: "Budi Santoso",
+    role: "ADMIN_GA",
+    label: "Budi Santoso (ADMIN_GA)",
+  },
+  {
+    id: "33333333-3333-3333-3333-333333333303",
+    name: "Dewi Kartika",
+    role: "APPROVER",
+    label: "Dewi Kartika (APPROVER)",
+  },
+  {
+    id: "33333333-3333-3333-3333-333333333304",
+    name: "Dadan Security",
+    role: "SECURITY",
+    label: "Dadan Security (SECURITY)",
+  },
+  {
+    id: "33333333-3333-3333-3333-333333333306",
+    name: "Asep Supriatna",
+    role: "DRIVER",
+    label: "Asep Supriatna (DRIVER)",
+  },
+  {
+    id: "33333333-3333-3333-3333-333333333305",
+    name: "Siti Rahma",
+    role: "USER",
+    label: "Siti Rahma (USER)",
+  },
+];
+
+const PERSONA_STORAGE_KEY = "pool_station_dev_persona_id";
+const TENANT_STORAGE_KEY = "pool_station_dev_tenant_id";
+
+export function getActiveTenantId(): string {
+  if (typeof window === "undefined") return DEFAULT_TENANT_ID;
+  return window.localStorage.getItem(TENANT_STORAGE_KEY) || DEFAULT_TENANT_ID;
+}
+
+export function setActiveTenantId(tenantId: string): string {
+  const cleaned = tenantId.trim() || DEFAULT_TENANT_ID;
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(TENANT_STORAGE_KEY, cleaned);
+    window.dispatchEvent(
+      new CustomEvent("pool-station:data-refresh", { detail: { tenantId: cleaned } })
+    );
+  }
+  return cleaned;
+}
+
+export function getActivePersona(): DevPersona {
+  if (typeof window === "undefined") return DEV_PERSONAS[0];
+  const savedId = window.localStorage.getItem(PERSONA_STORAGE_KEY);
+  return DEV_PERSONAS.find((p) => p.id === savedId) ?? DEV_PERSONAS[0];
+}
+
+export function setActivePersona(personaId: string): DevPersona {
+  const persona =
+    DEV_PERSONAS.find((p) => p.id === personaId) ?? DEV_PERSONAS[0];
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(PERSONA_STORAGE_KEY, persona.id);
+    window.dispatchEvent(
+      new CustomEvent("pool-station:persona-changed", { detail: persona })
+    );
+  }
+  return persona;
+}
+
+export class ApiClientError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+interface RequestOptions extends Omit<RequestInit, "headers"> {
+  headers?: Record<string, string>;
+  skipTenant?: boolean;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<ApiResponse<T>> {
+  const persona = getActivePersona();
+  const tenantId = getActiveTenantId();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Platform": "WEB",
+    ...options.headers,
+  };
+
+  if (options.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (!options.skipTenant) {
+    headers["X-Tenant-ID"] = tenantId;
+    headers["X-User-ID"] = persona.id;
+    headers["X-User-Role"] = persona.role;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiClientError(
+      0,
+      "NETWORK_ERROR",
+      "Tidak dapat terhubung ke server API (pastikan backend berjalan di localhost:8080)."
+    );
+  }
+
+  let payload: ApiResponse<T> | ApiErrorBody | null = null;
+  try {
+    payload = (await response.json()) as ApiResponse<T> | ApiErrorBody;
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok || (payload && !payload.success)) {
+    const errPayload = payload as ApiErrorBody | null;
+    throw new ApiClientError(
+      response.status,
+      errPayload?.error?.code || `HTTP_${response.status}`,
+      errPayload?.error?.message ||
+        `Permintaan gagal dengan status HTTP ${response.status}`
+    );
+  }
+
+  return payload as ApiResponse<T>;
+}
+
+function buildQuery(
+  params: Record<string, string | number | boolean | undefined>
+) {
+  const sp = new URLSearchParams();
+  Object.entries(params).forEach(([key, val]) => {
+    if (val !== undefined && val !== "") {
+      sp.set(key, String(val));
+    }
+  });
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+// Health
+export async function getHealth(): Promise<HealthData> {
+  const res = await apiFetch<HealthData>("/health", { skipTenant: true });
+  return res.data;
+}
+
+// sys: Policies & Pools
+export async function getTenantPolicies(): Promise<TenantPolicy> {
+  const res = await apiFetch<TenantPolicy>("/tenants/policies");
+  return res.data;
+}
+
+export async function updateTenantPolicies(
+  payload: Partial<Omit<TenantPolicy, "tenant_id" | "updated_at">>
+): Promise<TenantPolicy> {
+  const res = await apiFetch<TenantPolicy>("/tenants/policies", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getPools(): Promise<Pool[]> {
+  const res = await apiFetch<Pool[]>("/pools");
+  return res.data ?? [];
+}
+
+export async function createPool(payload: CreatePoolPayload): Promise<Pool> {
+  const res = await apiFetch<Pool>("/pools", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updatePool(
+  id: string,
+  payload: UpdatePoolPayload
+): Promise<Pool> {
+  const res = await apiFetch<Pool>(`/pools/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+// emp: Employees, Available Drivers & Schedules
+export async function getEmployees(params?: {
+  status?: string;
+  role?: string;
+  department?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: Employee[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    status: params?.status,
+    role: params?.role,
+    department: params?.department,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<Employee[]>(`/employees${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function getAvailableDrivers(
+  startTimeRFC3339: string,
+  endTimeRFC3339: string
+): Promise<AvailableDriver[]> {
+  const qs = buildQuery({
+    start_time: startTimeRFC3339,
+    end_time: endTimeRFC3339,
+  });
+  const res = await apiFetch<AvailableDriver[]>(`/drivers/available${qs}`);
+  return res.data ?? [];
+}
+
+export async function getDriverSchedules(params?: {
+  driver_id?: string;
+  schedule_type?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: DriverScheduleView[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    driver_id: params?.driver_id,
+    schedule_type: params?.schedule_type,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<DriverScheduleView[]>(`/drivers/schedules${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+// flt: Vehicles, Vendors, Documents & Fleet Cards
+export async function getVehicles(params?: {
+  pool_id?: string;
+  status?: string;
+  ownership_type?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: Vehicle[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    pool_id: params?.pool_id,
+    status: params?.status,
+    ownership_type: params?.ownership_type,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<Vehicle[]>(`/vehicles${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function createVehicle(
+  payload: Record<string, unknown>
+): Promise<Vehicle> {
+  const res = await apiFetch<Vehicle>("/vehicles", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateVehicle(
+  id: string,
+  payload: Record<string, unknown>
+): Promise<Vehicle> {
+  const res = await apiFetch<Vehicle>(`/vehicles/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function linkReplacementVehicle(
+  targetVehicleId: string,
+  replacementVehicleId: string,
+  reason: string
+): Promise<Vehicle> {
+  const res = await apiFetch<Vehicle>(
+    `/vehicles/${targetVehicleId}/replacement`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        replacement_vehicle_id: replacementVehicleId,
+        reason,
+      }),
+    }
+  );
+  return res.data;
+}
+
+export async function getRentalVendors(): Promise<RentalVendor[]> {
+  const res = await apiFetch<RentalVendor[]>("/rental-vendors?limit=100");
+  return res.data ?? [];
+}
+
+export async function createRentalVendor(payload: {
+  name: string;
+  pic_name?: string;
+  pic_phone?: string;
+  emergency_phone?: string;
+  sla_notes?: string;
+}): Promise<RentalVendor> {
+  const res = await apiFetch<RentalVendor>("/rental-vendors", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getVehicleDocuments(
+  vehicleId: string
+): Promise<VehicleDocument[]> {
+  const res = await apiFetch<VehicleDocument[]>(
+    `/vehicles/${vehicleId}/documents`
+  );
+  return res.data ?? [];
+}
+
+export async function createVehicleDocument(
+  vehicleId: string,
+  payload: {
+    doc_type: VehicleDocument["doc_type"];
+    doc_number?: string;
+    expiry_date: string;
+    cost_amount: number;
+    file_url?: string;
+  }
+): Promise<VehicleDocument> {
+  const res = await apiFetch<VehicleDocument>(
+    `/vehicles/${vehicleId}/documents`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function getFleetCards(params?: {
+  vehicle_id?: string;
+  card_type?: string;
+}): Promise<FleetCard[]> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    card_type: params?.card_type,
+    limit: 100,
+  });
+  const res = await apiFetch<FleetCard[]>(`/fleet-cards${qs}`);
+  return res.data ?? [];
+}
+
+export async function createFleetCard(payload: {
+  vehicle_id?: string;
+  card_type: "ETOLL" | "FUEL_CARD";
+  card_number: string;
+  provider?: string;
+  last_balance: number;
+}): Promise<FleetCard> {
+  const res = await apiFetch<FleetCard>("/fleet-cards", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+// bkg: Bookings
+export async function getBookings(params?: {
+  status?: string;
+  vehicle_id?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: Booking[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    status: params?.status,
+    vehicle_id: params?.vehicle_id,
+    from: params?.from,
+    to: params?.to,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<Booking[]>(`/bookings${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function createBooking(
+  payload: CreateBookingRequest,
+  idempotencyKey?: string
+): Promise<Booking> {
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const res = await apiFetch<Booking>("/bookings", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createEmergencyBooking(
+  payload: CreateBookingRequest & { override_reason: string }
+): Promise<Booking> {
+  const res = await apiFetch<Booking>("/bookings/emergency", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function approveBooking(
+  bookingId: string,
+  decision: "APPROVED" | "REJECTED",
+  comment?: string
+): Promise<{ booking: Booking }> {
+  const res = await apiFetch<{ booking: Booking }>(
+    `/bookings/${bookingId}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision, comment: comment || "" }),
+    }
+  );
+  return res.data;
+}
+
+export async function cancelBooking(
+  bookingId: string,
+  reason?: string
+): Promise<Booking> {
+  const res = await apiFetch<Booking>(`/bookings/${bookingId}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason || "" }),
+  });
+  return res.data;
+}
+
+export async function reassignVehicle(
+  bookingId: string,
+  newVehicleId: string,
+  reason: string
+): Promise<{ booking: Booking }> {
+  const res = await apiFetch<{ booking: Booking }>(
+    `/bookings/${bookingId}/reassign-vehicle`,
+    {
+      method: "POST",
+      body: JSON.stringify({ new_vehicle_id: newVehicleId, reason }),
+    }
+  );
+  return res.data;
+}
+
+export async function checkOutBooking(
+  bookingId: string,
+  payload: HandoverPayload,
+  idempotencyKey?: string
+): Promise<unknown> {
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const res = await apiFetch<unknown>(`/bookings/${bookingId}/check-out`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function checkInBooking(
+  bookingId: string,
+  payload: HandoverPayload,
+  idempotencyKey?: string
+): Promise<unknown> {
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const res = await apiFetch<unknown>(`/bookings/${bookingId}/check-in`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createBookingExpense(
+  bookingId: string,
+  payload: CreateExpensePayload
+): Promise<unknown> {
+  const res = await apiFetch<unknown>(`/bookings/${bookingId}/expenses`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+// ops: Work Orders, Line Items, Issues, Incidents, Fines & Templates
+export async function getWorkOrders(params?: {
+  vehicle_id?: string;
+  status?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: WorkOrder[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    status: params?.status,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 50,
+  });
+  const res = await apiFetch<WorkOrder[]>(`/work-orders${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function getWorkOrderDetail(id: string): Promise<WorkOrderDetail> {
+  const res = await apiFetch<WorkOrderDetail>(`/work-orders/${id}`);
+  return res.data;
+}
+
+export async function createWorkOrder(payload: {
+  vehicle_id: string;
+  vendor_id?: string;
+  order_type: "PREVENTIVE" | "CORRECTIVE" | "VENDOR_SERVICE";
+  is_unsafe_to_drive?: boolean;
+  workshop_name?: string;
+  issue_summary: string;
+  start_time?: string;
+  end_time?: string;
+}): Promise<WorkOrder> {
+  const res = await apiFetch<WorkOrder>("/work-orders", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateWorkOrderStatus(
+  id: string,
+  payload: { status: string; parts_cost?: number; labor_cost?: number }
+): Promise<WorkOrder> {
+  const res = await apiFetch<WorkOrder>(`/work-orders/${id}/status`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getWorkOrderItems(
+  workOrderId: string
+): Promise<WorkOrderItem[]> {
+  const res = await apiFetch<WorkOrderItem[]>(
+    `/work-orders/${workOrderId}/items`
+  );
+  return res.data ?? [];
+}
+
+export async function createWorkOrderItem(
+  workOrderId: string,
+  payload: {
+    item_type: WorkOrderItem["item_type"];
+    part_id?: string | null;
+    description: string;
+    qty: number;
+    unit_cost: number;
+    tax_amount: number;
+    warranty_id?: string | null;
+    warranty_claimed?: boolean;
+  }
+): Promise<WorkOrderItem> {
+  const res = await apiFetch<WorkOrderItem>(
+    `/work-orders/${workOrderId}/items`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function updateWorkOrderItem(
+  workOrderId: string,
+  itemId: string,
+  payload: {
+    item_type: WorkOrderItem["item_type"];
+    part_id?: string | null;
+    description: string;
+    qty: number;
+    unit_cost: number;
+    tax_amount: number;
+    warranty_id?: string | null;
+    warranty_claimed?: boolean;
+  }
+): Promise<WorkOrderItem> {
+  const res = await apiFetch<WorkOrderItem>(
+    `/work-orders/${workOrderId}/items/${itemId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function deleteWorkOrderItem(
+  workOrderId: string,
+  itemId: string
+): Promise<void> {
+  await apiFetch(`/work-orders/${workOrderId}/items/${itemId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getIssues(params?: {
+  vehicle_id?: string;
+  status?: string;
+  priority?: string;
+  source?: string;
+  is_unsafe_to_drive?: boolean;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: Issue[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    status: params?.status,
+    priority: params?.priority,
+    source: params?.source,
+    is_unsafe_to_drive: params?.is_unsafe_to_drive,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<Issue[]>(`/issues${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function getIssueDetail(id: string): Promise<IssueDetail> {
+  const res = await apiFetch<IssueDetail>(`/issues/${id}`);
+  return res.data;
+}
+
+export async function createIssue(payload: {
+  vehicle_id: string;
+  booking_id?: string;
+  source: Issue["source"];
+  category: string;
+  title: string;
+  description?: string;
+  dtc_code?: string;
+  priority: Issue["priority"];
+  is_unsafe_to_drive: boolean;
+  odometer_km?: number;
+  photo_urls?: string[];
+}): Promise<Issue> {
+  const res = await apiFetch<Issue>("/issues", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateIssue(
+  id: string,
+  payload: {
+    priority?: Issue["priority"];
+    status?: Issue["status"];
+    is_unsafe_to_drive?: boolean;
+    resolution_notes?: string;
+  }
+): Promise<Issue> {
+  const res = await apiFetch<Issue>(`/issues/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function convertIssuesToWorkOrder(payload: {
+  vehicle_id: string;
+  issue_ids: string[];
+  order_type: "PREVENTIVE" | "CORRECTIVE" | "VENDOR_SERVICE";
+  is_unsafe_to_drive?: boolean;
+  workshop_name?: string;
+  issue_summary: string;
+}): Promise<{ work_order: WorkOrder; issues: Issue[] }> {
+  const res = await apiFetch<{ work_order: WorkOrder; issues: Issue[] }>(
+    "/issues/convert-to-work-order",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function getIncidents(params?: {
+  vehicle_id?: string;
+  incident_type?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: IncidentReport[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    incident_type: params?.incident_type,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 50,
+  });
+  const res = await apiFetch<IncidentReport[]>(`/incidents${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function createIncident(payload: {
+  vehicle_id: string;
+  booking_id?: string;
+  incident_type: IncidentReport["incident_type"];
+  chronology: string;
+  location?: { latitude: number; longitude: number };
+  photo_urls?: string[];
+  own_risk_amount?: number;
+  billed_to?: "COMPANY" | "PERSONAL";
+  occurred_at: string;
+}): Promise<IncidentReport> {
+  const res = await apiFetch<IncidentReport>("/incidents", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getTrafficFines(params?: {
+  vehicle_id?: string;
+  status?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: TrafficFine[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    status: params?.status,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 50,
+  });
+  const res = await apiFetch<TrafficFine[]>(`/traffic-fines${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function createTrafficFine(payload: {
+  vehicle_id: string;
+  violation_at: string;
+  ticket_number?: string;
+  amount: number;
+  billed_to: "COMPANY" | "PERSONAL";
+  driver_note?: string;
+}): Promise<TrafficFine> {
+  const res = await apiFetch<TrafficFine>("/traffic-fines", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getInspectionTemplates(params?: {
+  vehicle_category?: string;
+  include_inactive?: boolean;
+}): Promise<InspectionTemplate[]> {
+  const qs = buildQuery({
+    vehicle_category: params?.vehicle_category,
+    include_inactive: params?.include_inactive,
+  });
+  const res = await apiFetch<InspectionTemplate[]>(
+    `/inspection-templates${qs}`
+  );
+  return res.data ?? [];
+}
+
+export async function createInspectionTemplate(payload: {
+  vehicle_category: VehicleCategory;
+  item_code: string;
+  item_label: string;
+  is_required: boolean;
+  sort_order: number;
+  is_active: boolean;
+}): Promise<InspectionTemplate> {
+  const res = await apiFetch<InspectionTemplate>("/inspection-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateInspectionTemplate(
+  id: string,
+  payload: {
+    item_label?: string;
+    is_required?: boolean;
+    sort_order?: number;
+    is_active?: boolean;
+  }
+): Promise<InspectionTemplate> {
+  const res = await apiFetch<InspectionTemplate>(
+    `/inspection-templates/${id}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+// geo: Geofences, Telemetry & Alerts
+export async function getGeofences(): Promise<Geofence[]> {
+  const res = await apiFetch<Geofence[]>("/geofences");
+  return res.data ?? [];
+}
+
+export async function createGeofence(payload: {
+  name: string;
+  fence_type: "POOL" | "OPERATIONAL_ZONE" | "WORKSHOP";
+  area: { type: "Polygon"; coordinates: number[][][] };
+}): Promise<Geofence> {
+  const res = await apiFetch<Geofence>("/geofences", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getVehicleLocation(
+  vehicleId: string
+): Promise<VehicleLocationResponse> {
+  const res = await apiFetch<VehicleLocationResponse>(
+    `/vehicles/${vehicleId}/location`
+  );
+  return res.data;
+}
+
+export async function getGeofenceAlerts(): Promise<GeofenceAlert[]> {
+  const res = await apiFetch<GeofenceAlert[]>("/geofence-alerts?limit=20");
+  return res.data ?? [];
+}
+
+// rbac: Scopes, Delegations, Sessions & Kiosk Tokens
+export async function getUserScopes(params?: {
+  user_id?: string;
+  role_code?: string;
+  scope_type?: string;
+}): Promise<UserScope[]> {
+  const qs = buildQuery({
+    user_id: params?.user_id,
+    role_code: params?.role_code,
+    scope_type: params?.scope_type,
+  });
+  const res = await apiFetch<UserScope[]>(`/users/scopes${qs}`);
+  return res.data ?? [];
+}
+
+export async function createUserScope(payload: {
+  user_id: string;
+  role_code: UserScope["role_code"];
+  scope_type: UserScope["scope_type"];
+  pool_id?: string | null;
+  department_code?: string | null;
+  ownership_type?: "OWNED" | "RENTED" | null;
+  permissions_json: string[];
+}): Promise<UserScope> {
+  const res = await apiFetch<UserScope>("/users/scopes", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateUserScope(
+  id: string,
+  payload: Partial<UserScope>
+): Promise<UserScope> {
+  const res = await apiFetch<UserScope>(`/users/scopes/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function deleteUserScope(id: string): Promise<void> {
+  await apiFetch(`/users/scopes/${id}`, { method: "DELETE" });
+}
+
+export async function getApprovalDelegations(activeOnly = false): Promise<ApprovalDelegation[]> {
+  const qs = buildQuery({ active_only: activeOnly });
+  const res = await apiFetch<ApprovalDelegation[]>(`/approval-delegations${qs}`);
+  return res.data ?? [];
+}
+
+export async function createApprovalDelegation(payload: {
+  delegator_user_id: string;
+  delegate_user_id: string;
+  valid_from: string;
+  valid_until: string;
+  reason: string;
+}): Promise<ApprovalDelegation> {
+  const res = await apiFetch<ApprovalDelegation>("/approval-delegations", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function revokeApprovalDelegation(
+  id: string,
+  reason: string
+): Promise<ApprovalDelegation> {
+  const res = await apiFetch<ApprovalDelegation>(
+    `/approval-delegations/${id}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }
+  );
+  return res.data;
+}
+
+export async function getSessions(activeOnly = false): Promise<UserSession[]> {
+  const qs = buildQuery({ active_only: activeOnly });
+  const res = await apiFetch<UserSession[]>(`/sessions${qs}`);
+  return res.data ?? [];
+}
+
+export async function revokeSession(
+  id: string,
+  reason: string
+): Promise<UserSession> {
+  const res = await apiFetch<UserSession>(`/sessions/${id}/revoke`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+  return res.data;
+}
+
+export async function getKioskTokens(): Promise<UserSession[]> {
+  const res = await apiFetch<UserSession[]>("/kiosk-tokens");
+  return res.data ?? [];
+}
+
+export async function createKioskToken(payload: {
+  device_name: string;
+  pool_id: string;
+  expires_at: string;
+}): Promise<CreateKioskTokenResponse> {
+  const res = await apiFetch<CreateKioskTokenResponse>("/kiosk-tokens", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function revokeKioskToken(
+  id: string,
+  reason: string
+): Promise<UserSession> {
+  const res = await apiFetch<UserSession>(`/kiosk-tokens/${id}/revoke`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+  return res.data;
+}
+
+// dynmaster: Dynamic References & Custom Fields
+export async function getReferences(params?: {
+  category?: string;
+  is_active?: boolean;
+}): Promise<ReferenceItem[]> {
+  const qs = buildQuery({
+    category: params?.category,
+    is_active: params?.is_active,
+  });
+  const res = await apiFetch<ReferenceItem[]>(`/references${qs}`);
+  return res.data ?? [];
+}
+
+export async function createReference(payload: {
+  category: string;
+  code: string;
+  label: string;
+  description?: string;
+  sort_order: number;
+  is_active?: boolean;
+}): Promise<ReferenceItem> {
+  const res = await apiFetch<ReferenceItem>("/references", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateReference(
+  id: string,
+  payload: {
+    label?: string;
+    description?: string;
+    sort_order?: number;
+    is_active?: boolean;
+  }
+): Promise<ReferenceItem> {
+  const res = await apiFetch<ReferenceItem>(`/references/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function deleteReference(id: string): Promise<void> {
+  await apiFetch(`/references/${id}`, { method: "DELETE" });
+}
+
+export async function getCustomFieldDefs(params?: {
+  entity_type?: CustomFieldEntityType;
+  is_active?: boolean;
+}): Promise<CustomFieldDef[]> {
+  const qs = buildQuery({
+    entity_type: params?.entity_type,
+    is_active: params?.is_active,
+  });
+  const res = await apiFetch<CustomFieldDef[]>(
+    `/custom-fields/definitions${qs}`
+  );
+  return res.data ?? [];
+}
+
+export async function createCustomFieldDef(payload: {
+  entity_type: CustomFieldEntityType;
+  field_key: string;
+  label: string;
+  data_type: CustomFieldDef["data_type"];
+  options_json?: string[];
+  is_required: boolean;
+  show_in_table: boolean;
+  show_in_mobile: boolean;
+  sort_order: number;
+}): Promise<CustomFieldDef> {
+  const res = await apiFetch<CustomFieldDef>("/custom-fields/definitions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateCustomFieldDef(
+  id: string,
+  payload: Partial<CustomFieldDef>
+): Promise<CustomFieldDef> {
+  const res = await apiFetch<CustomFieldDef>(
+    `/custom-fields/definitions/${id}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function deleteCustomFieldDef(id: string): Promise<void> {
+  await apiFetch(`/custom-fields/definitions/${id}`, { method: "DELETE" });
+}
+
+export async function getCustomFieldValues(
+  entityType: CustomFieldEntityType,
+  entityId: string
+): Promise<CustomFieldValue> {
+  const res = await apiFetch<CustomFieldValue>(
+    `/custom-fields/values/${entityType}/${entityId}`
+  );
+  return res.data;
+}
+
+export async function upsertCustomFieldValues(
+  entityType: CustomFieldEntityType,
+  entityId: string,
+  valuesJson: Record<string, unknown>
+): Promise<CustomFieldValue> {
+  const res = await apiFetch<CustomFieldValue>(
+    `/custom-fields/values/${entityType}/${entityId}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ values_json: valuesJson }),
+    }
+  );
+  return res.data;
+}
+
+// integration: Connectors & Webhooks
+export async function getConnectors(connectorType?: string): Promise<IntegrationConnector[]> {
+  const qs = buildQuery({ connector_type: connectorType });
+  const res = await apiFetch<IntegrationConnector[]>(
+    `/integrations/connectors${qs}`
+  );
+  return res.data ?? [];
+}
+
+export async function createConnector(payload: {
+  code: string;
+  name: string;
+  connector_type: IntegrationConnector["connector_type"];
+  base_url: string;
+  auth_type: IntegrationConnector["auth_type"];
+  auth_config: Record<string, unknown>;
+  field_mapping_json?: Record<string, string>;
+  sync_enabled?: boolean;
+  sync_cron?: string;
+}): Promise<IntegrationConnector> {
+  const res = await apiFetch<IntegrationConnector>("/integrations/connectors", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateConnector(
+  id: string,
+  payload: Record<string, unknown>
+): Promise<IntegrationConnector> {
+  const res = await apiFetch<IntegrationConnector>(
+    `/integrations/connectors/${id}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function deleteConnector(id: string): Promise<void> {
+  await apiFetch(`/integrations/connectors/${id}`, { method: "DELETE" });
+}
+
+export async function testConnector(id: string): Promise<ConnectorTestResponse> {
+  const res = await apiFetch<ConnectorTestResponse>(
+    `/integrations/connectors/${id}/test`,
+    { method: "POST" }
+  );
+  return res.data;
+}
+
+export async function dryRunConnector(
+  id: string,
+  payload: {
+    sample_payload: Array<Record<string, unknown>>;
+    field_mapping_json?: Record<string, string>;
+  }
+): Promise<Array<Record<string, unknown>>> {
+  const res = await apiFetch<Array<Record<string, unknown>>>(
+    `/integrations/connectors/${id}/dry-run`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data ?? [];
+}
+
+export async function syncConnector(
+  id: string,
+  records?: Array<Record<string, unknown>>
+): Promise<IntegrationConnector> {
+  const res = await apiFetch<IntegrationConnector>(
+    `/integrations/connectors/${id}/sync`,
+    {
+      method: "POST",
+      body: JSON.stringify({ records: records ?? [] }),
+    }
+  );
+  return res.data;
+}
+
+export async function getWebhooks(direction?: string): Promise<Webhook[]> {
+  const qs = buildQuery({ direction });
+  const res = await apiFetch<Webhook[]>(`/webhooks${qs}`);
+  return res.data ?? [];
+}
+
+export async function createWebhook(payload: {
+  direction: "INBOUND" | "OUTBOUND";
+  name: string;
+  target_url?: string;
+  events: string[];
+  custom_headers?: Record<string, string>;
+  timeout_ms?: number;
+  max_retries?: number;
+}): Promise<CreateWebhookResponse> {
+  const res = await apiFetch<CreateWebhookResponse>("/webhooks", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateWebhook(
+  id: string,
+  payload: Record<string, unknown>
+): Promise<Webhook> {
+  const res = await apiFetch<Webhook>(`/webhooks/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function deleteWebhook(id: string): Promise<void> {
+  await apiFetch(`/webhooks/${id}`, { method: "DELETE" });
+}
+
+export async function rotateWebhookSecret(
+  id: string,
+  graceHours = 24
+): Promise<RotateSecretResponse> {
+  const res = await apiFetch<RotateSecretResponse>(
+    `/webhooks/${id}/rotate-secret`,
+    {
+      method: "POST",
+      body: JSON.stringify({ grace_hours: graceHours }),
+    }
+  );
+  return res.data;
+}
+
+export async function testWebhook(
+  id: string,
+  eventName = "system.ping"
+): Promise<WebhookDelivery> {
+  const res = await apiFetch<WebhookDelivery>(`/webhooks/${id}/test`, {
+    method: "POST",
+    body: JSON.stringify({ event_name: eventName }),
+  });
+  return res.data;
+}
+
+export async function getWebhookDeliveries(
+  webhookId: string,
+  params?: { status?: string; page?: number; limit?: number }
+): Promise<{ items: WebhookDelivery[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    status: params?.status,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 20,
+  });
+  const res = await apiFetch<WebhookDelivery[]>(
+    `/webhooks/${webhookId}/deliveries${qs}`
+  );
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function replayWebhookDelivery(
+  deliveryId: string
+): Promise<WebhookDelivery> {
+  const res = await apiFetch<WebhookDelivery>(
+    `/webhook-deliveries/${deliveryId}/replay`,
+    { method: "POST" }
+  );
+  return res.data;
+}
+
+// aud: Audit logs, export CSV & PII access
+export async function getAuditLogs(params?: {
+  module?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: AuditLog[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    module: params?.module,
+    action: params?.action,
+    from: params?.from,
+    to: params?.to,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 20,
+  });
+  const res = await apiFetch<AuditLog[]>(`/audit-logs${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function exportAuditLogsCSV(params?: {
+  module?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+}): Promise<void> {
+  const persona = getActivePersona();
+  const tenantId = getActiveTenantId();
+  const qs = buildQuery({
+    module: params?.module,
+    action: params?.action,
+    from: params?.from,
+    to: params?.to,
+  });
+  const res = await fetch(`${API_BASE_URL}/audit-logs/export${qs}`, {
+    headers: {
+      "X-Tenant-ID": tenantId,
+      "X-User-ID": persona.id,
+      "X-User-Role": persona.role,
+      "X-Platform": "WEB",
+    },
+  });
+  if (!res.ok) {
+    throw new ApiClientError(res.status, "EXPORT_FAILED", "Gagal mengekspor CSV audit log.");
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "audit-logs.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function getBookingPII(
+  bookingId: string,
+  reason?: string
+): Promise<BookingPIIRecord> {
+  const qs = buildQuery({ reason });
+  const res = await apiFetch<BookingPIIRecord>(
+    `/bookings/${bookingId}/pii-access${qs}`
+  );
+  return res.data;
+}
