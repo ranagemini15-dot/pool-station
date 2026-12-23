@@ -72,16 +72,18 @@ try {
         return
     }
 
-    # Stage semua perubahan lalu unstage file sensitif / sementara jika lolos .gitignore
+    # Stage semua perubahan lalu unstage file sensitif / sementara (termasuk di subfolder)
     git add -A
 
-    $excludePatterns = @("*.env", ".env*", "_snapshot_*.txt", ".patch_backup/*", ".patch_backup/")
+    $excludePatterns = @("*.env", ".env*", "*.bak", "_snapshot_*.txt", ".patch_backup/*", ".patch_backup/")
     $staged = @(git diff --cached --name-only)
     foreach ($file in $staged) {
+        $leaf = Split-Path -Path $file -Leaf
         foreach ($pat in $excludePatterns) {
-            if ($file -like $pat -and $file -notlike "*.env.example") {
+            if (($file -like $pat -or $leaf -like $pat) -and $leaf -notlike "*.env.example") {
                 git reset HEAD -- "$file" | Out-Null
                 Write-Host "[SKIP] Di-unstage otomatis (sensitif/sementara): $file" -ForegroundColor Yellow
+                break
             }
         }
     }
@@ -121,9 +123,12 @@ try {
         throw "git commit gagal (exit code $LASTEXITCODE)."
     }
 
-    # Push dengan upstream otomatis bila branch belum terhubung ke origin
+    # Push dengan upstream otomatis tanpa memicu NativeCommandError di PowerShell 5.1
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null | Out-Null
     $hasUpstream = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevPref
 
     Write-Host "[PUSH] Mengirim ke origin/$branch ..." -ForegroundColor Cyan
     if ($hasUpstream) {
