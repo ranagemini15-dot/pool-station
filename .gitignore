@@ -10,3 +10,10 @@ build/
 
 *.bak
 .env.*
+
+# Temporary snapshots & local backups
+_snapshot_*.txt
+.patch_backup/
+*.bak
+.env.*
+!.env.example
