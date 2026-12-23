@@ -264,6 +264,28 @@ export interface ExternalDriverInput {
   waiver_accepted: boolean;
 }
 
+export type ApprovalStageType =
+  | "SUPERVISOR_APPROVAL"
+  | "GA_DISPATCH"
+  | "REQUESTER_CONFIRMATION";
+
+export interface BookingApproval {
+  id: string;
+  tenant_id: string;
+  booking_id: string;
+  step_order: number;
+  approver_id: string;
+  approver_name?: string;
+  approver_role?: string;
+  stage_type?: ApprovalStageType;
+  step_label?: string;
+  decision: "PENDING" | "APPROVED" | "REJECTED" | "ESCALATED";
+  comment?: string;
+  decided_at?: string;
+  sla_due_at?: string;
+  created_at: string;
+}
+
 export interface Booking {
   id: string;
   tenant_id: string;
@@ -291,6 +313,8 @@ export interface Booking {
   external_driver_license_expiry?: string;
   status: BookingStatus;
   gate_pass_qr?: string;
+  approvals?: BookingApproval[];
+  pending_step?: BookingApproval;
   created_at: string;
   updated_at: string;
 }
@@ -311,6 +335,7 @@ export interface BookingPIIRecord {
 }
 
 export interface CreateBookingRequest {
+  requester_id?: string;
   vehicle_id: string;
   pickup_pool_id?: string;
   return_pool_id?: string;
@@ -322,7 +347,18 @@ export interface CreateBookingRequest {
   start_time: string;
   end_time: string;
   notes?: string;
+  direct_approve?: boolean;
+  override_reason?: string;
   external_driver?: ExternalDriverInput;
+}
+
+export interface DispatchBookingPayload {
+  vehicle_id?: string;
+  driver_mode?: DriverMode;
+  internal_driver_id?: string | null;
+  finalize_approve?: boolean;
+  reason?: string;
+  override_reason?: string;
 }
 
 export interface AvailableDriver {

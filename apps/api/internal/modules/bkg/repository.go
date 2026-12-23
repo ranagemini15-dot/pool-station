@@ -20,44 +20,44 @@ func NewRepository() *Repository {
 }
 
 const bookingSelectColumns = `
-	id,
-	tenant_id,
-	booking_code,
-	requester_id,
-	vehicle_id,
-	driver_mode::text,
-	internal_driver_id,
-	trip_purpose::text,
-	cost_center_code,
-	pickup_pool_id,
-	return_pool_id,
-	destination,
-	passenger_count,
-	notes,
-	start_time,
-	end_time,
-	blocked_range::text,
-	is_overtime,
-	overtime_minutes,
-	overtime_synced_to_hris,
-	parent_booking_id,
-	recurrence_rule,
-	is_emergency,
-	override_reason,
-	override_by,
-	external_driver_name,
-	external_driver_relation,
-	external_driver_phone,
-	external_driver_license_no,
-	TO_CHAR(external_driver_license_expiry, 'YYYY-MM-DD'),
-	external_driver_ktp_url,
-	external_driver_sim_url,
-	pii_expires_at,
-	waiver_accepted_at,
-	status::text,
-	gate_pass_qr,
-	created_at,
-	updated_at
+id,
+tenant_id,
+booking_code,
+requester_id,
+vehicle_id,
+driver_mode::text,
+internal_driver_id,
+trip_purpose::text,
+cost_center_code,
+pickup_pool_id,
+return_pool_id,
+destination,
+passenger_count,
+notes,
+start_time,
+end_time,
+blocked_range::text,
+is_overtime,
+overtime_minutes,
+overtime_synced_to_hris,
+parent_booking_id,
+recurrence_rule,
+is_emergency,
+override_reason,
+override_by,
+external_driver_name,
+external_driver_relation,
+external_driver_phone,
+external_driver_license_no,
+TO_CHAR(external_driver_license_expiry, 'YYYY-MM-DD'),
+external_driver_ktp_url,
+external_driver_sim_url,
+pii_expires_at,
+waiver_accepted_at,
+status::text,
+gate_pass_qr,
+created_at,
+updated_at
 `
 
 func scanBooking(row pgx.Row) (*Booking, error) {
@@ -121,16 +121,16 @@ func (r *Repository) GetTenantPolicy(ctx context.Context, tx pgx.Tx, tenantID uu
 	}
 
 	const query = `
-		SELECT
-			default_buffer_minutes,
-			approval_sla_hours,
-			pii_purge_enabled,
-			pii_retention_days,
-			allow_personal_trip_global,
-			allow_external_driver_global
-		FROM sys_tenant_policies
-		WHERE tenant_id = $1
-	`
+SELECT
+default_buffer_minutes,
+approval_sla_hours,
+pii_purge_enabled,
+pii_retention_days,
+allow_personal_trip_global,
+allow_external_driver_global
+FROM sys_tenant_policies
+WHERE tenant_id = $1
+`
 
 	err := tx.QueryRow(ctx, query, tenantID).Scan(
 		&policy.DefaultBufferMinutes,
@@ -153,19 +153,19 @@ func (r *Repository) GetTenantPolicy(ctx context.Context, tx pgx.Tx, tenantID uu
 // GetVehicle fetches validation-relevant fields from flt_vehicles.
 func (r *Repository) GetVehicle(ctx context.Context, tx pgx.Tx, tenantID, vehicleID uuid.UUID) (*VehicleInfo, error) {
 	const query = `
-		SELECT
-			id,
-			current_pool_id,
-			plate_number,
-			status::text,
-			seat_capacity,
-			allow_personal_trip,
-			allow_external_driver,
-			includes_vendor_driver,
-			is_active
-		FROM flt_vehicles
-		WHERE tenant_id = $1 AND id = $2
-	`
+SELECT
+id,
+current_pool_id,
+plate_number,
+status::text,
+seat_capacity,
+allow_personal_trip,
+allow_external_driver,
+includes_vendor_driver,
+is_active
+FROM flt_vehicles
+WHERE tenant_id = $1 AND id = $2
+`
 
 	var v VehicleInfo
 	err := tx.QueryRow(ctx, query, tenantID, vehicleID).Scan(
@@ -189,21 +189,23 @@ func (r *Repository) GetVehicle(ctx context.Context, tx pgx.Tx, tenantID, vehicl
 	return &v, nil
 }
 
-// GetUser fetches actor metadata from emp_user.
+// GetUser fetches actor/requester metadata including SIM details from emp_user.
 func (r *Repository) GetUser(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) (*UserInfo, error) {
 	const query = `
-		SELECT
-			id,
-			employee_id,
-			full_name,
-			role::text,
-			status::text,
-			supervisor_id,
-			delegate_approver_id,
-			cost_center_code
-		FROM emp_user
-		WHERE tenant_id = $1 AND id = $2
-	`
+SELECT
+id,
+employee_id,
+full_name,
+role::text,
+status::text,
+supervisor_id,
+delegate_approver_id,
+cost_center_code,
+sim_number,
+TO_CHAR(sim_expiry_date, 'YYYY-MM-DD')
+FROM emp_user
+WHERE tenant_id = $1 AND id = $2
+`
 
 	var u UserInfo
 	err := tx.QueryRow(ctx, query, tenantID, userID).Scan(
@@ -215,6 +217,8 @@ func (r *Repository) GetUser(ctx context.Context, tx pgx.Tx, tenantID, userID uu
 		&u.SupervisorID,
 		&u.DelegateApproverID,
 		&u.CostCenterCode,
+		&u.SimNumber,
+		&u.SimExpiryDate,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -226,13 +230,35 @@ func (r *Repository) GetUser(ctx context.Context, tx pgx.Tx, tenantID, userID uu
 	return &u, nil
 }
 
+// FindDefaultDispatcherID finds an active ADMIN_GA (preferred) or SUPER_ADMIN user for Step 2 GA Dispatch.
+func (r *Repository) FindDefaultDispatcherID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (*uuid.UUID, error) {
+	const query = `
+SELECT id
+FROM emp_user
+WHERE tenant_id = $1
+  AND status::text = 'ACTIVE'
+  AND role::text IN ('ADMIN_GA', 'SUPER_ADMIN')
+ORDER BY CASE WHEN role::text = 'ADMIN_GA' THEN 0 ELSE 1 END, created_at ASC, id ASC
+LIMIT 1
+`
+
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, query, tenantID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("find default dispatcher: %w", err)
+	}
+	return &id, nil
+}
+
 // DriverExistsAndAvailable checks emp_driver existence and is_available flag.
 func (r *Repository) DriverExistsAndAvailable(ctx context.Context, tx pgx.Tx, tenantID, driverID uuid.UUID) (bool, bool, error) {
 	const query = `
-		SELECT is_available
-		FROM emp_driver
-		WHERE tenant_id = $1 AND id = $2
-	`
+SELECT is_available
+FROM emp_driver
+WHERE tenant_id = $1 AND id = $2
+`
 
 	var available bool
 	err := tx.QueryRow(ctx, query, tenantID, driverID).Scan(&available)
@@ -249,16 +275,16 @@ func (r *Repository) DriverExistsAndAvailable(ctx context.Context, tx pgx.Tx, te
 // HasWorkOrderConflict returns true if any active work order overlaps [start, blockedEnd).
 func (r *Repository) HasWorkOrderConflict(ctx context.Context, tx pgx.Tx, tenantID, vehicleID uuid.UUID, start, blockedEnd time.Time) (bool, error) {
 	const query = `
-		SELECT EXISTS (
-			SELECT 1
-			FROM ops_work_orders
-			WHERE tenant_id = $1
-			  AND vehicle_id = $2
-			  AND status IN ('OPEN'::public.work_order_status, 'IN_PROGRESS'::public.work_order_status, 'WAITING_PARTS'::public.work_order_status)
-			  AND blocked_range IS NOT NULL
-			  AND blocked_range && tstzrange($3, $4, '[)')
-		)
-	`
+SELECT EXISTS (
+SELECT 1
+FROM ops_work_orders
+WHERE tenant_id = $1
+  AND vehicle_id = $2
+  AND status IN ('OPEN'::public.work_order_status, 'IN_PROGRESS'::public.work_order_status, 'WAITING_PARTS'::public.work_order_status)
+  AND blocked_range IS NOT NULL
+  AND blocked_range && tstzrange($3, $4, '[)')
+)
+`
 
 	var conflict bool
 	if err := tx.QueryRow(ctx, query, tenantID, vehicleID, start, blockedEnd).Scan(&conflict); err != nil {
@@ -270,16 +296,16 @@ func (r *Repository) HasWorkOrderConflict(ctx context.Context, tx pgx.Tx, tenant
 // HasWorkOrderConflictByRange returns true if any active work order overlaps the provided tstzrange text.
 func (r *Repository) HasWorkOrderConflictByRange(ctx context.Context, tx pgx.Tx, tenantID, vehicleID uuid.UUID, blockedRangeText string) (bool, error) {
 	const query = `
-		SELECT EXISTS (
-			SELECT 1
-			FROM ops_work_orders
-			WHERE tenant_id = $1
-			  AND vehicle_id = $2
-			  AND status IN ('OPEN'::public.work_order_status, 'IN_PROGRESS'::public.work_order_status, 'WAITING_PARTS'::public.work_order_status)
-			  AND blocked_range IS NOT NULL
-			  AND blocked_range && $3::tstzrange
-		)
-	`
+SELECT EXISTS (
+SELECT 1
+FROM ops_work_orders
+WHERE tenant_id = $1
+  AND vehicle_id = $2
+  AND status IN ('OPEN'::public.work_order_status, 'IN_PROGRESS'::public.work_order_status, 'WAITING_PARTS'::public.work_order_status)
+  AND blocked_range IS NOT NULL
+  AND blocked_range && $3::tstzrange
+)
+`
 
 	var conflict bool
 	if err := tx.QueryRow(ctx, query, tenantID, vehicleID, blockedRangeText).Scan(&conflict); err != nil {
@@ -291,29 +317,29 @@ func (r *Repository) HasWorkOrderConflictByRange(ctx context.Context, tx pgx.Tx,
 // CheckDriverSchedule verifies an HRIS SHIFT covers [start, end) and no LEAVE/SICK/PERMIT/OFF overlaps it.
 func (r *Repository) CheckDriverSchedule(ctx context.Context, tx pgx.Tx, tenantID, driverID uuid.UUID, start, end time.Time) (bool, bool, error) {
 	const query = `
-		SELECT
-			EXISTS (
-				SELECT 1
-				FROM emp_driver_schedules
-				WHERE tenant_id = $1
-				  AND driver_id = $2
-				  AND schedule_type = 'SHIFT'::public.driver_schedule_type
-				  AND time_range @> tstzrange($3, $4, '[)')
-			) AS has_shift,
-			EXISTS (
-				SELECT 1
-				FROM emp_driver_schedules
-				WHERE tenant_id = $1
-				  AND driver_id = $2
-				  AND schedule_type IN (
-					'LEAVE'::public.driver_schedule_type,
-					'SICK'::public.driver_schedule_type,
-					'PERMIT'::public.driver_schedule_type,
-					'OFF'::public.driver_schedule_type
-				  )
-				  AND time_range && tstzrange($3, $4, '[)')
-			) AS has_absence
-	`
+SELECT
+EXISTS (
+SELECT 1
+FROM emp_driver_schedules
+WHERE tenant_id = $1
+  AND driver_id = $2
+  AND schedule_type = 'SHIFT'::public.driver_schedule_type
+  AND time_range @> tstzrange($3, $4, '[)')
+) AS has_shift,
+EXISTS (
+SELECT 1
+FROM emp_driver_schedules
+WHERE tenant_id = $1
+  AND driver_id = $2
+  AND schedule_type IN (
+'LEAVE'::public.driver_schedule_type,
+'SICK'::public.driver_schedule_type,
+'PERMIT'::public.driver_schedule_type,
+'OFF'::public.driver_schedule_type
+  )
+  AND time_range && tstzrange($3, $4, '[)')
+) AS has_absence
+`
 
 	var hasShift, hasAbsence bool
 	if err := tx.QueryRow(ctx, query, tenantID, driverID, start, end).Scan(&hasShift, &hasAbsence); err != nil {
@@ -331,16 +357,16 @@ func (r *Repository) HasActiveVehicleBookingConflict(
 	excludeBookingID *uuid.UUID,
 ) (bool, error) {
 	const query = `
-		SELECT EXISTS (
-			SELECT 1
-			FROM bkg_bookings
-			WHERE tenant_id = $1
-			  AND vehicle_id = $2
-			  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
-			  AND blocked_range && tstzrange($3, $4, '[)')
-			  AND ($5::uuid IS NULL OR id <> $5::uuid)
-		)
-	`
+SELECT EXISTS (
+SELECT 1
+FROM bkg_bookings
+WHERE tenant_id = $1
+  AND vehicle_id = $2
+  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+  AND blocked_range && tstzrange($3, $4, '[)')
+  AND ($5::uuid IS NULL OR id <> $5::uuid)
+)
+`
 
 	var conflict bool
 	if err := tx.QueryRow(ctx, query, tenantID, vehicleID, start, blockedEnd, excludeBookingID).Scan(&conflict); err != nil {
@@ -358,16 +384,16 @@ func (r *Repository) HasActiveVehicleBookingConflictByRange(
 	excludeBookingID *uuid.UUID,
 ) (bool, error) {
 	const query = `
-		SELECT EXISTS (
-			SELECT 1
-			FROM bkg_bookings
-			WHERE tenant_id = $1
-			  AND vehicle_id = $2
-			  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
-			  AND blocked_range && $3::tstzrange
-			  AND ($4::uuid IS NULL OR id <> $4::uuid)
-		)
-	`
+SELECT EXISTS (
+SELECT 1
+FROM bkg_bookings
+WHERE tenant_id = $1
+  AND vehicle_id = $2
+  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+  AND blocked_range && $3::tstzrange
+  AND ($4::uuid IS NULL OR id <> $4::uuid)
+)
+`
 
 	var conflict bool
 	if err := tx.QueryRow(ctx, query, tenantID, vehicleID, blockedRangeText, excludeBookingID).Scan(&conflict); err != nil {
@@ -385,20 +411,47 @@ func (r *Repository) HasActiveDriverBookingConflict(
 	excludeBookingID *uuid.UUID,
 ) (bool, error) {
 	const query = `
-		SELECT EXISTS (
-			SELECT 1
-			FROM bkg_bookings
-			WHERE tenant_id = $1
-			  AND internal_driver_id = $2
-			  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
-			  AND blocked_range && tstzrange($3, $4, '[)')
-			  AND ($5::uuid IS NULL OR id <> $5::uuid)
-		)
-	`
+SELECT EXISTS (
+SELECT 1
+FROM bkg_bookings
+WHERE tenant_id = $1
+  AND internal_driver_id = $2
+  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+  AND blocked_range && tstzrange($3, $4, '[)')
+  AND ($5::uuid IS NULL OR id <> $5::uuid)
+)
+`
 
 	var conflict bool
 	if err := tx.QueryRow(ctx, query, tenantID, driverID, start, blockedEnd, excludeBookingID).Scan(&conflict); err != nil {
 		return false, fmt.Errorf("check driver booking conflict: %w", err)
+	}
+	return conflict, nil
+}
+
+// HasActiveDriverBookingConflictByRange checks internal driver overlap using an existing tstzrange text.
+func (r *Repository) HasActiveDriverBookingConflictByRange(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, driverID uuid.UUID,
+	blockedRangeText string,
+	excludeBookingID *uuid.UUID,
+) (bool, error) {
+	const query = `
+SELECT EXISTS (
+SELECT 1
+FROM bkg_bookings
+WHERE tenant_id = $1
+  AND internal_driver_id = $2
+  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+  AND blocked_range && $3::tstzrange
+  AND ($4::uuid IS NULL OR id <> $4::uuid)
+)
+`
+
+	var conflict bool
+	if err := tx.QueryRow(ctx, query, tenantID, driverID, blockedRangeText, excludeBookingID).Scan(&conflict); err != nil {
+		return false, fmt.Errorf("check driver booking conflict by range: %w", err)
 	}
 	return conflict, nil
 }
@@ -442,55 +495,55 @@ type CreateBookingParams struct {
 // CreateBooking inserts a new row into bkg_bookings and returns the persisted record.
 func (r *Repository) CreateBooking(ctx context.Context, tx pgx.Tx, p CreateBookingParams) (*Booking, error) {
 	query := fmt.Sprintf(`
-		INSERT INTO bkg_bookings (
-			tenant_id,
-			booking_code,
-			requester_id,
-			vehicle_id,
-			driver_mode,
-			internal_driver_id,
-			trip_purpose,
-			cost_center_code,
-			pickup_pool_id,
-			return_pool_id,
-			destination,
-			passenger_count,
-			notes,
-			start_time,
-			end_time,
-			blocked_range,
-			parent_booking_id,
-			recurrence_rule,
-			is_emergency,
-			override_reason,
-			override_by,
-			external_driver_name,
-			external_driver_relation,
-			external_driver_phone,
-			external_driver_license_no,
-			external_driver_license_expiry,
-			external_driver_ktp_url,
-			external_driver_sim_url,
-			pii_expires_at,
-			waiver_accepted_at,
-			status,
-			gate_pass_qr
-		) VALUES (
-			$1, $2, $3, $4,
-			$5::public.driver_mode, $6,
-			$7::public.trip_purpose, $8,
-			$9, $10,
-			$11, $12, $13,
-			$14, $15, tstzrange($14, $16, '[)'),
-			$17, $18,
-			$19, $20, $21,
-			$22, $23, $24, $25, NULLIF($26, '')::date, $27, $28,
-			$29, $30,
-			$31::public.booking_status,
-			$32
-		)
-		RETURNING %s
-	`, bookingSelectColumns)
+INSERT INTO bkg_bookings (
+tenant_id,
+booking_code,
+requester_id,
+vehicle_id,
+driver_mode,
+internal_driver_id,
+trip_purpose,
+cost_center_code,
+pickup_pool_id,
+return_pool_id,
+destination,
+passenger_count,
+notes,
+start_time,
+end_time,
+blocked_range,
+parent_booking_id,
+recurrence_rule,
+is_emergency,
+override_reason,
+override_by,
+external_driver_name,
+external_driver_relation,
+external_driver_phone,
+external_driver_license_no,
+external_driver_license_expiry,
+external_driver_ktp_url,
+external_driver_sim_url,
+pii_expires_at,
+waiver_accepted_at,
+status,
+gate_pass_qr
+) VALUES (
+$1, $2, $3, $4,
+$5::public.driver_mode, $6,
+$7::public.trip_purpose, $8,
+$9, $10,
+$11, $12, $13,
+$14, $15, tstzrange($14, $16, '[)'),
+$17, $18,
+$19, $20, $21,
+$22, $23, $24, $25, NULLIF($26, '')::date, $27, $28,
+$29, $30,
+$31::public.booking_status,
+$32
+)
+RETURNING %s
+`, bookingSelectColumns)
 
 	var licenseExpiry string
 	if p.ExternalDriverLicenseExpiry != nil {
@@ -539,24 +592,296 @@ func (r *Repository) CreateBooking(ctx context.Context, tx pgx.Tx, p CreateBooki
 	return b, nil
 }
 
+// CreateApprovalStep inserts an explicit step_order row in bkg_booking_approvals.
+func (r *Repository) CreateApprovalStep(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, bookingID uuid.UUID,
+	stepOrder int,
+	approverID uuid.UUID,
+	decision, comment string,
+	decided bool,
+	slaDueAt *time.Time,
+) (*BookingApproval, error) {
+	const query = `
+INSERT INTO bkg_booking_approvals (
+tenant_id,
+booking_id,
+step_order,
+approver_id,
+decision,
+comment,
+decided_at,
+sla_due_at
+) VALUES (
+$1,
+$2,
+$3,
+$4,
+$5::public.approval_decision,
+NULLIF($6, ''),
+CASE WHEN $7 THEN NOW() ELSE NULL END,
+$8
+)
+RETURNING id, tenant_id, booking_id, step_order, approver_id, decision::text, comment, decided_at, sla_due_at, created_at
+`
+
+	var a BookingApproval
+	err := tx.QueryRow(
+		ctx,
+		query,
+		tenantID,
+		bookingID,
+		stepOrder,
+		approverID,
+		decision,
+		strings.TrimSpace(comment),
+		decided,
+		slaDueAt,
+	).Scan(
+		&a.ID,
+		&a.TenantID,
+		&a.BookingID,
+		&a.StepOrder,
+		&a.ApproverID,
+		&a.Decision,
+		&a.Comment,
+		&a.DecidedAt,
+		&a.SLADueAt,
+		&a.CreatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create approval step %d: %w", stepOrder, err)
+	}
+	return &a, nil
+}
+
 // CreateInitialApproval inserts the first PENDING approval step for a newly created booking.
 func (r *Repository) CreateInitialApproval(ctx context.Context, tx pgx.Tx, tenantID, bookingID, approverID uuid.UUID, slaDueAt time.Time) error {
-	const query = `
-		INSERT INTO bkg_booking_approvals (
-			tenant_id,
-			booking_id,
-			step_order,
-			approver_id,
-			decision,
-			sla_due_at
-		) VALUES ($1, $2, 1, $3, 'PENDING'::public.approval_decision, $4)
-	`
+	_, err := r.CreateApprovalStep(ctx, tx, tenantID, bookingID, 1, approverID, "PENDING", "", false, &slaDueAt)
+	return err
+}
 
-	_, err := tx.Exec(ctx, query, tenantID, bookingID, approverID, slaDueAt)
+// ListApprovalsByBooking returns all approval steps for a single booking joined with approver metadata.
+func (r *Repository) ListApprovalsByBooking(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID) ([]BookingApproval, error) {
+	return r.ListApprovalsByBookings(ctx, tx, tenantID, []uuid.UUID{bookingID})
+}
+
+// ListApprovalsByBookings batch-loads approval steps for multiple bookings.
+func (r *Repository) ListApprovalsByBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, bookingIDs []uuid.UUID) ([]BookingApproval, error) {
+	if len(bookingIDs) == 0 {
+		return []BookingApproval{}, nil
+	}
+	const query = `
+SELECT
+a.id,
+a.tenant_id,
+a.booking_id,
+a.step_order,
+a.approver_id,
+u.full_name,
+u.role::text,
+a.decision::text,
+a.comment,
+a.decided_at,
+a.sla_due_at,
+a.created_at
+FROM bkg_booking_approvals a
+LEFT JOIN emp_user u ON u.tenant_id = a.tenant_id AND u.id = a.approver_id
+WHERE a.tenant_id = $1 AND a.booking_id = ANY($2::uuid[])
+ORDER BY a.booking_id, a.step_order ASC, a.created_at ASC
+`
+
+	rows, err := tx.Query(ctx, query, tenantID, bookingIDs)
 	if err != nil {
-		return fmt.Errorf("create initial approval: %w", err)
+		return nil, fmt.Errorf("list approvals by bookings: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]BookingApproval, 0)
+	for rows.Next() {
+		var a BookingApproval
+		if err := rows.Scan(
+			&a.ID,
+			&a.TenantID,
+			&a.BookingID,
+			&a.StepOrder,
+			&a.ApproverID,
+			&a.ApproverName,
+			&a.ApproverRole,
+			&a.Decision,
+			&a.Comment,
+			&a.DecidedAt,
+			&a.SLADueAt,
+			&a.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan booking approval: %w", err)
+		}
+		items = append(items, a)
+	}
+	return items, rows.Err()
+}
+
+// GetPendingApprovalForUpdate locks and returns the earliest PENDING approval row for bookingID.
+func (r *Repository) GetPendingApprovalForUpdate(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID) (*BookingApproval, error) {
+	const query = `
+SELECT
+a.id,
+a.tenant_id,
+a.booking_id,
+a.step_order,
+a.approver_id,
+u.full_name,
+u.role::text,
+a.decision::text,
+a.comment,
+a.decided_at,
+a.sla_due_at,
+a.created_at
+FROM bkg_booking_approvals a
+LEFT JOIN emp_user u ON u.tenant_id = a.tenant_id AND u.id = a.approver_id
+WHERE a.tenant_id = $1
+  AND a.booking_id = $2
+  AND a.decision = 'PENDING'::public.approval_decision
+ORDER BY a.step_order ASC, a.created_at ASC
+LIMIT 1
+FOR UPDATE OF a
+`
+
+	var a BookingApproval
+	err := tx.QueryRow(ctx, query, tenantID, bookingID).Scan(
+		&a.ID,
+		&a.TenantID,
+		&a.BookingID,
+		&a.StepOrder,
+		&a.ApproverID,
+		&a.ApproverName,
+		&a.ApproverRole,
+		&a.Decision,
+		&a.Comment,
+		&a.DecidedAt,
+		&a.SLADueAt,
+		&a.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get pending approval for update: %w", err)
+	}
+	return &a, nil
+}
+
+// DecideApprovalStep updates decision/comment/decided_at while preserving the original assigned approver_id.
+func (r *Repository) DecideApprovalStep(ctx context.Context, tx pgx.Tx, approvalID uuid.UUID, decision, comment string) (*BookingApproval, error) {
+	const query = `
+UPDATE bkg_booking_approvals
+SET
+decision = $2::public.approval_decision,
+comment = NULLIF($3, ''),
+decided_at = NOW()
+WHERE id = $1
+RETURNING id, tenant_id, booking_id, step_order, approver_id, decision::text, comment, decided_at, sla_due_at, created_at
+`
+
+	var a BookingApproval
+	err := tx.QueryRow(ctx, query, approvalID, decision, strings.TrimSpace(comment)).Scan(
+		&a.ID,
+		&a.TenantID,
+		&a.BookingID,
+		&a.StepOrder,
+		&a.ApproverID,
+		&a.Decision,
+		&a.Comment,
+		&a.DecidedAt,
+		&a.SLADueAt,
+		&a.CreatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("decide approval step: %w", err)
+	}
+	return &a, nil
+}
+
+// DecideAllPendingApprovals resolves every remaining PENDING approval step for bookingID (used on explicit override).
+func (r *Repository) DecideAllPendingApprovals(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID, decision, comment string) error {
+	const query = `
+UPDATE bkg_booking_approvals
+SET
+decision = $3::public.approval_decision,
+comment = NULLIF($4, ''),
+decided_at = NOW()
+WHERE tenant_id = $1
+  AND booking_id = $2
+  AND decision = 'PENDING'::public.approval_decision
+`
+	_, err := tx.Exec(ctx, query, tenantID, bookingID, decision, strings.TrimSpace(comment))
+	if err != nil {
+		return fmt.Errorf("decide all pending approvals: %w", err)
 	}
 	return nil
+}
+
+// InsertNextApprovalDecision inserts a decided approval step when a booking had no pending rows.
+func (r *Repository) InsertNextApprovalDecision(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, bookingID, approverID uuid.UUID,
+	decision, comment string,
+) (*BookingApproval, error) {
+	const insertQuery = `
+INSERT INTO bkg_booking_approvals (
+tenant_id,
+booking_id,
+step_order,
+approver_id,
+decision,
+comment,
+decided_at
+) VALUES (
+$1,
+$2,
+COALESCE((SELECT MAX(step_order) FROM bkg_booking_approvals WHERE tenant_id = $1 AND booking_id = $2), 0) + 1,
+$3,
+$4::public.approval_decision,
+NULLIF($5, ''),
+NOW()
+)
+RETURNING id, tenant_id, booking_id, step_order, approver_id, decision::text, comment, decided_at, sla_due_at, created_at
+`
+	var a BookingApproval
+	err := tx.QueryRow(ctx, insertQuery, tenantID, bookingID, approverID, decision, strings.TrimSpace(comment)).Scan(
+		&a.ID,
+		&a.TenantID,
+		&a.BookingID,
+		&a.StepOrder,
+		&a.ApproverID,
+		&a.Decision,
+		&a.Comment,
+		&a.DecidedAt,
+		&a.SLADueAt,
+		&a.CreatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert next approval decision: %w", err)
+	}
+	return &a, nil
+}
+
+// CountPendingApprovals returns the number of remaining PENDING approval steps for bookingID.
+func (r *Repository) CountPendingApprovals(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID) (int, error) {
+	const query = `
+SELECT COUNT(*)
+FROM bkg_booking_approvals
+WHERE tenant_id = $1
+  AND booking_id = $2
+  AND decision = 'PENDING'::public.approval_decision
+`
+	var cnt int
+	if err := tx.QueryRow(ctx, query, tenantID, bookingID).Scan(&cnt); err != nil {
+		return 0, fmt.Errorf("count pending approvals: %w", err)
+	}
+	return cnt, nil
 }
 
 // ListBookings queries bkg_bookings with optional filters and returns items plus total count.
@@ -607,12 +932,12 @@ func (r *Repository) ListBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.
 	offset := (page - 1) * limit
 
 	query := fmt.Sprintf(`
-		SELECT %s
-		FROM bkg_bookings
-		WHERE %s
-		ORDER BY start_time DESC, created_at DESC
-		LIMIT $%d OFFSET $%d
-	`, bookingSelectColumns, whereClause, idx, idx+1)
+SELECT %s
+FROM bkg_bookings
+WHERE %s
+ORDER BY start_time DESC, created_at DESC
+LIMIT $%d OFFSET $%d
+`, bookingSelectColumns, whereClause, idx, idx+1)
 	queryArgs := append(append([]any{}, args...), limit, offset)
 
 	rows, err := tx.Query(ctx, query, queryArgs...)
@@ -639,11 +964,11 @@ func (r *Repository) ListBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.
 // GetBookingForUpdate fetches a single booking row with a FOR UPDATE lock.
 func (r *Repository) GetBookingForUpdate(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID) (*Booking, error) {
 	query := fmt.Sprintf(`
-		SELECT %s
-		FROM bkg_bookings
-		WHERE tenant_id = $1 AND id = $2
-		FOR UPDATE
-	`, bookingSelectColumns)
+SELECT %s
+FROM bkg_bookings
+WHERE tenant_id = $1 AND id = $2
+FOR UPDATE
+`, bookingSelectColumns)
 
 	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID))
 	if err != nil {
@@ -658,13 +983,14 @@ func (r *Repository) GetBookingForUpdate(ctx context.Context, tx pgx.Tx, tenantI
 // UpdateBookingStatus updates a booking's status (and optionally gate_pass_qr).
 func (r *Repository) UpdateBookingStatus(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID, status string, gatePassQR *string) (*Booking, error) {
 	query := fmt.Sprintf(`
-		UPDATE bkg_bookings
-		SET
-			status = $3::public.booking_status,
-			gate_pass_qr = COALESCE($4, gate_pass_qr)
-		WHERE tenant_id = $1 AND id = $2
-		RETURNING %s
-	`, bookingSelectColumns)
+UPDATE bkg_bookings
+SET
+status = $3::public.booking_status,
+gate_pass_qr = COALESCE($4, gate_pass_qr),
+updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+RETURNING %s
+`, bookingSelectColumns)
 
 	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID, status, gatePassQR))
 	if err != nil {
@@ -673,124 +999,59 @@ func (r *Repository) UpdateBookingStatus(ctx context.Context, tx pgx.Tx, tenantI
 	return b, nil
 }
 
-// GetPendingApproverID returns the approver_id of the earliest PENDING approval step, if any.
-func (r *Repository) GetPendingApproverID(ctx context.Context, tx pgx.Tx, tenantID, bookingID uuid.UUID) (*uuid.UUID, error) {
+// UpdateBookingOverride records override_by and override_reason on bkg_bookings.
+func (r *Repository) UpdateBookingOverride(ctx context.Context, tx pgx.Tx, tenantID, bookingID, overrideBy uuid.UUID, overrideReason string) error {
 	const query = `
-		SELECT approver_id
-		FROM bkg_booking_approvals
-		WHERE tenant_id = $1 AND booking_id = $2 AND decision = 'PENDING'::public.approval_decision
-		ORDER BY step_order ASC
-		LIMIT 1
-	`
-	var approverID uuid.UUID
-	if err := tx.QueryRow(ctx, query, tenantID, bookingID).Scan(&approverID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get pending approver: %w", err)
+UPDATE bkg_bookings
+SET
+override_by = $3,
+override_reason = NULLIF($4, ''),
+updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+`
+	_, err := tx.Exec(ctx, query, tenantID, bookingID, overrideBy, strings.TrimSpace(overrideReason))
+	if err != nil {
+		return fmt.Errorf("update booking override: %w", err)
 	}
-	return &approverID, nil
+	return nil
 }
 
-// RecordApprovalDecision updates the earliest PENDING approval row for bookingID, or inserts a new step.
-func (r *Repository) RecordApprovalDecision(
+// UpdateBookingDispatch updates vehicle_id, driver_mode, and internal_driver_id on bkg_bookings.
+func (r *Repository) UpdateBookingDispatch(
 	ctx context.Context,
 	tx pgx.Tx,
-	tenantID, bookingID, approverID uuid.UUID,
-	decision, comment string,
-) (*BookingApproval, error) {
-	const findPending = `
-		SELECT id
-		FROM bkg_booking_approvals
-		WHERE tenant_id = $1 AND booking_id = $2 AND decision = 'PENDING'::public.approval_decision
-		ORDER BY step_order ASC
-		LIMIT 1
-		FOR UPDATE
-	`
+	tenantID, bookingID, vehicleID uuid.UUID,
+	driverMode string,
+	internalDriverID *uuid.UUID,
+) (*Booking, error) {
+	query := fmt.Sprintf(`
+UPDATE bkg_bookings
+SET
+vehicle_id = $3,
+driver_mode = $4::public.driver_mode,
+internal_driver_id = $5,
+updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+RETURNING %s
+`, bookingSelectColumns)
 
-	var approvalID uuid.UUID
-	err := tx.QueryRow(ctx, findPending, tenantID, bookingID).Scan(&approvalID)
-
-	var a BookingApproval
-	if err == nil {
-		const updateQuery = `
-			UPDATE bkg_booking_approvals
-			SET
-				approver_id = $2,
-				decision = $3::public.approval_decision,
-				comment = NULLIF($4, ''),
-				decided_at = NOW()
-			WHERE id = $1
-			RETURNING id, tenant_id, booking_id, step_order, approver_id, decision::text, comment, decided_at, sla_due_at, created_at
-		`
-		err = tx.QueryRow(ctx, updateQuery, approvalID, approverID, decision, strings.TrimSpace(comment)).Scan(
-			&a.ID,
-			&a.TenantID,
-			&a.BookingID,
-			&a.StepOrder,
-			&a.ApproverID,
-			&a.Decision,
-			&a.Comment,
-			&a.DecidedAt,
-			&a.SLADueAt,
-			&a.CreatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("update booking approval: %w", err)
-		}
-		return &a, nil
-	}
-
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("find pending approval: %w", err)
-	}
-
-	const insertQuery = `
-		INSERT INTO bkg_booking_approvals (
-			tenant_id,
-			booking_id,
-			step_order,
-			approver_id,
-			decision,
-			comment,
-			decided_at
-		) VALUES (
-			$1,
-			$2,
-			COALESCE((SELECT MAX(step_order) FROM bkg_booking_approvals WHERE booking_id = $2), 0) + 1,
-			$3,
-			$4::public.approval_decision,
-			NULLIF($5, ''),
-			NOW()
-		)
-		RETURNING id, tenant_id, booking_id, step_order, approver_id, decision::text, comment, decided_at, sla_due_at, created_at
-	`
-	err = tx.QueryRow(ctx, insertQuery, tenantID, bookingID, approverID, decision, strings.TrimSpace(comment)).Scan(
-		&a.ID,
-		&a.TenantID,
-		&a.BookingID,
-		&a.StepOrder,
-		&a.ApproverID,
-		&a.Decision,
-		&a.Comment,
-		&a.DecidedAt,
-		&a.SLADueAt,
-		&a.CreatedAt,
-	)
+	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID, vehicleID, driverMode, internalDriverID))
 	if err != nil {
-		return nil, fmt.Errorf("insert booking approval: %w", err)
+		return nil, err
 	}
-	return &a, nil
+	return b, nil
 }
 
 // UpdateBookingVehicle changes vehicle_id on bkg_bookings.
 func (r *Repository) UpdateBookingVehicle(ctx context.Context, tx pgx.Tx, tenantID, bookingID, newVehicleID uuid.UUID) (*Booking, error) {
 	query := fmt.Sprintf(`
-		UPDATE bkg_bookings
-		SET vehicle_id = $3
-		WHERE tenant_id = $1 AND id = $2
-		RETURNING %s
-	`, bookingSelectColumns)
+UPDATE bkg_bookings
+SET
+vehicle_id = $3,
+updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+RETURNING %s
+`, bookingSelectColumns)
 
 	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID, newVehicleID))
 	if err != nil {
@@ -808,16 +1069,16 @@ func (r *Repository) InsertVehicleHistory(
 	changedBy uuid.UUID,
 ) (*BookingVehicleHistory, error) {
 	const query = `
-		INSERT INTO bkg_booking_vehicle_history (
-			tenant_id,
-			booking_id,
-			old_vehicle_id,
-			new_vehicle_id,
-			reason,
-			changed_by
-		) VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, tenant_id, booking_id, old_vehicle_id, new_vehicle_id, reason, changed_by, changed_at
-	`
+INSERT INTO bkg_booking_vehicle_history (
+tenant_id,
+booking_id,
+old_vehicle_id,
+new_vehicle_id,
+reason,
+changed_by
+) VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, tenant_id, booking_id, old_vehicle_id, new_vehicle_id, reason, changed_by, changed_at
+`
 
 	var h BookingVehicleHistory
 	err := tx.QueryRow(ctx, query, tenantID, bookingID, oldVehicleID, newVehicleID, reason, changedBy).Scan(

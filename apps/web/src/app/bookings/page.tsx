@@ -9,9 +9,10 @@ import {
   createEmergencyBooking,
   getBookingPII,
   getBookings,
+  getEmployees,
   getVehicles,
 } from "@/lib/api";
-import type { Booking, BookingPIIRecord, Vehicle } from "@/lib/types";
+import type { Booking, BookingPIIRecord, Employee, Vehicle } from "@/lib/types";
 import {
   formatDateTimeID,
   formatTimeID,
@@ -35,6 +36,7 @@ function BookingsContent() {
   const { can } = useRole();
   const [bookings, setBookings] = React.useState<Booking[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [statusFilter, setStatusFilter] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
@@ -59,12 +61,14 @@ function BookingsContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [bkgRes, vehRes] = await Promise.all([
+      const [bkgRes, vehRes, empRes] = await Promise.all([
         getBookings({ status: statusFilter || undefined, limit: 100 }),
         getVehicles({ limit: 100 }),
+        getEmployees({ limit: 100 }).catch(() => ({ items: [] as Employee[] })),
       ]);
       setBookings(bkgRes.items);
       setVehicles(vehRes.items);
+      setEmployees(empRes.items);
       if (vehRes.items.length > 0 && !emgVehId) {
         setEmgVehId(vehRes.items[0].id);
       }
@@ -86,6 +90,10 @@ function BookingsContent() {
   const vehMap = React.useMemo(
     () => new Map(vehicles.map((v) => [v.id, v])),
     [vehicles]
+  );
+  const empMap = React.useMemo(
+    () => new Map(employees.map((e) => [e.id, e])),
+    [employees]
   );
 
   const handleEmergencySubmit = async (e: React.FormEvent) => {
@@ -150,11 +158,35 @@ function BookingsContent() {
             </span>
             {row.original.is_emergency && (
               <div>
-                <StatusBadge status="OVERDUE" label="EMERGENCY" showDot={false} className="px-1.5 py-0 text-[10px]" />
+                <StatusBadge
+                  status="OVERDUE"
+                  label="EMERGENCY"
+                  showDot={false}
+                  className="px-1.5 py-0 text-[10px]"
+                />
               </div>
             )}
           </div>
         ),
+      },
+      {
+        id: "requester",
+        header: "Pemohon",
+        cell: ({ row }) => {
+          const emp = empMap.get(row.original.requester_id);
+          return (
+            <div>
+              <p className="text-xs font-medium text-foreground">
+                {emp ? emp.full_name : row.original.requester_id.slice(0, 8)}
+              </p>
+              {emp && (
+                <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {emp.employee_id}
+                </p>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "vehicle",
@@ -178,7 +210,7 @@ function BookingsContent() {
         header: "Tujuan & Mode",
         cell: ({ row }) => (
           <div>
-            <p className="text-sm font-medium text-foreground truncate max-w-[200px]">
+            <p className="max-w-[200px] truncate text-sm font-medium text-foreground">
               {row.original.destination}
             </p>
             <p className="text-[11px] text-muted-foreground">
@@ -191,7 +223,7 @@ function BookingsContent() {
         accessorKey: "start_time",
         header: "Jadwal",
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+          <span className="whitespace-nowrap font-mono text-xs text-muted-foreground tabular-nums">
             {formatDateTimeID(row.original.start_time)} – {formatTimeID(row.original.end_time)}
           </span>
         ),
@@ -199,10 +231,20 @@ function BookingsContent() {
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => <StatusBadge status={row.original.status} />,
+        cell: ({ row }) => (
+          <div className="space-y-1">
+            <StatusBadge status={row.original.status} />
+            {row.original.status === "PENDING_APPROVAL" &&
+              row.original.pending_step?.step_label && (
+                <p className="text-[11px] text-muted-foreground">
+                  {row.original.pending_step.step_label}
+                </p>
+              )}
+          </div>
+        ),
       },
     ],
-    [vehMap]
+    [vehMap, empMap]
   );
 
   return (
@@ -213,7 +255,8 @@ function BookingsContent() {
             Motor Pool Bookings
           </h1>
           <p className="text-sm text-muted-foreground">
-            Pengajuan peminjaman anti-bentrok 3 arah dan booking darurat (break-glass).
+            Pengajuan Self-Service, On-Behalf Direktur, anti-bentrok 3 arah, dan
+            booking darurat (break-glass).
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -311,6 +354,13 @@ function BookingsContent() {
               )}
             </div>
             <div className="grid grid-cols-2 gap-3 rounded-md border border-border bg-secondary/40 p-3 text-xs">
+              <div className="col-span-2">
+                <p className="text-muted-foreground">Pemohon</p>
+                <p className="font-semibold text-foreground">
+                  {empMap.get(selected.requester_id)?.full_name ??
+                    selected.requester_id}
+                </p>
+              </div>
               <div>
                 <p className="text-muted-foreground">Mode Supir</p>
                 <p className="font-semibold text-foreground">{selected.driver_mode}</p>
@@ -327,11 +377,39 @@ function BookingsContent() {
               </div>
               {selected.override_reason && (
                 <div className="col-span-2">
-                  <p className="text-status-overdue font-semibold">Override Reason</p>
+                  <p className="font-semibold text-status-overdue">Override Reason</p>
                   <p className="text-foreground">{selected.override_reason}</p>
                 </div>
               )}
             </div>
+
+            {selected.approvals && selected.approvals.length > 0 && (
+              <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+                <p className="font-semibold text-foreground">Tahap Approval & Dispatch</p>
+                <div className="space-y-1.5">
+                  {selected.approvals.map((step) => (
+                    <div
+                      key={step.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded bg-secondary/40 px-2.5 py-1.5"
+                    >
+                      <div>
+                        <p className="font-medium text-foreground">
+                          {step.step_order}. {step.step_label || step.stage_type}
+                        </p>
+                        {step.approver_name && (
+                          <p className="text-[11px] text-muted-foreground">
+                            {step.approver_name} ({step.approver_role})
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold">
+                        {step.decision}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {selected.driver_mode === "EXTERNAL_DRIVER" && can("action:view_pii") && (
               <div className="space-y-2 rounded-md border border-status-due-soon/40 bg-status-due-soon-soft p-3 text-xs">

@@ -121,6 +121,23 @@ func (h *Handler) CreateEmergency(w http.ResponseWriter, r *http.Request) {
 	pkg.RespondOK(w, http.StatusCreated, "Booking darurat berhasil dibuat dan dicatat ke audit log", booking, nil)
 }
 
+// ListApprovals handles GET /api/v1/bookings/{id}/approvals.
+func (h *Handler) ListApprovals(w http.ResponseWriter, r *http.Request) {
+	bookingID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_BOOKING_ID", "Parameter id booking harus berupa UUID valid")
+		return
+	}
+
+	items, err := h.svc.ListBookingApprovals(r.Context(), bookingID)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+
+	pkg.RespondOK(w, http.StatusOK, "Daftar tahapan approval booking berhasil diambil", items, nil)
+}
+
 // Approve handles POST /api/v1/bookings/{id}/approve.
 func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 	bookingID, err := parseUUIDParam(r, "id")
@@ -142,6 +159,29 @@ func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pkg.RespondOK(w, http.StatusOK, "Keputusan approval booking berhasil disimpan", resp, nil)
+}
+
+// Dispatch handles PATCH /api/v1/bookings/{id}/dispatch.
+func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request) {
+	bookingID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_BOOKING_ID", "Parameter id booking harus berupa UUID valid")
+		return
+	}
+
+	var req DispatchBookingRequest
+	if err := decodeJSONBody(r, &req, false); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+
+	resp, err := h.svc.DispatchBooking(r.Context(), bookingID, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+
+	pkg.RespondOK(w, http.StatusOK, "Dispatch unit & supir berhasil disimpan", resp, nil)
 }
 
 // Cancel handles POST /api/v1/bookings/{id}/cancel.

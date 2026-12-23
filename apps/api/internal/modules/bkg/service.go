@@ -20,7 +20,7 @@ import (
 	"pool-station/api/internal/pkg"
 )
 
-// Service implements business rules and 3-way conflict detection for bookings.
+// Service implements business rules, On-Behalf bookings, 2-step approval, dispatch, and 3-way conflict detection.
 type Service struct {
 	pool *pgxpool.Pool
 	repo *Repository
@@ -34,7 +34,8 @@ func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
 	}
 }
 
-// CreateBooking validates rules, enforces 3-way conflict checks, persists booking, and writes audit log.
+// CreateBooking validates rules (incl. On-Behalf RBAC & SIM check for SELF), enforces 3-way conflict checks,
+// creates multi-step bkg_booking_approvals rows, and writes an append-only audit log.
 func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (*Booking, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {
@@ -42,6 +43,21 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 	}
 	if meta.UserID == nil {
 		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Header X-User-ID wajib diisi untuk membuat booking")
+	}
+
+	// On-Behalf guard: only ADMIN_GA / SUPER_ADMIN can submit on behalf of another employee/Director.
+	targetRequesterID := *meta.UserID
+	isOnBehalf := false
+	if req.RequesterID != nil && *req.RequesterID != uuid.Nil && *req.RequesterID != *meta.UserID {
+		if !middleware.HasRole(meta, "ADMIN_GA", "SUPER_ADMIN") {
+			return nil, pkg.NewAppError(
+				http.StatusForbidden,
+				"ON_BEHALF_FORBIDDEN",
+				"Hanya ADMIN_GA atau SUPER_ADMIN yang dapat membuat booking atas nama karyawan/Direktur lain",
+			)
+		}
+		targetRequesterID = *req.RequesterID
+		isOnBehalf = true
 	}
 
 	// Normalize & validate request fields.
@@ -60,9 +76,7 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 	if driverMode == "" {
 		driverMode = "SELF"
 	}
-	switch driverMode {
-	case "SELF", "INTERNAL_DRIVER", "EXTERNAL_DRIVER", "VENDOR_DRIVER":
-	default:
+	if !isValidDriverMode(driverMode) {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_DRIVER_MODE", "driver_mode harus salah satu dari SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, atau VENDOR_DRIVER")
 	}
 
@@ -83,11 +97,27 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_PASSENGER_COUNT", "passenger_count harus lebih dari 0")
 	}
 
-	if driverMode == "INTERNAL_DRIVER" && (req.InternalDriverID == nil || *req.InternalDriverID == uuid.Nil) {
-		return nil, pkg.NewAppError(http.StatusBadRequest, "INTERNAL_DRIVER_REQUIRED", "internal_driver_id wajib diisi jika driver_mode = INTERNAL_DRIVER")
+	if req.IsEmergency || req.DirectApprove {
+		if !middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA") {
+			return nil, pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Hanya SUPER_ADMIN atau ADMIN_GA yang dapat melakukan direct approve / booking darurat")
+		}
+		if isBlankPtr(req.OverrideReason) {
+			return nil, pkg.NewAppError(http.StatusBadRequest, "OVERRIDE_REASON_REQUIRED", "override_reason wajib diisi untuk direct approve / booking darurat")
+		}
 	}
+
+	// Allow internal_driver_id = nil on initial creation so GA can assign the driver during Dispatch (Step 2).
 	if driverMode != "INTERNAL_DRIVER" {
 		req.InternalDriverID = nil
+	} else if req.InternalDriverID != nil && *req.InternalDriverID == uuid.Nil {
+		req.InternalDriverID = nil
+	}
+	if driverMode == "INTERNAL_DRIVER" && (req.IsEmergency || req.DirectApprove) && req.InternalDriverID == nil {
+		return nil, pkg.NewAppError(
+			http.StatusBadRequest,
+			"INTERNAL_DRIVER_REQUIRED",
+			"internal_driver_id wajib diisi untuk direct approve / booking darurat dengan mode INTERNAL_DRIVER",
+		)
 	}
 
 	if driverMode == "EXTERNAL_DRIVER" {
@@ -121,15 +151,6 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		}
 	}
 
-	if req.IsEmergency {
-		if isBlankPtr(req.OverrideReason) {
-			return nil, pkg.NewAppError(http.StatusBadRequest, "OVERRIDE_REASON_REQUIRED", "override_reason wajib diisi untuk booking darurat (break-glass)")
-		}
-		if !middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA") {
-			return nil, pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Hanya SUPER_ADMIN atau ADMIN_GA yang dapat membuat booking darurat")
-		}
-	}
-
 	var created *Booking
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
 		// 1. Read tenant policy for buffer, SLA, retention, and global toggles.
@@ -139,17 +160,36 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		}
 		blockedEnd := req.EndTime.Add(time.Duration(policy.DefaultBufferMinutes) * time.Minute)
 
-		// 2. Verify requester exists in emp_user.
-		requester, err := s.repo.GetUser(ctx, tx, meta.TenantID, *meta.UserID)
+		// 2. Verify acting user and target requester exist in emp_user.
+		actor, err := s.repo.GetUser(ctx, tx, meta.TenantID, *meta.UserID)
 		if err != nil {
 			return err
 		}
-		if requester == nil {
-			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "User pemohon tidak ditemukan pada tenant ini")
+		if actor == nil {
+			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "User penginput tidak ditemukan pada tenant ini")
+		}
+
+		requester := actor
+		if isOnBehalf {
+			requester, err = s.repo.GetUser(ctx, tx, meta.TenantID, targetRequesterID)
+			if err != nil {
+				return err
+			}
+			if requester == nil {
+				return pkg.NewAppError(http.StatusNotFound, "REQUESTER_NOT_FOUND", "Karyawan/Direktur pemohon tidak ditemukan pada tenant ini")
+			}
 		}
 		if requester.Status != "ACTIVE" {
 			return pkg.NewAppError(http.StatusForbidden, "USER_NOT_ACTIVE", fmt.Sprintf("Akun pemohon berstatus %s dan tidak dapat mengajukan booking", requester.Status))
 		}
+
+		// Validate requester's SIM when driving themselves (SELF).
+		if driverMode == "SELF" {
+			if err := validateRequesterSIM(requester, req.EndTime); err != nil {
+				return err
+			}
+		}
+
 		costCenter := req.CostCenterCode
 		if isBlankPtr(costCenter) && requester.CostCenterCode != nil {
 			costCenter = requester.CostCenterCode
@@ -189,8 +229,8 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			)
 		}
 
-		// 5. Anti-bentrok #2: HRIS Driver schedule check (only for INTERNAL_DRIVER).
-		if driverMode == "INTERNAL_DRIVER" {
+		// 5. Anti-bentrok #2: HRIS Driver schedule check (only when INTERNAL_DRIVER has been selected).
+		if driverMode == "INTERNAL_DRIVER" && req.InternalDriverID != nil {
 			exists, available, err := s.repo.DriverExistsAndAvailable(ctx, tx, meta.TenantID, *req.InternalDriverID)
 			if err != nil {
 				return err
@@ -253,10 +293,12 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		bookingCode := generateBookingCode(req.StartTime)
 		status := "PENDING_APPROVAL"
 		var overrideBy *uuid.UUID
+		var overrideReason *string
 		var gatePassQR *string
-		if req.IsEmergency {
+		if req.IsEmergency || req.DirectApprove {
 			status = "APPROVED"
 			overrideBy = meta.UserID
+			overrideReason = trimPtr(req.OverrideReason)
 			qr := generateGatePassQR(bookingCode)
 			gatePassQR = &qr
 		}
@@ -264,7 +306,7 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		params := CreateBookingParams{
 			TenantID:                    meta.TenantID,
 			BookingCode:                 bookingCode,
-			RequesterID:                 *meta.UserID,
+			RequesterID:                 targetRequesterID,
 			VehicleID:                   req.VehicleID,
 			DriverMode:                  driverMode,
 			InternalDriverID:            req.InternalDriverID,
@@ -281,7 +323,7 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			ParentBookingID:             req.ParentBookingID,
 			RecurrenceRule:              trimPtr(req.RecurrenceRule),
 			IsEmergency:                 req.IsEmergency,
-			OverrideReason:              trimPtr(req.OverrideReason),
+			OverrideReason:              overrideReason,
 			OverrideBy:                  overrideBy,
 			GatePassQR:                  gatePassQR,
 			ExternalDriverName:          trimPtr(req.ExternalDriverName),
@@ -301,29 +343,67 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			return mapPgError(err)
 		}
 
-		// Create initial PENDING approval step unless emergency auto-approved.
-		if !req.IsEmergency {
-			var approverID *uuid.UUID
-			if requester.DelegateApproverID != nil {
-				approverID = requester.DelegateApproverID
-			} else if requester.SupervisorID != nil {
-				approverID = requester.SupervisorID
+		// 8. Build multi-step approval queue in bkg_booking_approvals.
+		slaDue := time.Now().UTC().Add(time.Duration(policy.ApprovalSLAHours) * time.Hour)
+		if req.IsEmergency || req.DirectApprove {
+			comment := "[OVERRIDE] " + derefString(req.OverrideReason)
+			approverID := *meta.UserID
+			if isOnBehalf {
+				approverID = targetRequesterID
 			}
-			if approverID != nil {
-				slaDue := time.Now().UTC().Add(time.Duration(policy.ApprovalSLAHours) * time.Hour)
-				if err := s.repo.CreateInitialApproval(ctx, tx, meta.TenantID, booking.ID, *approverID, slaDue); err != nil {
+			if _, err := s.repo.CreateApprovalStep(ctx, tx, meta.TenantID, booking.ID, 1, approverID, "APPROVED", comment, true, nil); err != nil {
+				return err
+			}
+		} else if isOnBehalf {
+			// On-Behalf (Concierge): Step 1 is confirmation by requester/Director (or active Plt/Secretary via sys_approval_delegations).
+			if _, err := s.repo.CreateApprovalStep(ctx, tx, meta.TenantID, booking.ID, 1, targetRequesterID, "PENDING", "", false, &slaDue); err != nil {
+				return err
+			}
+		} else {
+			// Self-Service: Step 1 = Direct Supervisor (if any), Step 2 = GA Dispatch.
+			dispatcherID, err := s.repo.FindDefaultDispatcherID(ctx, tx, meta.TenantID)
+			if err != nil {
+				return err
+			}
+			if dispatcherID == nil {
+				dispatcherID = meta.UserID
+			}
+
+			if requester.SupervisorID != nil && *requester.SupervisorID != requester.ID {
+				if _, err := s.repo.CreateApprovalStep(ctx, tx, meta.TenantID, booking.ID, 1, *requester.SupervisorID, "PENDING", "", false, &slaDue); err != nil {
+					return err
+				}
+				if _, err := s.repo.CreateApprovalStep(ctx, tx, meta.TenantID, booking.ID, 2, *dispatcherID, "PENDING", "", false, &slaDue); err != nil {
+					return err
+				}
+			} else {
+				// Top-level executive without supervisor goes straight to GA Dispatch.
+				if _, err := s.repo.CreateApprovalStep(ctx, tx, meta.TenantID, booking.ID, 1, *dispatcherID, "PENDING", "", false, &slaDue); err != nil {
 					return err
 				}
 			}
 		}
 
-		// 8. Append-only audit log inside the same transaction.
+		if err := s.hydrateBookingApprovals(ctx, tx, booking); err != nil {
+			return err
+		}
+
+		// 9. Append-only audit log inside the same transaction (actor_id = logged-in user/GA).
 		action := "BOOKING_CREATED"
 		reason := derefString(req.Notes)
 		if req.IsEmergency {
 			action = "BOOKING_EMERGENCY_CREATED"
 			reason = derefString(req.OverrideReason)
+		} else if req.DirectApprove && isOnBehalf {
+			action = "BOOKING_ON_BEHALF_APPROVED"
+			reason = derefString(req.OverrideReason)
+		} else if req.DirectApprove {
+			action = "BOOKING_DIRECT_APPROVED"
+			reason = derefString(req.OverrideReason)
+		} else if isOnBehalf {
+			action = "BOOKING_ON_BEHALF_CREATED"
 		}
+
 		auditEntry := aud.NewEntryFromContext(
 			ctx,
 			"bkg",
@@ -348,7 +428,7 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 	return created, nil
 }
 
-// ListBookings returns bookings filtered by optional query criteria within the tenant scope.
+// ListBookings returns bookings filtered by optional query criteria, hydrated with approval steps.
 func (s *Service) ListBookings(ctx context.Context, filter ListBookingsFilter) ([]Booking, pkg.ApiMeta, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {
@@ -387,6 +467,25 @@ func (s *Service) ListBookings(ctx context.Context, filter ListBookingsFilter) (
 		if err != nil {
 			return err
 		}
+
+		if len(items) > 0 {
+			ids := make([]uuid.UUID, len(items))
+			for i := range items {
+				ids[i] = items[i].ID
+			}
+			allApprovals, err := s.repo.ListApprovalsByBookings(ctx, tx, meta.TenantID, ids)
+			if err != nil {
+				return err
+			}
+			grouped := make(map[uuid.UUID][]BookingApproval, len(items))
+			for _, a := range allApprovals {
+				grouped[a.BookingID] = append(grouped[a.BookingID], a)
+			}
+			for i := range items {
+				annotateApprovalSteps(&items[i], grouped[items[i].ID])
+			}
+		}
+
 		results = items
 		total = count
 		return nil
@@ -398,7 +497,74 @@ func (s *Service) ListBookings(ctx context.Context, filter ListBookingsFilter) (
 	return results, pkg.ApiMeta{Page: page, Limit: limit, Total: total}, nil
 }
 
-// ApproveBooking approves or rejects a PENDING_APPROVAL booking and writes audit & approval records.
+// ListBookingApprovals returns the ordered multi-step approval chain for a booking.
+func (s *Service) ListBookingApprovals(ctx context.Context, bookingID uuid.UUID) ([]BookingApproval, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+
+	var items []BookingApproval
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		b, err := s.repo.GetBookingForUpdate(ctx, tx, meta.TenantID, bookingID)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			return pkg.NewAppError(http.StatusNotFound, "BOOKING_NOT_FOUND", "Booking tidak ditemukan")
+		}
+		if err := s.hydrateBookingApprovals(ctx, tx, b); err != nil {
+			return err
+		}
+		if b.Approvals == nil {
+			items = []BookingApproval{}
+		} else {
+			items = b.Approvals
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return items, nil
+}
+
+// ListBookingApprovals returns the ordered multi-step approval chain for a booking.
+func (s *Service) ListBookingApprovals(ctx context.Context, bookingID uuid.UUID) ([]BookingApproval, error) {
+meta, ok := middleware.GetRequestMeta(ctx)
+if !ok || meta.TenantID == uuid.Nil {
+return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+}
+
+var items []BookingApproval
+err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+b, err := s.repo.GetBookingForUpdate(ctx, tx, meta.TenantID, bookingID)
+if err != nil {
+return err
+}
+if b == nil {
+return pkg.NewAppError(http.StatusNotFound, "BOOKING_NOT_FOUND", "Booking tidak ditemukan")
+}
+if err := s.hydrateBookingApprovals(ctx, tx, b); err != nil {
+return err
+}
+if b.Approvals == nil {
+items = []BookingApproval{}
+} else {
+items = b.Approvals
+}
+return nil
+})
+if err != nil {
+return nil, err
+}
+
+return items, nil
+}
+
+// ApproveBooking processes only the earliest PENDING approval step.
+// Booking moves to APPROVED (+ QR Gate Pass) only when no PENDING steps remain.
 func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req ApproveBookingRequest) (*ApproveBookingResponse, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {
@@ -434,87 +600,149 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "User approver tidak ditemukan pada tenant ini")
 		}
 
-		// Check active Plt/Acting delegation metadata if a pending approver step exists.
-		var actingForID *uuid.UUID
-		pendingApproverID, err := s.repo.GetPendingApproverID(ctx, tx, meta.TenantID, bookingID)
+		allSteps, err := s.repo.ListApprovalsByBooking(ctx, tx, meta.TenantID, bookingID)
 		if err != nil {
 			return err
 		}
-		if pendingApproverID != nil && *pendingApproverID != *meta.UserID {
-			if middleware.CanApproveFor(meta, *pendingApproverID) {
-				actingForID = pendingApproverID
-			} else if !middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA") {
-				return pkg.NewAppError(http.StatusForbidden, "APPROVAL_FORBIDDEN", "Anda bukan approver atau delegasi Plt aktif untuk booking ini")
+		annotateApprovalSteps(before, allSteps)
+
+		pendingStep, err := s.repo.GetPendingApprovalForUpdate(ctx, tx, meta.TenantID, bookingID)
+		if err != nil {
+			return err
+		}
+
+		// Attach derived StageType/StepLabel from annotated slice onto locked row.
+		if pendingStep != nil {
+			for _, st := range before.Approvals {
+				if st.ID == pendingStep.ID {
+					pendingStep.StageType = st.StageType
+					pendingStep.StepLabel = st.StepLabel
+					break
+				}
 			}
 		}
 
-		var gatePassQR *string
-		if decision == "APPROVED" {
-			policy, err := s.repo.GetTenantPolicy(ctx, tx, meta.TenantID)
-			if err != nil {
-				return err
-			}
-			vehicle, err := s.repo.GetVehicle(ctx, tx, meta.TenantID, before.VehicleID)
-			if err != nil {
-				return err
-			}
-			if vehicle == nil {
-				return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
-			}
-			if err := validateVehicleEligibility(vehicle, policy, before.TripPurpose, before.DriverMode); err != nil {
-				return err
-			}
-
-			woConflict, err := s.repo.HasWorkOrderConflictByRange(ctx, tx, meta.TenantID, before.VehicleID, before.BlockedRange)
-			if err != nil {
-				return err
-			}
-			if woConflict {
-				return pkg.NewAppError(
-					http.StatusConflict,
-					"BOOKING_CONFLICT_MAINTENANCE",
-					"Kendaraan sedang terjadwal maintenance/work order pada rentang waktu booking ini",
-				)
-			}
-
-			if before.DriverMode == "INTERNAL_DRIVER" && before.InternalDriverID != nil {
-				hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *before.InternalDriverID, before.StartTime, before.EndTime)
+		var (
+			actingForID *uuid.UUID
+			isOverride  bool
+		)
+		if pendingStep != nil {
+			if pendingStep.ApproverID == *meta.UserID {
+				// Direct assigned approver / requester confirmation.
+			} else if middleware.CanApproveFor(meta, pendingStep.ApproverID) {
+				actingForID = &pendingStep.ApproverID
+			} else if pendingStep.StageType == "GA_DISPATCH" && middleware.HasRole(meta, "ADMIN_GA", "SUPER_ADMIN") {
+				// Any active ADMIN_GA / SUPER_ADMIN can finalize GA Dispatch step.
+			} else {
+				// Fallback legacy emp_user.delegate_approver_id check.
+				stepApprover, err := s.repo.GetUser(ctx, tx, meta.TenantID, pendingStep.ApproverID)
 				if err != nil {
 					return err
 				}
-				if !hasShift || hasAbsence {
-					return pkg.NewAppError(
-						http.StatusConflict,
-						"BOOKING_CONFLICT_DRIVER_SCHEDULE",
-						"Jadwal supir HRIS tidak lagi memenuhi syarat untuk rentang waktu booking ini",
-					)
+				if stepApprover != nil && stepApprover.DelegateApproverID != nil && *stepApprover.DelegateApproverID == *meta.UserID {
+					actingForID = &pendingStep.ApproverID
+				} else if middleware.HasRole(meta, "ADMIN_GA", "SUPER_ADMIN") {
+					if isBlankPtr(req.OverrideReason) {
+						return pkg.NewAppError(
+							http.StatusBadRequest,
+							"OVERRIDE_REASON_REQUIRED",
+							"override_reason wajib diisi saat ADMIN_GA atau SUPER_ADMIN menyetujui/menolak tahap milik user lain",
+						)
+					}
+					isOverride = true
+				} else {
+					return pkg.NewAppError(http.StatusForbidden, "APPROVAL_FORBIDDEN", "Anda bukan approver atau delegasi Plt aktif untuk tahap approval ini")
 				}
 			}
-
-			qr := generateGatePassQR(before.BookingCode)
-			gatePassQR = &qr
+		} else {
+			if !middleware.HasRole(meta, "APPROVER", "ADMIN_GA", "SUPER_ADMIN") {
+				return pkg.NewAppError(http.StatusForbidden, "APPROVAL_FORBIDDEN", "Role Anda tidak memiliki izin untuk memproses approval")
+			}
 		}
 
-		after, err := s.repo.UpdateBookingStatus(ctx, tx, meta.TenantID, bookingID, decision, gatePassQR)
-		if err != nil {
-			return mapPgError(err)
+		stepComment := strings.TrimSpace(req.Comment)
+		if actingForID != nil {
+			note := "(Plt/Acting atas delegasi dari " + actingForID.String() + ")"
+			if stepComment != "" {
+				stepComment += " " + note
+			} else {
+				stepComment = note
+			}
+		}
+		if isOverride {
+			note := "[OVERRIDE] " + strings.TrimSpace(*req.OverrideReason)
+			if stepComment != "" {
+				stepComment += " " + note
+			} else {
+				stepComment = note
+			}
 		}
 
-		approval, err := s.repo.RecordApprovalDecision(ctx, tx, meta.TenantID, bookingID, *meta.UserID, decision, req.Comment)
-		if err != nil {
+		var decidedApproval *BookingApproval
+		if pendingStep != nil {
+			decidedApproval, err = s.repo.DecideApprovalStep(ctx, tx, pendingStep.ID, decision, stepComment)
+			if err != nil {
+				return err
+			}
+			decidedApproval.StageType = pendingStep.StageType
+			decidedApproval.StepLabel = pendingStep.StepLabel
+		} else {
+			decidedApproval, err = s.repo.InsertNextApprovalDecision(ctx, tx, meta.TenantID, bookingID, *meta.UserID, decision, stepComment)
+			if err != nil {
+				return err
+			}
+		}
+
+		var (
+			after  *Booking
+			action string
+		)
+		if decision == "REJECTED" {
+			after, err = s.repo.UpdateBookingStatus(ctx, tx, meta.TenantID, bookingID, "REJECTED", nil)
+			if err != nil {
+				return err
+			}
+			action = "BOOKING_REJECTED"
+		} else {
+			remainingPending, err := s.repo.CountPendingApprovals(ctx, tx, meta.TenantID, bookingID)
+			if err != nil {
+				return err
+			}
+
+			if remainingPending == 0 {
+				if err := s.validateFinalApprovalReadiness(ctx, tx, meta.TenantID, before); err != nil {
+					return err
+				}
+				qr := generateGatePassQR(before.BookingCode)
+				after, err = s.repo.UpdateBookingStatus(ctx, tx, meta.TenantID, bookingID, "APPROVED", &qr)
+				if err != nil {
+					return mapPgError(err)
+				}
+				action = "BOOKING_APPROVED"
+			} else {
+				// Multi-step approval: keep PENDING_APPROVAL until next step (e.g., GA Dispatch) is completed.
+				after = before
+				action = "BOOKING_STEP_APPROVED"
+			}
+		}
+
+		if isOverride {
+			if err := s.repo.UpdateBookingOverride(ctx, tx, meta.TenantID, bookingID, *meta.UserID, *req.OverrideReason); err != nil {
+				return err
+			}
+			overrideByCopy := *meta.UserID
+			overrideReasonCopy := strings.TrimSpace(*req.OverrideReason)
+			after.OverrideBy = &overrideByCopy
+			after.OverrideReason = &overrideReasonCopy
+		}
+
+		if err := s.hydrateBookingApprovals(ctx, tx, after); err != nil {
 			return err
 		}
 
-		action := "BOOKING_APPROVED"
-		if decision == "REJECTED" {
-			action = "BOOKING_REJECTED"
-		}
-		auditReason := req.Comment
-		if actingForID != nil {
-			if auditReason != "" {
-				auditReason += " "
-			}
-			auditReason += "(Plt/Acting atas delegasi dari " + actingForID.String() + ")"
+		auditReason := stepComment
+		if auditReason == "" && isOverride {
+			auditReason = strings.TrimSpace(*req.OverrideReason)
 		}
 		auditEntry := aud.NewEntryFromContext(
 			ctx,
@@ -531,8 +759,328 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 		}
 
 		resp = &ApproveBookingResponse{
-			Booking:  after,
-			Approval: approval,
+			Booking:     after,
+			Approval:    decidedApproval,
+			PendingStep: after.PendingStep,
+			Approvals:   after.Approvals,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// DispatchBooking lets ADMIN_GA / SUPER_ADMIN assign or swap vehicle/driver and optionally finalize approval.
+func (s *Service) DispatchBooking(ctx context.Context, bookingID uuid.UUID, req DispatchBookingRequest) (*DispatchBookingResponse, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Header X-User-ID wajib diisi untuk melakukan dispatch")
+	}
+	if !middleware.HasRole(meta, "ADMIN_GA", "SUPER_ADMIN") {
+		return nil, pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Hanya ADMIN_GA atau SUPER_ADMIN yang dapat melakukan dispatch unit dan supir")
+	}
+
+	req.Reason = strings.TrimSpace(req.Reason)
+
+	var resp *DispatchBookingResponse
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		before, err := s.repo.GetBookingForUpdate(ctx, tx, meta.TenantID, bookingID)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pkg.NewAppError(http.StatusNotFound, "BOOKING_NOT_FOUND", "Booking tidak ditemukan")
+		}
+
+		switch before.Status {
+		case "PENDING_APPROVAL", "APPROVED":
+		default:
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"INVALID_BOOKING_STATUS",
+				fmt.Sprintf("Booking dengan status %s tidak dapat di-dispatch (hanya PENDING_APPROVAL atau APPROVED)", before.Status),
+			)
+		}
+
+		actor, err := s.repo.GetUser(ctx, tx, meta.TenantID, *meta.UserID)
+		if err != nil {
+			return err
+		}
+		if actor == nil {
+			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "User pengubah tidak ditemukan pada tenant ini")
+		}
+
+		newVehicleID := before.VehicleID
+		if req.VehicleID != nil && *req.VehicleID != uuid.Nil {
+			newVehicleID = *req.VehicleID
+		}
+		vehicleChanged := newVehicleID != before.VehicleID
+		if vehicleChanged && req.Reason == "" {
+			return pkg.NewAppError(http.StatusBadRequest, "REASON_REQUIRED", "reason wajib diisi saat mengganti kendaraan pada tahap dispatch")
+		}
+
+		newDriverMode := before.DriverMode
+		if !isBlankPtr(req.DriverMode) {
+			dm := strings.ToUpper(strings.TrimSpace(*req.DriverMode))
+			if !isValidDriverMode(dm) {
+				return pkg.NewAppError(http.StatusBadRequest, "INVALID_DRIVER_MODE", "driver_mode harus salah satu dari SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, atau VENDOR_DRIVER")
+			}
+			newDriverMode = dm
+		}
+
+		newDriverID := before.InternalDriverID
+		if req.InternalDriverID != nil {
+			if *req.InternalDriverID == uuid.Nil {
+				newDriverID = nil
+			} else {
+				newDriverID = req.InternalDriverID
+			}
+		}
+		if newDriverMode != "INTERNAL_DRIVER" {
+			if req.InternalDriverID != nil && *req.InternalDriverID != uuid.Nil {
+				return pkg.NewAppError(http.StatusBadRequest, "DRIVER_MODE_MISMATCH", "internal_driver_id hanya dapat diisi jika driver_mode = INTERNAL_DRIVER")
+			}
+			newDriverID = nil
+		}
+
+		policy, err := s.repo.GetTenantPolicy(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+
+		// Validate vehicle eligibility and conflicts.
+		newVehicle, err := s.repo.GetVehicle(ctx, tx, meta.TenantID, newVehicleID)
+		if err != nil {
+			return err
+		}
+		if newVehicle == nil {
+			return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan pada tenant ini")
+		}
+		if err := validateVehicleEligibility(newVehicle, policy, before.TripPurpose, newDriverMode); err != nil {
+			return err
+		}
+
+		woConflict, err := s.repo.HasWorkOrderConflictByRange(ctx, tx, meta.TenantID, newVehicleID, before.BlockedRange)
+		if err != nil {
+			return err
+		}
+		if woConflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_MAINTENANCE",
+				"Kendaraan sedang terjadwal maintenance/work order pada rentang waktu booking ini",
+			)
+		}
+
+		vehicleConflict, err := s.repo.HasActiveVehicleBookingConflictByRange(ctx, tx, meta.TenantID, newVehicleID, before.BlockedRange, &bookingID)
+		if err != nil {
+			return err
+		}
+		if vehicleConflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_VEHICLE",
+				"Kendaraan sudah memiliki booking aktif yang bentrok pada rentang waktu tersebut",
+			)
+		}
+
+		// Validate driver mode requirements.
+		if newDriverMode == "SELF" {
+			requester, err := s.repo.GetUser(ctx, tx, meta.TenantID, before.RequesterID)
+			if err != nil {
+				return err
+			}
+			if requester == nil {
+				return pkg.NewAppError(http.StatusNotFound, "REQUESTER_NOT_FOUND", "Data pemohon tidak ditemukan")
+			}
+			if err := validateRequesterSIM(requester, before.EndTime); err != nil {
+				return err
+			}
+		}
+		if newDriverMode == "EXTERNAL_DRIVER" && (isBlankPtr(before.ExternalDriverName) || before.WaiverAcceptedAt == nil) {
+			return pkg.NewAppError(
+				http.StatusBadRequest,
+				"EXTERNAL_DRIVER_INCOMPLETE",
+				"Data pengemudi eksternal dan waiver belum lengkap pada booking ini",
+			)
+		}
+		if newDriverMode == "INTERNAL_DRIVER" {
+			if (req.FinalizeApprove || before.Status == "APPROVED") && newDriverID == nil {
+				return pkg.NewAppError(
+					http.StatusBadRequest,
+					"INTERNAL_DRIVER_REQUIRED",
+					"internal_driver_id wajib diisi sebelum finalisasi APPROVED dengan mode INTERNAL_DRIVER",
+				)
+			}
+			if newDriverID != nil {
+				exists, available, err := s.repo.DriverExistsAndAvailable(ctx, tx, meta.TenantID, *newDriverID)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					return pkg.NewAppError(http.StatusNotFound, "DRIVER_NOT_FOUND", "Supir internal tidak ditemukan pada tenant ini")
+				}
+				if !available {
+					return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir internal sedang tidak tersedia")
+				}
+
+				hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *newDriverID, before.StartTime, before.EndTime)
+				if err != nil {
+					return err
+				}
+				if !hasShift || hasAbsence {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"BOOKING_CONFLICT_DRIVER_SCHEDULE",
+						"Jadwal supir HRIS tidak memenuhi syarat (tidak berada dalam SHIFT penuh atau beririsan dengan LEAVE/SICK/PERMIT/OFF)",
+					)
+				}
+
+				driverConflict, err := s.repo.HasActiveDriverBookingConflictByRange(ctx, tx, meta.TenantID, *newDriverID, before.BlockedRange, &bookingID)
+				if err != nil {
+					return err
+				}
+				if driverConflict {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"BOOKING_CONFLICT_DRIVER",
+						"Supir internal sudah memiliki booking aktif yang bentrok pada rentang waktu tersebut",
+					)
+				}
+			}
+		}
+
+		after, err := s.repo.UpdateBookingDispatch(ctx, tx, meta.TenantID, bookingID, newVehicleID, newDriverMode, newDriverID)
+		if err != nil {
+			return mapPgError(err)
+		}
+
+		var history *BookingVehicleHistory
+		if vehicleChanged {
+			history, err = s.repo.InsertVehicleHistory(ctx, tx, meta.TenantID, bookingID, before.VehicleID, newVehicleID, req.Reason, *meta.UserID)
+			if err != nil {
+				return err
+			}
+		}
+
+		var (
+			decidedApproval *BookingApproval
+			isOverride      bool
+			action          = "BOOKING_DISPATCHED"
+		)
+
+		if req.FinalizeApprove && before.Status == "PENDING_APPROVAL" {
+			allSteps, err := s.repo.ListApprovalsByBooking(ctx, tx, meta.TenantID, bookingID)
+			if err != nil {
+				return err
+			}
+			annotateApprovalSteps(before, allSteps)
+
+			pendingStep, err := s.repo.GetPendingApprovalForUpdate(ctx, tx, meta.TenantID, bookingID)
+			if err != nil {
+				return err
+			}
+			if pendingStep != nil {
+				for _, st := range before.Approvals {
+					if st.ID == pendingStep.ID {
+						pendingStep.StageType = st.StageType
+						pendingStep.StepLabel = st.StepLabel
+						break
+					}
+				}
+			}
+
+			if pendingStep != nil && pendingStep.StageType != "GA_DISPATCH" {
+				// Bypassing SUPERVISOR_APPROVAL or REQUESTER_CONFIRMATION requires explicit override_reason.
+				if isBlankPtr(req.OverrideReason) {
+					return pkg.NewAppError(
+						http.StatusBadRequest,
+						"OVERRIDE_REASON_REQUIRED",
+						"override_reason wajib diisi jika GA memfinalisasi tanpa menunggu approval atasan/konfirmasi pemohon",
+					)
+				}
+				isOverride = true
+				overrideNote := "[OVERRIDE] " + strings.TrimSpace(*req.OverrideReason)
+				if err := s.repo.DecideAllPendingApprovals(ctx, tx, meta.TenantID, bookingID, "APPROVED", overrideNote); err != nil {
+					return err
+				}
+				if err := s.repo.UpdateBookingOverride(ctx, tx, meta.TenantID, bookingID, *meta.UserID, *req.OverrideReason); err != nil {
+					return err
+				}
+				decidedApproval = pendingStep
+				decidedApproval.Decision = "APPROVED"
+				decidedApproval.Comment = &overrideNote
+				action = "BOOKING_DISPATCH_OVERRIDDEN"
+			} else if pendingStep != nil {
+				comment := req.Reason
+				if comment == "" {
+					comment = "Dispatch unit dan supir selesai oleh GA"
+				}
+				decidedApproval, err = s.repo.DecideApprovalStep(ctx, tx, pendingStep.ID, "APPROVED", comment)
+				if err != nil {
+					return err
+				}
+				decidedApproval.StageType = pendingStep.StageType
+				decidedApproval.StepLabel = pendingStep.StepLabel
+				action = "BOOKING_DISPATCH_APPROVED"
+			} else {
+				decidedApproval, err = s.repo.InsertNextApprovalDecision(ctx, tx, meta.TenantID, bookingID, *meta.UserID, "APPROVED", req.Reason)
+				if err != nil {
+					return err
+				}
+				action = "BOOKING_DISPATCH_APPROVED"
+			}
+
+			qr := generateGatePassQR(before.BookingCode)
+			after, err = s.repo.UpdateBookingStatus(ctx, tx, meta.TenantID, bookingID, "APPROVED", &qr)
+			if err != nil {
+				return mapPgError(err)
+			}
+			if isOverride {
+				overrideByCopy := *meta.UserID
+				overrideReasonCopy := strings.TrimSpace(*req.OverrideReason)
+				after.OverrideBy = &overrideByCopy
+				after.OverrideReason = &overrideReasonCopy
+			}
+		}
+
+		if err := s.hydrateBookingApprovals(ctx, tx, after); err != nil {
+			return err
+		}
+
+		auditReason := req.Reason
+		if isOverride {
+			if auditReason != "" {
+				auditReason += " | "
+			}
+			auditReason += "[OVERRIDE] " + strings.TrimSpace(*req.OverrideReason)
+		}
+		auditEntry := aud.NewEntryFromContext(
+			ctx,
+			"bkg",
+			action,
+			"bkg_bookings",
+			after.ID.String(),
+			before,
+			after,
+			auditReason,
+		)
+		if err := aud.WriteLog(ctx, tx, auditEntry); err != nil {
+			return err
+		}
+
+		resp = &DispatchBookingResponse{
+			Booking:     after,
+			History:     history,
+			Approval:    decidedApproval,
+			PendingStep: after.PendingStep,
+			Approvals:   after.Approvals,
 		}
 		return nil
 	})
@@ -725,6 +1273,199 @@ func (s *Service) ReassignVehicle(ctx context.Context, bookingID uuid.UUID, req 
 	}
 
 	return resp, nil
+}
+
+func (s *Service) validateFinalApprovalReadiness(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, b *Booking) error {
+	policy, err := s.repo.GetTenantPolicy(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	vehicle, err := s.repo.GetVehicle(ctx, tx, tenantID, b.VehicleID)
+	if err != nil {
+		return err
+	}
+	if vehicle == nil {
+		return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
+	}
+	if err := validateVehicleEligibility(vehicle, policy, b.TripPurpose, b.DriverMode); err != nil {
+		return err
+	}
+
+	woConflict, err := s.repo.HasWorkOrderConflictByRange(ctx, tx, tenantID, b.VehicleID, b.BlockedRange)
+	if err != nil {
+		return err
+	}
+	if woConflict {
+		return pkg.NewAppError(
+			http.StatusConflict,
+			"BOOKING_CONFLICT_MAINTENANCE",
+			"Kendaraan sedang terjadwal maintenance/work order pada rentang waktu booking ini",
+		)
+	}
+
+	vehicleConflict, err := s.repo.HasActiveVehicleBookingConflictByRange(ctx, tx, tenantID, b.VehicleID, b.BlockedRange, &b.ID)
+	if err != nil {
+		return err
+	}
+	if vehicleConflict {
+		return pkg.NewAppError(
+			http.StatusConflict,
+			"BOOKING_CONFLICT_VEHICLE",
+			"Kendaraan sudah memiliki booking aktif yang bentrok pada rentang waktu tersebut",
+		)
+	}
+
+	if b.DriverMode == "SELF" {
+		requester, err := s.repo.GetUser(ctx, tx, tenantID, b.RequesterID)
+		if err != nil {
+			return err
+		}
+		if requester == nil {
+			return pkg.NewAppError(http.StatusNotFound, "REQUESTER_NOT_FOUND", "Data pemohon tidak ditemukan")
+		}
+		if err := validateRequesterSIM(requester, b.EndTime); err != nil {
+			return err
+		}
+	}
+
+	if b.DriverMode == "INTERNAL_DRIVER" {
+		if b.InternalDriverID == nil {
+			return pkg.NewAppError(
+				http.StatusBadRequest,
+				"INTERNAL_DRIVER_REQUIRED",
+				"Supir internal wajib ditetapkan lewat PATCH /bookings/{id}/dispatch sebelum finalisasi APPROVED",
+			)
+		}
+		exists, available, err := s.repo.DriverExistsAndAvailable(ctx, tx, tenantID, *b.InternalDriverID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return pkg.NewAppError(http.StatusNotFound, "DRIVER_NOT_FOUND", "Supir internal tidak ditemukan")
+		}
+		if !available {
+			return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir internal sedang tidak tersedia")
+		}
+
+		hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, tenantID, *b.InternalDriverID, b.StartTime, b.EndTime)
+		if err != nil {
+			return err
+		}
+		if !hasShift || hasAbsence {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_DRIVER_SCHEDULE",
+				"Jadwal supir HRIS tidak lagi memenuhi syarat untuk rentang waktu booking ini",
+			)
+		}
+
+		driverConflict, err := s.repo.HasActiveDriverBookingConflictByRange(ctx, tx, tenantID, *b.InternalDriverID, b.BlockedRange, &b.ID)
+		if err != nil {
+			return err
+		}
+		if driverConflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_DRIVER",
+				"Supir internal sudah memiliki booking aktif yang bentrok pada rentang waktu tersebut",
+			)
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) hydrateBookingApprovals(ctx context.Context, tx pgx.Tx, b *Booking) error {
+	steps, err := s.repo.ListApprovalsByBooking(ctx, tx, b.TenantID, b.ID)
+	if err != nil {
+		return err
+	}
+	annotateApprovalSteps(b, steps)
+	return nil
+}
+
+// annotateApprovalSteps derives StageType and StepLabel without modifying core 000001 DDL.
+func annotateApprovalSteps(b *Booking, steps []BookingApproval) {
+	if len(steps) == 0 {
+		b.Approvals = nil
+		b.PendingStep = nil
+		return
+	}
+
+	out := make([]BookingApproval, len(steps))
+	var pending *BookingApproval
+	for i := range steps {
+		st := steps[i]
+		if st.StepOrder >= 2 {
+			st.StageType = "GA_DISPATCH"
+			st.StepLabel = "Dispatch GA (Unit & Supir)"
+		} else if st.ApproverID == b.RequesterID {
+			st.StageType = "REQUESTER_CONFIRMATION"
+			st.StepLabel = "Konfirmasi Pemohon (Unit & Supir)"
+		} else if len(steps) == 1 && st.ApproverRole != nil && (*st.ApproverRole == "ADMIN_GA" || *st.ApproverRole == "SUPER_ADMIN") {
+			st.StageType = "GA_DISPATCH"
+			st.StepLabel = "Dispatch GA (Unit & Supir)"
+		} else {
+			st.StageType = "SUPERVISOR_APPROVAL"
+			st.StepLabel = "Approval Atasan"
+		}
+		out[i] = st
+		if pending == nil && b.Status == "PENDING_APPROVAL" && st.Decision == "PENDING" {
+			copied := out[i]
+			pending = &copied
+		}
+	}
+
+	b.Approvals = out
+	b.PendingStep = pending
+}
+
+func isValidDriverMode(dm string) bool {
+	switch dm {
+	case "SELF", "INTERNAL_DRIVER", "EXTERNAL_DRIVER", "VENDOR_DRIVER":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateRequesterSIM(requester *UserInfo, tripEnd time.Time) error {
+	if isBlankPtr(requester.SimNumber) {
+		return pkg.NewAppError(
+			http.StatusUnprocessableEntity,
+			"REQUESTER_SIM_REQUIRED",
+			"Pemohon belum memiliki data SIM aktif untuk mode SELF; pilih INTERNAL_DRIVER atau EXTERNAL_DRIVER",
+		)
+	}
+	if isBlankPtr(requester.SimExpiryDate) {
+		return pkg.NewAppError(
+			http.StatusUnprocessableEntity,
+			"REQUESTER_SIM_EXPIRED",
+			"Tanggal masa berlaku SIM pemohon tidak tersedia untuk mode SELF",
+		)
+	}
+	expiryStr := strings.TrimSpace(*requester.SimExpiryDate)
+	expiryDate, err := time.Parse("2006-01-02", expiryStr)
+	if err != nil {
+		return pkg.NewAppError(
+			http.StatusUnprocessableEntity,
+			"REQUESTER_SIM_EXPIRED",
+			"Format tanggal masa berlaku SIM pemohon tidak valid",
+		)
+	}
+
+	wib := time.FixedZone("WIB", 7*3600)
+	todayStr := time.Now().In(wib).Format("2006-01-02")
+	tripEndStr := tripEnd.In(wib).Format("2006-01-02")
+	expFormatted := expiryDate.Format("2006-01-02")
+	if expFormatted < todayStr || expFormatted < tripEndStr {
+		return pkg.NewAppError(
+			http.StatusUnprocessableEntity,
+			"REQUESTER_SIM_EXPIRED",
+			fmt.Sprintf("SIM pemohon (%s) sudah kedaluwarsa atau berakhir sebelum perjalanan selesai (%s)", *requester.SimNumber, expFormatted),
+		)
+	}
+	return nil
 }
 
 func validateVehicleEligibility(v *VehicleInfo, policy TenantPolicy, tripPurpose, driverMode string) error {

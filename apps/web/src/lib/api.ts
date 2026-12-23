@@ -6,6 +6,7 @@ import type {
   AuditLog,
   AvailableDriver,
   Booking,
+  BookingApproval,
   BookingPIIRecord,
   ConnectorTestResponse,
   CreateBookingRequest,
@@ -17,6 +18,7 @@ import type {
   CustomFieldEntityType,
   CustomFieldValue,
   DevPersona,
+  DispatchBookingPayload,
   DriverScheduleView,
   Employee,
   FleetCard,
@@ -489,18 +491,60 @@ export async function createEmergencyBooking(
   return res.data;
 }
 
+export async function getBookingApprovals(
+  bookingId: string
+): Promise<BookingApproval[]> {
+  const res = await apiFetch<BookingApproval[]>(
+    `/bookings/${bookingId}/approvals`
+  );
+  return res.data ?? [];
+}
+
 export async function approveBooking(
   bookingId: string,
   decision: "APPROVED" | "REJECTED",
-  comment?: string
-): Promise<{ booking: Booking }> {
-  const res = await apiFetch<{ booking: Booking }>(
-    `/bookings/${bookingId}/approve`,
-    {
-      method: "POST",
-      body: JSON.stringify({ decision, comment: comment || "" }),
-    }
-  );
+  comment?: string,
+  overrideReason?: string
+): Promise<{
+  booking: Booking;
+  approval?: BookingApproval;
+  pending_step?: BookingApproval;
+  approvals?: BookingApproval[];
+}> {
+  const res = await apiFetch<{
+    booking: Booking;
+    approval?: BookingApproval;
+    pending_step?: BookingApproval;
+    approvals?: BookingApproval[];
+  }>(`/bookings/${bookingId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({
+      decision,
+      comment: comment || "",
+      override_reason: overrideReason || undefined,
+    }),
+  });
+  return res.data;
+}
+
+export async function dispatchBooking(
+  bookingId: string,
+  payload: DispatchBookingPayload
+): Promise<{
+  booking: Booking;
+  approval?: BookingApproval;
+  pending_step?: BookingApproval;
+  approvals?: BookingApproval[];
+}> {
+  const res = await apiFetch<{
+    booking: Booking;
+    approval?: BookingApproval;
+    pending_step?: BookingApproval;
+    approvals?: BookingApproval[];
+  }>(`/bookings/${bookingId}/dispatch`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }
 

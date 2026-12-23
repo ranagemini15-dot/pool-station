@@ -2511,6 +2511,14 @@ components:
         start_time: { type: string, format: date-time, example: "2026-12-26T08:00:00+07:00" }
         end_time: { type: string, format: date-time, example: "2026-12-26T20:00:00+07:00" }
         notes: { type: string }
+        direct_approve:
+          type: boolean
+          default: false
+          description: Opsional khusus SUPER_ADMIN/ADMIN_GA untuk langsung menyetujui (wajib override_reason).
+        override_reason:
+          type: string
+          nullable: true
+          description: Wajib diisi jika direct_approve atau is_emergency bernilai true.
         external_driver:
           $ref: "#/components/schemas/ExternalDriverInput"
 
@@ -2520,6 +2528,10 @@ components:
       properties:
         decision: { type: string, enum: [APPROVED, REJECTED] }
         comment: { type: string }
+        override_reason:
+          type: string
+          nullable: true
+          description: Wajib diisi jika ADMIN_GA/SUPER_ADMIN melakukan override pada tahap milik user lain.
 
     ReassignVehicleRequest:
       type: object
@@ -2534,9 +2546,17 @@ components:
         vehicle_id: { type: string, format: uuid, nullable: true }
         driver_mode: { type: string, enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER] }
         internal_driver_id: { type: string, format: uuid, nullable: true }
+        finalize_approve:
+          type: boolean
+          default: false
+          description: Jika true, sekaligus memfinalisasi approval booking (terbitkan Gate Pass QR).
         reason:
           type: string
-          description: Wajib diisi jika mengganti vehicle_id atau mengubah jadwal booking yang sudah APPROVED.
+          description: Wajib diisi jika mengganti vehicle_id pada tahap dispatch.
+        override_reason:
+          type: string
+          nullable: true
+          description: Wajib diisi jika finalize_approve=true melewati tahap approval atasan/konfirmasi pemohon.
 
     CheckOutRequest:
       type: object

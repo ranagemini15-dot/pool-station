@@ -1,11 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, ShieldAlert } from "lucide-react";
+import { AlertCircle, ShieldAlert, UserCheck } from "lucide-react";
 import {
   ApiClientError,
   createBooking,
   getAvailableDrivers,
+  getEmployees,
   getPools,
   getVehicles,
   upsertCustomFieldValues,
@@ -14,6 +15,7 @@ import type {
   AvailableDriver,
   CustomFieldDef,
   DriverMode,
+  Employee,
   Pool,
   TripPurpose,
   Vehicle,
@@ -33,6 +35,7 @@ import {
   DynamicFieldRenderer,
   validateDynamicFields,
 } from "./DynamicFieldRenderer";
+import { useRole } from "./RoleContext";
 
 interface BookingCreateDialogProps {
   open: boolean;
@@ -47,13 +50,22 @@ export function BookingCreateDialog({
   defaultVehicleId,
   onSuccess,
 }: BookingCreateDialogProps) {
+  const { persona, role } = useRole();
+  const isGA = role === "ADMIN_GA" || role === "SUPER_ADMIN";
+
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [pools, setPools] = React.useState<Pool[]>([]);
+  const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [drivers, setDrivers] = React.useState<AvailableDriver[]>([]);
   const [loadingRefs, setLoadingRefs] = React.useState(false);
   const [loadingDrivers, setLoadingDrivers] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+
+  // On-Behalf & Direct Override (khusus ADMIN_GA / SUPER_ADMIN)
+  const [requesterId, setRequesterId] = React.useState("");
+  const [directApprove, setDirectApprove] = React.useState(false);
+  const [overrideReason, setOverrideReason] = React.useState("");
 
   // Core booking fields
   const [vehicleId, setVehicleId] = React.useState("");
@@ -81,10 +93,13 @@ export function BookingCreateDialog({
   const [extSimUrl, setExtSimUrl] = React.useState("");
   const [extWaiver, setExtWaiver] = React.useState(false);
 
-  // Initialize default dates & load vehicles/pools when dialog opens
+  // Initialize defaults & load reference data when dialog opens
   React.useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
+    setRequesterId(persona.id);
+    setDirectApprove(false);
+    setOverrideReason("");
 
     const tomorrowStart = new Date();
     tomorrowStart.setDate(tomorrowStart.getDate() + 1);
@@ -95,10 +110,17 @@ export function BookingCreateDialog({
     setEndTime((prev) => prev || toLocalDateTimeInputValue(tomorrowEnd));
 
     setLoadingRefs(true);
-    Promise.all([getVehicles({ limit: 100 }), getPools()])
-      .then(([vehRes, poolList]) => {
+    const empPromise = isGA
+      ? getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
+          items: [] as Employee[],
+        }))
+      : Promise.resolve({ items: [] as Employee[] });
+
+    Promise.all([getVehicles({ limit: 100 }), getPools(), empPromise])
+      .then(([vehRes, poolList, empRes]) => {
         setVehicles(vehRes.items);
         setPools(poolList);
+        setEmployees(empRes.items);
         const preferred =
           defaultVehicleId ||
           vehRes.items.find(
@@ -122,7 +144,7 @@ export function BookingCreateDialog({
         );
       })
       .finally(() => setLoadingRefs(false));
-  }, [open, defaultVehicleId]);
+  }, [open, defaultVehicleId, isGA, persona.id]);
 
   // Fetch HRIS-available drivers whenever INTERNAL_DRIVER mode and valid time range are set
   React.useEffect(() => {
@@ -140,19 +162,19 @@ export function BookingCreateDialog({
     getAvailableDrivers(startRFC, endRFC)
       .then((list) => {
         setDrivers(list);
-        if (list.length > 0 && !list.some((d) => d.driver_id === internalDriverId)) {
-          setInternalDriverId(list[0].driver_id);
-        } else if (list.length === 0) {
-          setInternalDriverId("");
-        }
+        setInternalDriverId((prev) =>
+          prev && list.some((d) => d.driver_id === prev) ? prev : ""
+        );
       })
       .catch(() => {
         setDrivers([]);
       })
       .finally(() => setLoadingDrivers(false));
-  }, [open, driverMode, startTime, endTime, internalDriverId]);
+  }, [open, driverMode, startTime, endTime]);
 
   const selectedVehicle = vehicles.find((v) => v.id === vehicleId);
+  const isOnBehalf = isGA && Boolean(requesterId) && requesterId !== persona.id;
+  const targetEmployee = employees.find((e) => e.id === requesterId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,9 +192,15 @@ export function BookingCreateDialog({
       setErrorMsg("Waktu selesai harus lebih besar dari waktu mulai.");
       return;
     }
-    if (driverMode === "INTERNAL_DRIVER" && !internalDriverId) {
+    if (isGA && directApprove && !overrideReason.trim()) {
       setErrorMsg(
-        "Silakan pilih supir internal yang tersedia pada rentang waktu tersebut."
+        "Alasan override (override_reason) wajib diisi jika Direct Approve diaktifkan."
+      );
+      return;
+    }
+    if (driverMode === "INTERNAL_DRIVER" && isGA && directApprove && !internalDriverId) {
+      setErrorMsg(
+        "Pilih supir internal terlebih dahulu jika ingin langsung Direct Approve."
       );
       return;
     }
@@ -205,18 +233,22 @@ export function BookingCreateDialog({
     setSubmitting(true);
     try {
       const created = await createBooking({
+        requester_id: isOnBehalf ? requesterId : undefined,
         vehicle_id: vehicleId,
         pickup_pool_id: pickupPoolId || undefined,
         return_pool_id: returnPoolId || undefined,
         trip_purpose: tripPurpose,
         driver_mode: driverMode,
         internal_driver_id:
-          driverMode === "INTERNAL_DRIVER" ? internalDriverId : null,
+          driverMode === "INTERNAL_DRIVER" ? internalDriverId || null : null,
         destination: destination.trim(),
         passenger_count: Number(passengerCount) || 1,
         start_time: toRFC3339WithOffset(startTime),
         end_time: toRFC3339WithOffset(endTime),
         notes: notes.trim() || undefined,
+        direct_approve: isGA && directApprove ? true : undefined,
+        override_reason:
+          isGA && directApprove ? overrideReason.trim() : undefined,
         external_driver:
           driverMode === "EXTERNAL_DRIVER"
             ? {
@@ -236,10 +268,11 @@ export function BookingCreateDialog({
         await upsertCustomFieldValues("BOOKING", created.id, cfValues).catch(() => {});
       }
 
-      // Reset transient fields
       setDestination("");
       setNotes("");
       setExtWaiver(false);
+      setDirectApprove(false);
+      setOverrideReason("");
       setCfValues({});
       onSuccess?.();
       onClose();
@@ -266,8 +299,16 @@ export function BookingCreateDialog({
           <Button variant="outline" onClick={onClose} disabled={submitting}>
             Batal
           </Button>
-          <Button type="submit" form="create-booking-form" disabled={submitting || loadingRefs}>
-            {submitting ? "Menyimpan..." : "Kirim Pengajuan Booking"}
+          <Button
+            type="submit"
+            form="create-booking-form"
+            disabled={submitting || loadingRefs}
+          >
+            {submitting
+              ? "Menyimpan..."
+              : isGA && directApprove
+                ? "Simpan & Direct Approve"
+                : "Kirim Pengajuan Booking"}
           </Button>
         </>
       }
@@ -277,6 +318,79 @@ export function BookingCreateDialog({
           <div className="flex items-start gap-2.5 rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3 text-sm text-status-overdue">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {isGA && (
+          <div className="space-y-3 rounded-lg border border-status-booked/30 bg-status-booked-soft/50 p-3.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <UserCheck className="h-4 w-4 text-status-booked" />
+                <Label htmlFor="bkg-requester">
+                  Atas Nama Karyawan / Direktur (Mode On-Behalf)
+                </Label>
+              </div>
+              <Select
+                id="bkg-requester"
+                value={requesterId}
+                onChange={(e) => setRequesterId(e.target.value)}
+                disabled={loadingRefs}
+              >
+                <option value={persona.id}>
+                  Diri Sendiri — {persona.name} ({persona.role})
+                </option>
+                {employees
+                  .filter((emp) => emp.id !== persona.id)
+                  .map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name} ({emp.employee_id} · {emp.job_title || emp.role})
+                    </option>
+                  ))}
+              </Select>
+              {isOnBehalf ? (
+                <p className="text-xs text-muted-foreground">
+                  Booking tercatat atas nama{" "}
+                  <strong>{targetEmployee?.full_name ?? "karyawan terpilih"}</strong>{" "}
+                  sementara Anda tetap tercatat sebagai pelaku input di audit log.
+                  Secara default booking akan masuk ke antrean{" "}
+                  <strong>Konfirmasi Pemohon (Unit & Supir)</strong>.
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Pengajuan sendiri mengikuti alur 2 tahap: Approval Atasan → Dispatch GA.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-border/70 pt-3">
+              <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 rounded border-input accent-primary"
+                  checked={directApprove}
+                  onChange={(e) => setDirectApprove(e.target.checked)}
+                />
+                <span>
+                  <strong>Direct Approve / Override</strong> (mis. Direktur sudah
+                  konfirmasi lisan/WA — langsung berstatus APPROVED & terbit QR)
+                </span>
+              </label>
+
+              {directApprove && (
+                <div className="space-y-1.5 pl-6">
+                  <Label htmlFor="bkg-override-reason">
+                    Alasan Override (Wajib)
+                  </Label>
+                  <Textarea
+                    id="bkg-override-reason"
+                    placeholder="Contoh: Direktur sudah mengonfirmasi unit & supir via WhatsApp..."
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -390,16 +504,41 @@ export function BookingCreateDialog({
           </div>
         </div>
 
+        {driverMode === "SELF" && (
+          <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+            Server akan memvalidasi ketersediaan dan masa berlaku SIM milik{" "}
+            {isOnBehalf ? "pemohon yang dipilih" : "akun Anda"} (mengembalikan 422
+            bila SIM kosong/kedaluwarsa).
+          </p>
+        )}
+
         {driverMode === "INTERNAL_DRIVER" && (
           <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5">
-            <div className="flex items-center justify-between">
-              <Label>Pilih Supir Internal Tersedia (Cek SHIFT HRIS)</Label>
-              {loadingDrivers && (
-                <span className="text-xs text-muted-foreground">
-                  Memeriksa jadwal...
-                </span>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label>Pilih Supir Internal Tersedia (Opsional saat Pengajuan Awal)</Label>
+              <div className="flex items-center gap-2">
+                {internalDriverId && (
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground underline hover:text-foreground"
+                    onClick={() => setInternalDriverId("")}
+                  >
+                    Kosongkan (biar GA menetapkan)
+                  </button>
+                )}
+                {loadingDrivers && (
+                  <span className="text-xs text-muted-foreground">
+                    Memeriksa jadwal...
+                  </span>
+                )}
+              </div>
             </div>
+            {!directApprove && (
+              <p className="text-xs text-muted-foreground">
+                Boleh dikosongkan pada pengajuan awal; Admin GA akan menetapkan supir
+                internal saat tahap <strong>Dispatch GA</strong>.
+              </p>
+            )}
             {drivers.length === 0 ? (
               <p className="text-xs text-status-due-soon">
                 Tidak ada supir internal yang memenuhi SHIFT dan bebas bentrok
