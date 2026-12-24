@@ -22,7 +22,7 @@ class AppStatusChip extends StatelessWidget {
       decoration: BoxDecoration(
         color: visual.background,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: visual.foreground.withValues(alpha: 0.35)),
+        border: Border.all(color: visual.foreground.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

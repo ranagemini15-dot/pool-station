@@ -21,21 +21,23 @@ class VehicleSelectTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return AppCard(
       onTap: onTap,
+      elevated: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
+                width: 44,
+                height: 44,
+                decoration: const BoxDecoration(
                   color: AppTokens.primarySoft,
-                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                  shape: BoxShape.circle,
                 ),
                 child: const Icon(
                   Icons.directions_car_rounded,
                   color: AppTokens.primary,
+                  size: 22,
                 ),
               ),
               const SizedBox(width: AppTokens.s3),
@@ -49,8 +51,10 @@ class VehicleSelectTile extends StatelessWidget {
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
                         color: AppTokens.textPrimary,
+                        fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       '${vehicle.brand} ${vehicle.model} · ${vehicle.category}',
                       style: const TextStyle(
@@ -64,7 +68,10 @@ class VehicleSelectTile extends StatelessWidget {
               AppStatusChip(status: vehicle.status),
             ],
           ),
-          const SizedBox(height: AppTokens.s3),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: AppTokens.s3),
+            child: Divider(height: 1, color: AppTokens.border),
+          ),
           Wrap(
             spacing: AppTokens.s2,
             runSpacing: AppTokens.s2,
@@ -110,14 +117,14 @@ class _InfoBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: AppTokens.background,
+        color: AppTokens.subtle,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: AppTokens.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13, color: AppTokens.textSecondary),
+          Icon(icon, size: 13, color: AppTokens.textMuted),
           const SizedBox(width: 4),
           Text(
             label,
@@ -125,6 +132,7 @@ class _InfoBadge extends StatelessWidget {
               fontSize: 11,
               color: AppTokens.textSecondary,
               fontWeight: FontWeight.w500,
+              fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
         ],

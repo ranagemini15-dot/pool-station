@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, AlertTriangle, Eye, Plus, RefreshCw, XCircle } from "lucide-react";
+import { AlertCircle, AlertTriangle, Eye, RefreshCw, XCircle } from "lucide-react";
 import {
   ApiClientError,
   cancelBooking,
@@ -20,10 +20,10 @@ import {
   toRFC3339WithOffset,
 } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DataTable } from "@/components/ui/DataTable";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { FilterToolbar } from "@/components/ui/FilterToolbar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -38,6 +38,8 @@ function BookingsContent() {
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [search, setSearch] = React.useState("");
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
@@ -96,6 +98,21 @@ function BookingsContent() {
     [employees]
   );
 
+  const filteredBookings = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bookings;
+    return bookings.filter((b) => {
+      const v = vehMap.get(b.vehicle_id);
+      const emp = empMap.get(b.requester_id);
+      return (
+        b.booking_code.toLowerCase().includes(q) ||
+        b.destination.toLowerCase().includes(q) ||
+        (v?.plate_number.toLowerCase().includes(q) ?? false) ||
+        (emp?.full_name.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [bookings, search, vehMap, empMap]);
+
   const handleEmergencySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!emgReason.trim()) {
@@ -152,8 +169,8 @@ function BookingsContent() {
         accessorKey: "booking_code",
         header: "Kode",
         cell: ({ row }) => (
-          <div className="space-y-0.5">
-            <span className="font-mono text-xs font-bold text-foreground tabular-nums">
+          <div className="space-y-1">
+            <span className="font-mono text-xs font-bold text-primary tabular-nums">
               {row.original.booking_code}
             </span>
             {row.original.is_emergency && (
@@ -176,11 +193,11 @@ function BookingsContent() {
           const emp = empMap.get(row.original.requester_id);
           return (
             <div>
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-xs font-semibold text-foreground">
                 {emp ? emp.full_name : row.original.requester_id.slice(0, 8)}
               </p>
               {emp && (
-                <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                <p className="font-mono text-[11px] text-muted-subtle tabular-nums">
                   {emp.employee_id}
                 </p>
               )}
@@ -195,7 +212,7 @@ function BookingsContent() {
           const v = vehMap.get(row.original.vehicle_id);
           return (
             <div>
-              <p className="font-mono text-xs font-semibold tabular-nums">
+              <p className="font-mono text-xs font-semibold text-foreground tabular-nums">
                 {v?.plate_number ?? "-"}
               </p>
               <p className="text-[11px] text-muted-foreground">
@@ -210,7 +227,7 @@ function BookingsContent() {
         header: "Tujuan & Mode",
         cell: ({ row }) => (
           <div>
-            <p className="max-w-[200px] truncate text-sm font-medium text-foreground">
+            <p className="max-w-[220px] truncate text-sm font-medium text-foreground">
               {row.original.destination}
             </p>
             <p className="text-[11px] text-muted-foreground">
@@ -249,58 +266,70 @@ function BookingsContent() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">
-            Motor Pool Bookings
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Pengajuan Self-Service, On-Behalf Direktur, anti-bentrok 3 arah, dan
-            booking darurat (break-glass).
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Muat Ulang
-          </Button>
-          {can("action:emergency_override") && (
-            <Button variant="destructive" size="sm" onClick={() => setEmgOpen(true)}>
-              <AlertTriangle className="h-3.5 w-3.5" />
-              Emergency Override
+      <FilterToolbar
+        title="Motor Pool Bookings"
+        count={filteredBookings.length}
+        countLabel="booking"
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Cari kode booking, pemohon, plat nomor, atau destinasi..."
+        onFiltersClick={() => setFiltersOpen((o) => !o)}
+        activeFilterCount={statusFilter ? 1 : 0}
+        extraActions={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              className="h-10"
+              onClick={loadData}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              Muat Ulang
             </Button>
-          )}
-          {can("action:create_booking") && (
-            <Button variant="accent" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              Buat Booking
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <Card className="p-4">
-        <div className="max-w-xs space-y-1">
-          <Label htmlFor="bkg-filter-status">Filter Status</Label>
-          <Select
-            id="bkg-filter-status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="">Semua Status</option>
-            <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
-            <option value="APPROVED">APPROVED</option>
-            <option value="CHECKED_OUT">CHECKED_OUT</option>
-            <option value="CHECKED_IN">CHECKED_IN</option>
-            <option value="COMPLETED">COMPLETED</option>
-            <option value="REJECTED">REJECTED</option>
-            <option value="CANCELLED">CANCELLED</option>
-          </Select>
-        </div>
-      </Card>
+            {can("action:emergency_override") && (
+              <Button
+                variant="decline"
+                className="h-10"
+                onClick={() => setEmgOpen(true)}
+              >
+                <AlertTriangle className="h-4 w-4" />
+                Emergency
+              </Button>
+            )}
+          </div>
+        }
+        primaryAction={
+          can("action:create_booking")
+            ? {
+                label: "Buat Booking",
+                onClick: () => setCreateOpen(true),
+              }
+            : undefined
+        }
+      >
+        {filtersOpen && (
+          <div className="max-w-xs space-y-1">
+            <Label htmlFor="bkg-filter-status">Filter Status Booking</Label>
+            <Select
+              id="bkg-filter-status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="">Semua Status</option>
+              <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+              <option value="APPROVED">APPROVED</option>
+              <option value="CHECKED_OUT">CHECKED_OUT</option>
+              <option value="CHECKED_IN">CHECKED_IN</option>
+              <option value="COMPLETED">COMPLETED</option>
+              <option value="REJECTED">REJECTED</option>
+              <option value="CANCELLED">CANCELLED</option>
+            </Select>
+          </div>
+        )}
+      </FilterToolbar>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+        <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -308,7 +337,7 @@ function BookingsContent() {
 
       <DataTable
         columns={columns}
-        data={bookings}
+        data={filteredBookings}
         loading={loading}
         emptyMessage="Belum ada data booking untuk filter ini."
         onRowClick={(b) => {
@@ -330,7 +359,7 @@ function BookingsContent() {
           can("action:cancel_booking") &&
           ["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(selected.status) ? (
             <Button
-              variant="destructive"
+              variant="decline"
               size="sm"
               onClick={() => {
                 setCancelReason("");
@@ -345,15 +374,27 @@ function BookingsContent() {
       >
         {selected && (
           <div className="space-y-4 text-sm">
-            <div className="flex items-center justify-between">
-              <StatusBadge status={selected.status} />
-              {selected.gate_pass_qr && (
-                <span className="rounded bg-secondary px-2 py-0.5 font-mono text-xs tabular-nums">
-                  QR: {selected.gate_pass_qr}
+            {/* Deep Teal Summary Banner inside Drawer */}
+            <div className="rounded-xl bg-primary p-4 text-primary-foreground space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-xs font-bold tabular-nums">
+                  {selected.booking_code}
                 </span>
+                <span className="rounded-full bg-card px-1 py-0.5">
+                  <StatusBadge status={selected.status} />
+                </span>
+              </div>
+              <p className="font-heading text-base font-bold leading-snug">
+                {selected.destination}
+              </p>
+              {selected.gate_pass_qr && (
+                <p className="font-mono text-xs text-primary-foreground/85 tabular-nums">
+                  QR Gate Pass: {selected.gate_pass_qr}
+                </p>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-3 rounded-md border border-border bg-secondary/40 p-3 text-xs">
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted p-3.5 text-xs">
               <div className="col-span-2">
                 <p className="text-muted-foreground">Pemohon</p>
                 <p className="font-semibold text-foreground">
@@ -366,12 +407,12 @@ function BookingsContent() {
                 <p className="font-semibold text-foreground">{selected.driver_mode}</p>
               </div>
               <div>
-                <p className="text-muted-foreground">Tujuan</p>
+                <p className="text-muted-foreground">Keperluan</p>
                 <p className="font-semibold text-foreground">{selected.trip_purpose}</p>
               </div>
               <div className="col-span-2">
                 <p className="text-muted-foreground">Waktu</p>
-                <p className="font-mono font-semibold tabular-nums">
+                <p className="font-mono font-semibold text-foreground tabular-nums">
                   {formatDateTimeID(selected.start_time)} – {formatDateTimeID(selected.end_time)}
                 </p>
               </div>
@@ -384,13 +425,15 @@ function BookingsContent() {
             </div>
 
             {selected.approvals && selected.approvals.length > 0 && (
-              <div className="space-y-2 rounded-md border border-border p-3 text-xs">
-                <p className="font-semibold text-foreground">Tahap Approval & Dispatch</p>
+              <div className="space-y-2 rounded-xl border border-border p-3.5 text-xs">
+                <p className="font-heading font-semibold text-foreground">
+                  Tahap Approval & Dispatch
+                </p>
                 <div className="space-y-1.5">
                   {selected.approvals.map((step) => (
                     <div
                       key={step.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded bg-secondary/40 px-2.5 py-1.5"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2"
                     >
                       <div>
                         <p className="font-medium text-foreground">
@@ -402,9 +445,7 @@ function BookingsContent() {
                           </p>
                         )}
                       </div>
-                      <span className="font-mono text-[11px] font-semibold">
-                        {step.decision}
-                      </span>
+                      <StatusBadge status={step.decision} showDot={false} />
                     </div>
                   ))}
                 </div>
@@ -412,12 +453,12 @@ function BookingsContent() {
             )}
 
             {selected.driver_mode === "EXTERNAL_DRIVER" && can("action:view_pii") && (
-              <div className="space-y-2 rounded-md border border-status-due-soon/40 bg-status-due-soon-soft p-3 text-xs">
+              <div className="space-y-2 rounded-xl border border-status-due-soon/40 bg-status-due-soon-soft p-3.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-foreground">Data PII Supir Eksternal</span>
                   <Button
                     size="sm"
-                    variant="outline"
+                    variant="outline-teal"
                     onClick={async () => {
                       const data = await getBookingPII(selected.id, "Akses via halaman /bookings");
                       setPiiData(data);
@@ -428,7 +469,7 @@ function BookingsContent() {
                   </Button>
                 </div>
                 {piiData ? (
-                  <div className="space-y-1 font-mono text-[11px]">
+                  <div className="space-y-1 rounded-lg border border-border bg-card p-2.5 font-mono text-[11px]">
                     <p>Nama: {piiData.external_driver_name}</p>
                     <p>SIM: {piiData.external_driver_license_no}</p>
                     <p>Telp: {piiData.external_driver_phone}</p>
@@ -463,7 +504,7 @@ function BookingsContent() {
       >
         <form id="emg-form" onSubmit={handleEmergencySubmit} className="space-y-4">
           {emgError && (
-            <div className="rounded-md border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
+            <div className="rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
               {emgError}
             </div>
           )}

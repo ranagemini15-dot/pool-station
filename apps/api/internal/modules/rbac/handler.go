@@ -11,7 +11,8 @@ import (
 	"pool-station/api/internal/pkg"
 )
 
-// Handler exposes HTTP endpoints for Auth, RBAC 3D Scopes, Delegations, Sessions, and Kiosk Tokens.
+// Handler exposes HTTP endpoints for Auth, Roles/Permissions, RBAC 3.5D Scopes,
+// Delegations, Sessions, and Kiosk Tokens.
 type Handler struct {
 	svc *Service
 }
@@ -84,6 +85,76 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	pkg.RespondOK(w, http.StatusOK, "Profil user aktif berhasil diambil", resp, nil)
 }
 
+func (h *Handler) ListPermissions(w http.ResponseWriter, r *http.Request) {
+	items, err := h.svc.ListPermissions(r.Context(), r.URL.Query().Get("module"))
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Katalog permission berhasil diambil", items, nil)
+}
+
+func (h *Handler) ListRoles(w http.ResponseWriter, r *http.Request) {
+	items, err := h.svc.ListRoles(r.Context())
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Daftar role berhasil diambil", items, nil)
+}
+
+func (h *Handler) CreateRole(w http.ResponseWriter, r *http.Request) {
+	var req CreateRoleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+	item, err := h.svc.CreateRole(r.Context(), req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusCreated, "Role berhasil dibuat", item, nil)
+}
+
+func (h *Handler) UpdateRole(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ID", "Parameter id harus berupa UUID valid")
+		return
+	}
+	var req UpdateRoleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+	item, err := h.svc.UpdateRole(r.Context(), id, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Role berhasil diperbarui", item, nil)
+}
+
+func (h *Handler) ReplaceRolePermissions(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ID", "Parameter id harus berupa UUID valid")
+		return
+	}
+	var req UpdateRolePermissionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+	item, err := h.svc.ReplaceRolePermissions(r.Context(), id, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Permission role berhasil diperbarui", item, nil)
+}
+
 func (h *Handler) ListScopes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := UserScopeFilter{
@@ -107,7 +178,7 @@ func (h *Handler) ListScopes(w http.ResponseWriter, r *http.Request) {
 		pkg.HandleError(w, err)
 		return
 	}
-	pkg.RespondOK(w, http.StatusOK, "Daftar scope RBAC 3D berhasil diambil", items, nil)
+	pkg.RespondOK(w, http.StatusOK, "Daftar scope RBAC 3.5D berhasil diambil", items, nil)
 }
 
 func (h *Handler) CreateScope(w http.ResponseWriter, r *http.Request) {

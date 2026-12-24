@@ -20,6 +20,7 @@ const config: Config = {
     extend: {
       fontFamily: {
         heading: [
+          "var(--font-jakarta)",
           "Plus Jakarta Sans",
           "Inter",
           "ui-sans-serif",
@@ -27,6 +28,7 @@ const config: Config = {
           "sans-serif",
         ],
         sans: [
+          "var(--font-inter)",
           "Inter",
           "Plus Jakarta Sans",
           "ui-sans-serif",
@@ -49,8 +51,17 @@ const config: Config = {
           foreground: "hsl(var(--primary-foreground))",
         },
         brand: {
+          primary: "hsl(var(--primary))",
+          "primary-hover": "hsl(var(--brand-primary-hover))",
+          tint: "hsl(var(--brand-tint))",
+          "tint-foreground": "hsl(var(--primary))",
+          decline: "hsl(var(--action-decline))",
+          "decline-soft": "hsl(var(--action-decline-soft))",
           accent: "hsl(var(--brand-accent))",
           "accent-foreground": "hsl(var(--brand-accent-foreground))",
+        },
+        tooltip: {
+          dark: "hsl(var(--tooltip-dark))",
         },
         secondary: {
           DEFAULT: "hsl(var(--secondary))",
@@ -105,9 +116,15 @@ const config: Config = {
         },
       },
       borderRadius: {
+        xl: "0.75rem",
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
+      },
+      boxShadow: {
+        "row-hover": "0 4px 16px rgba(14, 124, 134, 0.08)",
+        "card-overlap": "0 8px 24px rgba(15, 23, 42, 0.07)",
+        "rail-btn": "0 1px 3px rgba(15, 23, 42, 0.06)",
       },
     },
   },

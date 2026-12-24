@@ -6,13 +6,23 @@ import type { SemanticStatusTone } from "@/theme/tokens";
 import { Card } from "./card";
 
 const ICON_TONE_CLASSES: Record<SemanticStatusTone | "primary", string> = {
-  primary: "bg-secondary text-primary",
-  available: "bg-status-available-soft text-status-available",
-  "due-soon": "bg-status-due-soon-soft text-status-due-soon",
-  booked: "bg-status-booked-soft text-status-booked",
-  maintenance: "bg-status-maintenance-soft text-status-maintenance",
+  primary: "bg-accent text-primary",
+  available: "bg-accent text-primary",
+  "due-soon": "bg-accent text-primary",
+  booked: "bg-accent text-primary",
+  maintenance: "bg-accent text-primary",
   overdue: "bg-status-overdue-soft text-status-overdue",
-  "out-of-service": "bg-status-out-of-service-soft text-status-out-of-service",
+  "out-of-service": "bg-secondary text-muted-foreground",
+};
+
+const VALUE_TONE_CLASSES: Record<SemanticStatusTone | "primary", string> = {
+  primary: "text-primary",
+  available: "text-status-available",
+  "due-soon": "text-status-due-soon",
+  booked: "text-status-booked",
+  maintenance: "text-status-maintenance",
+  overdue: "text-status-overdue",
+  "out-of-service": "text-status-out-of-service",
 };
 
 interface MetricStatCardProps {
@@ -33,31 +43,38 @@ export function MetricStatCard({
   loading = false,
 }: MetricStatCardProps) {
   return (
-    <Card className="p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1 min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground truncate">
+    <Card className="p-4 transition-shadow hover:shadow-row-hover">
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className={cn(
+              "flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
+              ICON_TONE_CLASSES[tone]
+            )}
+          >
+            <Icon className="h-4 w-4" />
+          </div>
+          <p className="text-xs font-medium text-muted-foreground truncate">
             {label}
           </p>
-          {loading ? (
-            <div className="h-8 w-16 animate-pulse rounded bg-secondary" />
-          ) : (
-            <p className="font-heading text-3xl font-bold leading-8 tracking-tight text-foreground tabular-nums">
-              {value}
-            </p>
-          )}
-          {subtitle && (
-            <p className="text-xs text-muted-foreground truncate">{subtitle}</p>
-          )}
         </div>
-        <div
-          className={cn(
-            "flex h-9 w-9 shrink-0 items-center justify-center rounded-md",
-            ICON_TONE_CLASSES[tone]
-          )}
-        >
-          <Icon className="h-4.5 w-4.5" />
-        </div>
+
+        {loading ? (
+          <div className="h-8 w-20 animate-pulse rounded-md bg-secondary" />
+        ) : (
+          <p
+            className={cn(
+              "font-heading text-3xl font-bold leading-none tracking-tight tabular-nums",
+              VALUE_TONE_CLASSES[tone]
+            )}
+          >
+            {value}
+          </p>
+        )}
+
+        {subtitle && (
+          <p className="text-[11px] text-muted-subtle truncate">{subtitle}</p>
+        )}
       </div>
     </Card>
   );

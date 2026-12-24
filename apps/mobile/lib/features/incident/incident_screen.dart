@@ -6,6 +6,22 @@ import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
+import '../../shared/widgets/app_confirm_dialog.dart';
+
+class _IncidentOption {
+  const _IncidentOption(this.code, this.label, this.icon);
+
+  final String code;
+  final String label;
+  final IconData icon;
+}
+
+const List<_IncidentOption> _incidentOptions = [
+  _IncidentOption('ACCIDENT', 'Kecelakaan', Icons.car_crash_outlined),
+  _IncidentOption('BREAKDOWN', 'Mogok', Icons.build_circle_outlined),
+  _IncidentOption('DAMAGE', 'Kerusakan', Icons.report_problem_outlined),
+  _IncidentOption('THEFT', 'Kehilangan', Icons.gpp_maybe_outlined),
+];
 
 class IncidentScreen extends ConsumerStatefulWidget {
   const IncidentScreen({super.key});
@@ -72,11 +88,12 @@ class _IncidentScreenState extends ConsumerState<IncidentScreen> {
           );
       if (!mounted) return;
       _chronoCtrl.clear();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: AppTokens.available,
-          content: Text('Laporan insiden berhasil dikirim ke Admin GA.'),
-        ),
+      await AppConfirmDialog.show(
+        context,
+        title: 'Laporan Terkirim',
+        description:
+            'Laporan insiden ($_incidentType) telah diteruskan ke Admin GA dan tercatat di sistem.',
+        confirmLabel: 'OK',
       );
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -93,89 +110,228 @@ class _IncidentScreenState extends ConsumerState<IncidentScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final safeVehicleId =
+        _vehicles.any((v) => v.id == _vehicleId) ? _vehicleId : null;
+
     return Form(
       key: _formKey,
       child: ListView(
-        padding: const EdgeInsets.all(AppTokens.s4),
+        padding: EdgeInsets.zero,
         children: [
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Lapor Insiden / Kerusakan',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          // MedServ Teal Strip + Overlapping Intro Card
+          Stack(
+            children: [
+              Container(
+                height: 44,
+                width: double.infinity,
+                color: AppTokens.primary,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppTokens.s4,
+                  AppTokens.s2,
+                  AppTokens.s4,
+                  0,
                 ),
-                const SizedBox(height: AppTokens.s3),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('inc_$_vehicleId'),
-                  initialValue: _vehicleId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Kendaraan'),
-                  items: _vehicles
-                      .map(
-                        (v) => DropdownMenuItem(
-                          value: v.id,
-                          child: Text('${v.plateNumber} — ${v.model}'),
+                child: AppCard(
+                  elevated: true,
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: const BoxDecoration(
+                          color: AppTokens.overdueSoft,
+                          shape: BoxShape.circle,
                         ),
-                      )
-                      .toList(),
-                  onChanged: (val) => setState(() => _vehicleId = val),
-                ),
-                const SizedBox(height: AppTokens.s3),
-                DropdownButtonFormField<String>(
-                  initialValue: _incidentType,
-                  decoration: const InputDecoration(labelText: 'Jenis Insiden'),
-                  items: const [
-                    DropdownMenuItem(value: 'ACCIDENT', child: Text('Kecelakaan')),
-                    DropdownMenuItem(value: 'BREAKDOWN', child: Text('Mogok')),
-                    DropdownMenuItem(value: 'DAMAGE', child: Text('Kerusakan')),
-                    DropdownMenuItem(value: 'THEFT', child: Text('Kehilangan')),
-                  ],
-                  onChanged: (val) =>
-                      setState(() => _incidentType = val ?? 'DAMAGE'),
-                ),
-                const SizedBox(height: AppTokens.s3),
-                TextFormField(
-                  controller: _chronoCtrl,
-                  maxLines: 4,
-                  decoration: const InputDecoration(
-                    labelText: 'Kronologi Singkat',
-                    hintText: 'Jelaskan lokasi, waktu, dan kerusakan unit...',
-                  ),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
-                ),
-                const SizedBox(height: AppTokens.s3),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _latCtrl,
-                        decoration: const InputDecoration(labelText: 'Latitude'),
+                        child: const Icon(
+                          Icons.report_problem_outlined,
+                          color: AppTokens.overdue,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: AppTokens.s2),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _lonCtrl,
-                        decoration: const InputDecoration(labelText: 'Longitude'),
+                      const SizedBox(width: AppTokens.s3),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Lapor Insiden / Kerusakan',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: AppTokens.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              'Otomatis masuk antrean tindak lanjut Admin GA.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppTokens.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          Padding(
+            padding: const EdgeInsets.all(AppTokens.s4),
+            child: AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('inc_$safeVehicleId'),
+                    initialValue: safeVehicleId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Kendaraan'),
+                    items: _vehicles
+                        .map(
+                          (v) => DropdownMenuItem(
+                            value: v.id,
+                            child: Text(
+                              '${v.plateNumber} — ${v.model}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) => setState(() => _vehicleId = val),
+                  ),
+                  const SizedBox(height: AppTokens.s4),
+                  const Text(
+                    'Jenis Insiden',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTokens.textSecondary,
                     ),
-                  ],
-                ),
-                const SizedBox(height: AppTokens.s4),
-                FilledButton.icon(
-                  onPressed: _submitting ? null : _submit,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTokens.overdue,
                   ),
-                  icon: const Icon(Icons.report_problem_rounded),
-                  label: Text(
-                    _submitting ? 'Mengirim...' : 'Kirim Laporan Insiden',
+                  const SizedBox(height: AppTokens.s2),
+                  GridView.count(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisCount: 2,
+                    childAspectRatio: 2.7,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    children: [
+                      for (final opt in _incidentOptions)
+                        Material(
+                          color: _incidentType == opt.code
+                              ? AppTokens.declineSoft
+                              : AppTokens.subtle,
+                          borderRadius: BorderRadius.circular(AppTokens.rSm),
+                          child: InkWell(
+                            onTap: () =>
+                                setState(() => _incidentType = opt.code),
+                            borderRadius: BorderRadius.circular(AppTokens.rSm),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppTokens.s3,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.rSm,
+                                ),
+                                border: Border.all(
+                                  color: _incidentType == opt.code
+                                      ? AppTokens.decline
+                                      : AppTokens.border,
+                                  width: _incidentType == opt.code ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    opt.icon,
+                                    size: 18,
+                                    color: _incidentType == opt.code
+                                        ? AppTokens.decline
+                                        : AppTokens.textMuted,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      opt.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: _incidentType == opt.code
+                                            ? AppTokens.decline
+                                            : AppTokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: AppTokens.s4),
+                  TextFormField(
+                    controller: _chronoCtrl,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Kronologi Singkat',
+                      hintText: 'Jelaskan lokasi, waktu, dan kerusakan unit...',
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
+                  ),
+                  const SizedBox(height: AppTokens.s3),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _latCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Latitude',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppTokens.s2),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _lonCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Longitude',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.s4),
+                  FilledButton.icon(
+                    onPressed: _submitting ? null : _submit,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTokens.overdue,
+                      foregroundColor: AppTokens.surface,
+                    ),
+                    icon: const Icon(Icons.report_problem_rounded, size: 18),
+                    label: Text(
+                      _submitting ? 'Mengirim...' : 'Kirim Laporan Insiden',
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

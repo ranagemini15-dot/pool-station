@@ -43,37 +43,43 @@ export function AuditDiffViewer({
   return (
     <div className="space-y-4">
       {reason && (
-        <div className="flex items-start gap-2 rounded-lg border border-status-due-soon/30 bg-status-due-soon-soft p-3 text-sm text-status-due-soon">
-          <Info className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
-            <p className="font-semibold">Alasan / Catatan Aksi</p>
-            <p className="text-foreground">{reason}</p>
+        <div className="flex items-start gap-2.5 rounded-xl border border-status-due-soon/35 bg-status-due-soon-soft p-3.5 text-xs">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-status-due-soon" />
+          <div className="space-y-0.5">
+            <p className="font-heading font-semibold text-status-due-soon">
+              Alasan / Catatan Aksi
+            </p>
+            <p className="text-foreground leading-relaxed">{reason}</p>
           </div>
         </div>
       )}
 
       {allKeys.length > 0 && (
-        <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <label className="inline-flex items-center gap-2 font-medium text-foreground cursor-pointer">
             <input
               type="checkbox"
               checked={onlyChanged}
               onChange={(e) => setOnlyChanged(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-border accent-primary"
+              className="h-4 w-4 rounded border-border accent-primary"
             />
-            Hanya Tampilkan Field Berubah ({changedKeys.size} dari{" "}
-            {allKeys.length})
+            <span>
+              Hanya tampilkan field berubah{" "}
+              <span className="font-semibold text-primary tabular-nums">
+                ({changedKeys.size} dari {allKeys.length})
+              </span>
+            </span>
           </label>
         </div>
       )}
 
       {allKeys.length === 0 ? (
-        <p className="rounded-lg border border-border bg-secondary/40 p-4 text-center text-sm text-muted-foreground">
+        <p className="rounded-xl border border-border bg-muted p-6 text-center text-xs text-muted-foreground">
           Tidak ada snapshot data sebelum/sesudah untuk entri audit ini.
         </p>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border">
-          <div className="grid grid-cols-12 border-b border-border bg-secondary px-3 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="grid grid-cols-12 border-b border-border bg-muted px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             <div className="col-span-4">Field</div>
             <div className="col-span-4">Before Data</div>
             <div className="col-span-4">After Data</div>
@@ -89,7 +95,7 @@ export function AuditDiffViewer({
                   : inBefore && !inAfter
                     ? "- "
                     : changed
-                      ? "→ "
+                      ? "-> "
                       : "";
               const isRedacted =
                 String(after[key]) === "[REDACTED]" ||
@@ -98,18 +104,18 @@ export function AuditDiffViewer({
                 <div
                   key={key}
                   className={cn(
-                    "grid grid-cols-12 gap-2 px-3 py-2 font-mono tabular-nums",
+                    "grid grid-cols-12 gap-3 px-4 py-2.5 font-mono tabular-nums",
                     !inBefore && inAfter
                       ? "bg-status-available-soft/60"
                       : inBefore && !inAfter
                         ? "bg-status-overdue-soft/60"
                         : changed
-                          ? "bg-status-due-soon-soft/50"
+                          ? "bg-status-due-soon-soft/45"
                           : "bg-card"
                   )}
                 >
                   <div className="col-span-4 break-all font-semibold text-foreground">
-                    <span className="text-muted-foreground">{prefix}</span>
+                    <span className="text-muted-subtle">{prefix}</span>
                     {key}
                   </div>
                   <div
@@ -128,7 +134,7 @@ export function AuditDiffViewer({
                       isRedacted
                         ? "font-semibold text-status-due-soon"
                         : changed
-                          ? "font-medium text-status-available"
+                          ? "font-semibold text-status-available"
                           : "text-muted-foreground"
                     )}
                   >

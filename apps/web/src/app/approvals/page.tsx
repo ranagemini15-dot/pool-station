@@ -6,6 +6,8 @@ import {
   ArrowLeftRight,
   Check,
   Clock,
+  LayoutGrid,
+  List,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -36,10 +38,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { FilterToolbar } from "@/components/ui/FilterToolbar";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
+import { ActionQueueCard } from "@/components/domain/ActionQueueCard";
 import { DriverAvailabilityPill } from "@/components/domain/DriverAvailabilityPill";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 import { SwapVehicleModal } from "@/components/domain/SwapVehicleModal";
@@ -51,7 +55,7 @@ function getStageBadgeClass(stageType?: ApprovalStageType): string {
     case "GA_DISPATCH":
       return "border-status-due-soon/30 bg-status-due-soon-soft text-status-due-soon";
     default:
-      return "border-border bg-secondary text-foreground";
+      return "border-primary/25 bg-accent text-primary";
   }
 }
 
@@ -65,6 +69,8 @@ function ApprovalsContent() {
   const [driverSchedules, setDriverSchedules] = React.useState<DriverScheduleView[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [search, setSearch] = React.useState("");
+  const [viewMode, setViewMode] = React.useState<"kanban" | "list">("kanban");
 
   // Approval confirm dialog state
   const [comment, setComment] = React.useState("");
@@ -120,7 +126,6 @@ function ApprovalsContent() {
     loadData();
   }, [loadData]);
 
-  // Load available drivers when Dispatch drawer opens in INTERNAL_DRIVER mode
   React.useEffect(() => {
     if (!dispatchTarget || dspDriverMode !== "INTERNAL_DRIVER") {
       setDspDrivers([]);
@@ -145,6 +150,21 @@ function ApprovalsContent() {
     () => new Map(driverSchedules.map((s) => [s.driver_id, s.driver_name])),
     [driverSchedules]
   );
+
+  const filteredBookings = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bookings;
+    return bookings.filter((b) => {
+      const v = vehMap.get(b.vehicle_id);
+      const req = empMap.get(b.requester_id);
+      return (
+        b.booking_code.toLowerCase().includes(q) ||
+        b.destination.toLowerCase().includes(q) ||
+        (v?.plate_number.toLowerCase().includes(q) ?? false) ||
+        (req?.full_name.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [bookings, search, vehMap, empMap]);
 
   const myDelegations = activeDelegations.filter(
     (d) => d.delegate_user_id === persona.id
@@ -275,26 +295,194 @@ function ApprovalsContent() {
       dispatchTarget.pending_step.stage_type !== "GA_DISPATCH"
   );
 
+  // Split into 3 MedServ Kanban Columns
+  const colSupervisor = filteredBookings.filter(
+    (b) =>
+      b.pending_step?.stage_type !== "REQUESTER_CONFIRMATION" &&
+      b.pending_step?.stage_type !== "GA_DISPATCH"
+  );
+  const colRequester = filteredBookings.filter(
+    (b) => b.pending_step?.stage_type === "REQUESTER_CONFIRMATION"
+  );
+  const colGaDispatch = filteredBookings.filter(
+    (b) => b.pending_step?.stage_type === "GA_DISPATCH"
+  );
+
+  const kanbanColumns = [
+    {
+      key: "supervisor",
+      title: "Approval Atasan & Plt",
+      icon: Clock,
+      iconClass: "bg-primary text-primary-foreground",
+      items: colSupervisor,
+    },
+    {
+      key: "requester",
+      title: "Konfirmasi Pemohon",
+      icon: UserCheck,
+      iconClass: "bg-status-booked text-primary-foreground",
+      items: colRequester,
+    },
+    {
+      key: "ga",
+      title: "Dispatch & Finalisasi GA",
+      icon: SlidersHorizontal,
+      iconClass: "bg-status-due-soon text-primary-foreground",
+      items: colGaDispatch,
+    },
+  ];
+
+  const renderQueueCard = (b: Booking) => {
+    const v = vehMap.get(b.vehicle_id);
+    const requester = empMap.get(b.requester_id);
+    const pending = b.pending_step;
+    const driverMissing =
+      b.driver_mode === "INTERNAL_DRIVER" && !b.internal_driver_id;
+    const driverLabel =
+      b.driver_mode !== "INTERNAL_DRIVER"
+        ? b.driver_mode
+        : b.internal_driver_id
+          ? driverNameMap.get(b.internal_driver_id) || "Supir ditetapkan"
+          : "Belum ditetapkan";
+    const approveText =
+      pending?.stage_type === "REQUESTER_CONFIRMATION" &&
+      pending.approver_id === persona.id
+        ? "Konfirmasi"
+        : needsOverrideReason(b)
+          ? "Override"
+          : pending?.stage_type === "GA_DISPATCH"
+            ? "Finalisasi"
+            : "Setujui";
+
+    return (
+      <ActionQueueCard
+        key={b.id}
+        scheduleText={`${formatDateTimeID(b.start_time)} – ${formatTimeID(b.end_time)}`}
+        title={requester ? requester.full_name : b.requester_id.slice(0, 8)}
+        subtitle={b.destination}
+        entityCode={b.booking_code}
+        onEntityClick={isGA ? () => openDispatchDrawer(b) : undefined}
+        metaLines={[
+          {
+            label: "Unit",
+            value: v ? `${v.plate_number} · ${v.model}` : "-",
+          },
+          {
+            label: "Pengemudi",
+            value: driverLabel,
+            tone: driverMissing ? "warn" : "good",
+          },
+          {
+            label: "Tahap",
+            value: pending?.step_label || b.trip_purpose,
+          },
+        ]}
+        onDecline={
+          can("action:approve_booking")
+            ? () => {
+                setComment("");
+                setOverrideReason("");
+                setConfirmTarget({ booking: b, decision: "REJECTED" });
+              }
+            : undefined
+        }
+        onAccept={
+          can("action:approve_booking")
+            ? () => {
+                if (pending?.stage_type === "GA_DISPATCH" && driverMissing) {
+                  openDispatchDrawer(b, true);
+                  return;
+                }
+                setComment("");
+                setOverrideReason("");
+                setConfirmTarget({ booking: b, decision: "APPROVED" });
+              }
+            : undefined
+        }
+        acceptLabel={approveText}
+        extraFooter={
+          isGA || can("action:swap_vehicle") ? (
+            <>
+              {isGA && (
+                <button
+                  type="button"
+                  onClick={() => openDispatchDrawer(b)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Atur Unit & Supir
+                </button>
+              )}
+              {can("action:swap_vehicle") && (
+                <button
+                  type="button"
+                  onClick={() => setSwapBooking(b)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-primary"
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  Swap Unit
+                </button>
+              )}
+            </>
+          ) : undefined
+        }
+      />
+    );
+  };
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">
-            Antrean Approval, Konfirmasi Pemohon & Dispatch GA
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Alur 2 tahap (Atasan → Dispatch GA) serta Konfirmasi Pemohon untuk
-            booking On-Behalf Direktur.
-          </p>
-        </div>
-        <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Muat Ulang
-        </Button>
-      </div>
+      <FilterToolbar
+        title="Antrean Approval & Dispatch"
+        count={filteredBookings.length}
+        countLabel="antrean"
+        subtitle="Alur 2 tahap (Atasan → Dispatch GA) serta Konfirmasi Pemohon On-Behalf."
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Cari kode booking, pemohon, plat nomor, atau destinasi..."
+        extraActions={
+          <div className="flex items-center gap-2">
+            <div className="inline-flex h-10 items-center rounded-lg border border-border bg-card p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode("kanban")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
+                  viewMode === "kanban"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Kanban
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
+                  viewMode === "list"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                Daftar
+              </button>
+            </div>
+            <Button
+              variant="outline-teal"
+              className="h-10"
+              onClick={loadData}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              Muat Ulang
+            </Button>
+          </div>
+        }
+      />
 
       {myDelegations.length > 0 && (
-        <div className="flex items-center gap-2 rounded-md border border-status-booked/30 bg-status-booked-soft px-3.5 py-2.5 text-xs text-foreground">
+        <div className="flex items-center gap-2 rounded-xl border border-status-booked/30 bg-status-booked-soft px-4 py-3 text-xs text-foreground">
           <ShieldCheck className="h-4 w-4 shrink-0 text-status-booked" />
           <span>
             Anda sedang memegang{" "}
@@ -304,30 +492,67 @@ function ApprovalsContent() {
       )}
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+        <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {loading ? (
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-28 animate-pulse rounded-lg bg-secondary" />
+            <div key={i} className="space-y-3">
+              <div className="h-7 w-40 animate-pulse rounded-md bg-secondary" />
+              <div className="h-48 animate-pulse rounded-xl bg-secondary" />
+            </div>
           ))}
         </div>
-      ) : bookings.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">
+      ) : filteredBookings.length === 0 ? (
+        <Card className="p-10 text-center text-sm text-muted-foreground">
           Tidak ada pengajuan booking yang menunggu persetujuan atau dispatch.
         </Card>
+      ) : viewMode === "kanban" ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3 items-start">
+          {kanbanColumns.map((col) => {
+            const ColIcon = col.icon;
+            return (
+              <div key={col.key} className="space-y-3">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`flex h-7 w-7 items-center justify-center rounded-md ${col.iconClass}`}
+                    >
+                      <ColIcon className="h-4 w-4" />
+                    </span>
+                    <h2 className="font-heading text-sm font-bold text-foreground">
+                      {col.title}
+                    </h2>
+                  </div>
+                  <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-primary tabular-nums">
+                    {col.items.length}
+                  </span>
+                </div>
+
+                {col.items.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-8 text-center text-xs text-muted-subtle">
+                    Tidak ada antrean pada tahap ini.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {col.items.map((b) => renderQueueCard(b))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       ) : (
         <div className="space-y-3">
-          {bookings.map((b) => {
+          {filteredBookings.map((b) => {
             const v = vehMap.get(b.vehicle_id);
             const requester = empMap.get(b.requester_id);
             const pending = b.pending_step;
-            const stageLabel =
-              pending?.step_label || "Menunggu Persetujuan";
+            const stageLabel = pending?.step_label || "Menunggu Persetujuan";
             const driverMissing =
               b.driver_mode === "INTERNAL_DRIVER" && !b.internal_driver_id;
             const driverLabel =
@@ -350,16 +575,16 @@ function ApprovalsContent() {
             return (
               <Card
                 key={b.id}
-                className="flex flex-wrap items-start justify-between gap-4 p-4"
+                className="flex flex-wrap items-start justify-between gap-4 p-4 transition-shadow hover:shadow-row-hover"
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-foreground tabular-nums">
+                    <span className="font-mono text-xs font-bold text-primary tabular-nums">
                       {b.booking_code}
                     </span>
                     <StatusBadge status={b.status} />
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${getStageBadgeClass(
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${getStageBadgeClass(
                         pending?.stage_type
                       )}`}
                     >
@@ -397,38 +622,12 @@ function ApprovalsContent() {
                   >
                     Pengemudi: {driverLabel}
                   </p>
-
-                  {b.approvals && b.approvals.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {b.approvals.map((step) => {
-                        const cls =
-                          step.decision === "APPROVED"
-                            ? "border-status-available/30 bg-status-available-soft text-status-available"
-                            : step.decision === "REJECTED"
-                              ? "border-status-overdue/30 bg-status-overdue-soft text-status-overdue"
-                              : "border-border bg-secondary text-muted-foreground";
-                        return (
-                          <span
-                            key={step.id}
-                            className={`rounded border px-2 py-0.5 text-[11px] font-medium ${cls}`}
-                          >
-                            {step.step_order}. {step.step_label || step.stage_type} (
-                            {step.decision})
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   {isGA && (
                     <Button
-                      variant={
-                        pending?.stage_type === "GA_DISPATCH"
-                          ? "accent"
-                          : "outline"
-                      }
+                      variant="outline-teal"
                       size="sm"
                       onClick={() => openDispatchDrawer(b)}
                     >
@@ -451,7 +650,7 @@ function ApprovalsContent() {
                   {can("action:approve_booking") && (
                     <>
                       <Button
-                        variant="destructive"
+                        variant="decline"
                         size="sm"
                         onClick={() => {
                           setComment("");
@@ -463,11 +662,7 @@ function ApprovalsContent() {
                         Tolak
                       </Button>
                       <Button
-                        variant={
-                          pending?.stage_type === "GA_DISPATCH"
-                            ? "outline"
-                            : "accent"
-                        }
+                        variant="accent"
                         size="sm"
                         onClick={() => {
                           if (
@@ -517,7 +712,7 @@ function ApprovalsContent() {
       >
         <div className="space-y-3">
           {confirmNeedsOverride && (
-            <div className="space-y-1.5 rounded-md border border-status-due-soon/40 bg-status-due-soon-soft p-3">
+            <div className="space-y-1.5 rounded-lg border border-status-due-soon/40 bg-status-due-soon-soft p-3">
               <Label htmlFor="apr-override-reason">
                 Alasan Override (Wajib — tahap ini milik user lain)
               </Label>
@@ -542,7 +737,7 @@ function ApprovalsContent() {
         </div>
       </ConfirmDialog>
 
-      {/* Drawer Dispatch GA (Atur/Ganti Unit & Supir + Finalisasi) */}
+      {/* Drawer Dispatch GA */}
       <DrawerModal
         open={Boolean(dispatchTarget)}
         onClose={() => setDispatchTarget(null)}
@@ -565,7 +760,7 @@ function ApprovalsContent() {
             <Button
               type="submit"
               form="dispatch-booking-form"
-              variant={dspFinalize ? "accent" : "default"}
+              variant="accent"
               disabled={dspSubmitting}
             >
               {dspSubmitting
@@ -584,19 +779,19 @@ function ApprovalsContent() {
             className="space-y-4"
           >
             {dspError && (
-              <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
+              <div className="flex items-start gap-2 rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{dspError}</span>
               </div>
             )}
 
-            <div className="rounded-md border border-border bg-secondary/40 p-3 text-xs">
-              <p className="font-semibold text-foreground">
+            <div className="rounded-xl bg-primary p-4 text-xs text-primary-foreground space-y-1">
+              <p className="font-heading text-sm font-bold">
                 {dispatchTarget.destination}
               </p>
-              <p className="text-muted-foreground tabular-nums">
+              <p className="text-primary-foreground/85 tabular-nums">
                 {formatDateTimeID(dispatchTarget.start_time)} –{" "}
-                {formatTimeID(dispatchTarget.end_time)} · Tahap aktif:{" "}
+                {formatTimeID(dispatchTarget.end_time)} · Tahap:{" "}
                 <strong>
                   {dispatchTarget.pending_step?.step_label || "Menunggu"}
                 </strong>
@@ -640,7 +835,7 @@ function ApprovalsContent() {
             </div>
 
             {dspDriverMode === "INTERNAL_DRIVER" && (
-              <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5">
+              <div className="space-y-2 rounded-xl border border-border bg-muted p-3.5">
                 <div className="flex items-center justify-between">
                   <Label>Pilih Supir Internal (SHIFT Aktif HRIS)</Label>
                   {dspLoadingDrivers && (
@@ -684,7 +879,7 @@ function ApprovalsContent() {
               />
             </div>
 
-            <div className="space-y-2 rounded-md border border-border p-3">
+            <div className="space-y-2 rounded-xl border border-border p-3.5">
               <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer">
                 <input
                   type="checkbox"

@@ -47,7 +47,7 @@ export function DrawerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-end bg-foreground/40 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-end bg-foreground/30 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
@@ -56,15 +56,19 @@ export function DrawerModal({
     >
       <div
         className={cn(
-          "flex h-full w-full flex-col border-l bg-card shadow-2xl animate-in slide-in-from-right duration-200",
+          "flex h-full w-full flex-col border-l border-border bg-card shadow-card-overlap animate-in slide-in-from-right duration-200",
           SIZE_CLASSES[size]
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b px-6 py-4">
-          <div className="space-y-1">
-            <h2 className="text-lg font-semibold text-foreground">{title}</h2>
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-border bg-card px-6 py-4">
+          <div className="min-w-0 space-y-1">
+            <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
+              {title}
+            </h2>
             {description && (
-              <p className="text-sm text-muted-foreground">{description}</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                {description}
+              </p>
             )}
           </div>
           <Button
@@ -72,6 +76,7 @@ export function DrawerModal({
             size="icon"
             onClick={onClose}
             aria-label="Tutup dialog"
+            className="shrink-0 rounded-lg border border-transparent hover:border-border"
           >
             <X className="h-4 w-4" />
           </Button>
@@ -80,7 +85,7 @@ export function DrawerModal({
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
 
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t bg-muted/30 px-6 py-4">
+          <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/80 px-6 py-3.5">
             {footer}
           </div>
         )}

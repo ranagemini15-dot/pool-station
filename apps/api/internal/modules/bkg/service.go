@@ -530,39 +530,6 @@ func (s *Service) ListBookingApprovals(ctx context.Context, bookingID uuid.UUID)
 	return items, nil
 }
 
-// ListBookingApprovals returns the ordered multi-step approval chain for a booking.
-func (s *Service) ListBookingApprovals(ctx context.Context, bookingID uuid.UUID) ([]BookingApproval, error) {
-meta, ok := middleware.GetRequestMeta(ctx)
-if !ok || meta.TenantID == uuid.Nil {
-return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
-}
-
-var items []BookingApproval
-err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-b, err := s.repo.GetBookingForUpdate(ctx, tx, meta.TenantID, bookingID)
-if err != nil {
-return err
-}
-if b == nil {
-return pkg.NewAppError(http.StatusNotFound, "BOOKING_NOT_FOUND", "Booking tidak ditemukan")
-}
-if err := s.hydrateBookingApprovals(ctx, tx, b); err != nil {
-return err
-}
-if b.Approvals == nil {
-items = []BookingApproval{}
-} else {
-items = b.Approvals
-}
-return nil
-})
-if err != nil {
-return nil, err
-}
-
-return items, nil
-}
-
 // ApproveBooking processes only the earliest PENDING approval step.
 // Booking moves to APPROVED (+ QR Gate Pass) only when no PENDING steps remain.
 func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req ApproveBookingRequest) (*ApproveBookingResponse, error) {

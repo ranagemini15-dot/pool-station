@@ -2,30 +2,38 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Bell,
+  Boxes,
   Building2,
   CalendarClock,
   CalendarRange,
   CarFront,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
+  CreditCard,
   Database,
   Fuel,
+  HelpCircle,
+  Home,
   LayoutDashboard,
   ListChecks,
+  Mail,
   MapPin,
   Menu,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PieChart,
   PlugZap,
   Plus,
   QrCode,
   ReceiptText,
+  Search,
   Settings2,
   Shield,
   ShieldCheck,
@@ -49,7 +57,6 @@ import type { Permission } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
 import { BookingCreateDialog } from "./BookingCreateDialog";
 import { RoleProvider, useRole } from "./RoleContext";
 
@@ -60,7 +67,14 @@ interface NavItem {
   permission: Permission;
 }
 
-// Exactly 7 Sidebar Navigation Groups matching docs/DESIGN.md v2.6 Section 4B
+interface RailSlot {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  items: NavItem[];
+}
+
+// 7 Full Sidebar Groups (Expanded Mode)
 const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Command Center",
@@ -82,6 +96,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Armada & Aset",
     items: [
+      { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
       { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
       { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
     ],
@@ -123,6 +138,105 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   },
 ];
 
+// 10-Icon MedServ Collapsed Rail Mapping (exact rhythm matching reference)
+const RAIL_SLOTS: RailSlot[] = [
+  {
+    id: "dashboard",
+    label: "Dashboard",
+    icon: Home,
+    items: [
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, permission: "view:dashboard" },
+    ],
+  },
+  {
+    id: "approvals",
+    label: "Approvals & Antrean",
+    icon: Mail,
+    items: [
+      { href: "/approvals", label: "Approvals & Delegasi", icon: CheckSquare, permission: "view:approvals" },
+    ],
+  },
+  {
+    id: "fleet",
+    label: "Armada & Pool",
+    icon: Building2,
+    items: [
+      { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
+      { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
+      { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
+      { href: "/map", label: "Live Fleet Map", icon: MapPin, permission: "view:map" },
+    ],
+  },
+  {
+    id: "drivers",
+    label: "Supir & Karyawan",
+    icon: Users,
+    items: [
+      { href: "/drivers/schedule", label: "Jadwal Supir", icon: Users, permission: "view:drivers" },
+      { href: "/master/employees", label: "Karyawan & SIM", icon: Users, permission: "view:master" },
+    ],
+  },
+  {
+    id: "board",
+    label: "Pool Board & Jadwal",
+    icon: CalendarRange,
+    items: [
+      { href: "/board", label: "Pool Station Board", icon: CalendarClock, permission: "view:board" },
+      { href: "/bookings", label: "Bookings", icon: CalendarRange, permission: "view:bookings" },
+      { href: "/handover", label: "Serah Terima QR", icon: QrCode, permission: "view:handover" },
+    ],
+  },
+  {
+    id: "maintenance",
+    label: "Perawatan & Insiden",
+    icon: ClipboardCheck,
+    items: [
+      { href: "/issues", label: "Issue Triage", icon: AlertTriangle, permission: "view:issues" },
+      { href: "/maintenance", label: "Work Orders & PM", icon: Wrench, permission: "view:maintenance" },
+      { href: "/incidents", label: "Insiden & E-TLE", icon: Shield, permission: "view:incidents" },
+    ],
+  },
+  {
+    id: "finance",
+    label: "BBM & Biaya TCO",
+    icon: CreditCard,
+    items: [
+      { href: "/fuel", label: "BBM & E-Toll", icon: Fuel, permission: "view:fuel" },
+      { href: "/expenses", label: "Biaya & TCO", icon: ReceiptText, permission: "view:expenses" },
+    ],
+  },
+  {
+    id: "master",
+    label: "Master Data",
+    icon: ListChecks,
+    items: [
+      { href: "/master/pools", label: "Lokasi Pools", icon: MapPin, permission: "view:master" },
+      { href: "/master/policies", label: "Kebijakan Tenant", icon: Settings2, permission: "view:master" },
+      { href: "/master/inspection-templates", label: "Checklist QR", icon: ClipboardCheck, permission: "view:master" },
+      { href: "/master/references", label: "Referensi Dinamis", icon: ListChecks, permission: "view:master" },
+    ],
+  },
+  {
+    id: "audit",
+    label: "Audit & Analitik",
+    icon: PieChart,
+    items: [
+      { href: "/audit", label: "Security & Audit Log", icon: ShieldCheck, permission: "view:audit" },
+    ],
+  },
+  {
+    id: "settings",
+    label: "Sistem & Integrasi",
+    icon: SlidersHorizontal,
+    items: [
+      { href: "/settings/users", label: "User, Scopes & Kiosk", icon: UserCog, permission: "view:settings_users" },
+      { href: "/settings/integrations", label: "Integration Hub", icon: PlugZap, permission: "view:settings_integrations" },
+      { href: "/settings/webhooks", label: "Webhooks", icon: WebhookIcon, permission: "view:settings_webhooks" },
+      { href: "/settings/custom-fields", label: "Custom Fields", icon: SlidersHorizontal, permission: "view:settings_custom_fields" },
+    ],
+  },
+];
+
 const BREADCRUMB_MAP: Record<string, string[]> = {
   "/dashboard": ["Command Center", "Dashboard"],
   "/board": ["Command Center", "Pool Station Board"],
@@ -131,6 +245,7 @@ const BREADCRUMB_MAP: Record<string, string[]> = {
   "/approvals": ["Motor Pool", "Approvals & Delegasi"],
   "/handover": ["Motor Pool", "Serah Terima QR"],
   "/drivers/schedule": ["Motor Pool", "Jadwal Supir HRIS"],
+  "/assets": ["Armada & Aset", "Asset Register (EAM) & Opname"],
   "/fleet": ["Armada & Aset", "Kendaraan, Dokumen & Kartu"],
   "/master/fleet": ["Armada & Aset", "Master Armada & Rental"],
   "/vendors": ["Armada & Aset", "Vendor Rental & Bengkel"],
@@ -160,8 +275,72 @@ interface AlertItem {
   tone: "overdue" | "due-soon" | "maintenance";
 }
 
+function getInitials(label: string): string {
+  const clean = label.replace(/\(.*?\)/g, "").trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "PS";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+/** Exact MedServ-style expand/collapse glyph matching reference icon rail */
+function SidebarToggleGlyph({ direction }: { direction: "right" | "left" }) {
+  return direction === "right" ? (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      className="h-[18px] w-[18px]"
+      aria-hidden="true"
+    >
+      <path
+        d="M3.5 6.5H8.5M3.5 10H15.5M12 6.5L15.5 10L12 13.5M3.5 13.5H8.5"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  ) : (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      className="h-[18px] w-[18px]"
+      aria-hidden="true"
+    >
+      <path
+        d="M16.5 6.5H11.5M16.5 10H4.5M8 6.5L4.5 10L8 13.5M16.5 13.5H11.5"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Crisp geometric Deep Teal brand mark matching MedServ header cadence */
+function PoolStationBrandMark() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      className="h-6 w-6 shrink-0 text-primary"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 3V21M3 12H21M5.64 5.64L18.36 18.36M18.36 5.64L5.64 18.36"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="12" r="2.6" fill="hsl(var(--card))" />
+    </svg>
+  );
+}
+
 function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/dashboard";
+  const router = useRouter();
   const searchParams = useSearchParams();
   const isKiosk = pathname === "/board" && searchParams.get("kiosk") === "true";
 
@@ -176,19 +355,72 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     setActivePoolId,
   } = useRole();
 
-  const [collapsed, setCollapsed] = React.useState(false);
+  // Default collapsed icon rail matching image_fdbebc.png
+  const [collapsed, setCollapsed] = React.useState(true);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [bookingOpen, setBookingOpen] = React.useState(false);
   const [apiOnline, setApiOnline] = React.useState<boolean | null>(null);
   const [closedGroups, setClosedGroups] = React.useState<Record<string, boolean>>({});
-  const [alertOpen, setAlertOpen] = React.useState(false);
+  const [hoveredSlotId, setHoveredSlotId] = React.useState<string | null>(null);
+  const [openMenu, setOpenMenu] = React.useState<"pool" | "alert" | "profile" | null>(null);
+  const [commandOpen, setCommandOpen] = React.useState(false);
+  const [commandQuery, setCommandQuery] = React.useState("");
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
-  const [tenantEditOpen, setTenantEditOpen] = React.useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
+  const [criticalIssuesCount, setCriticalIssuesCount] = React.useState(0);
   const [draftTenant, setDraftTenant] = React.useState(tenantId);
+
+  const headerRightRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("pool_station_sidebar_collapsed");
+      if (saved === "false") setCollapsed(false);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    setHoveredSlotId(null);
+    try {
+      window.localStorage.setItem("pool_station_sidebar_collapsed", String(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   React.useEffect(() => {
     setDraftTenant(tenantId);
   }, [tenantId]);
+
+  React.useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        headerRightRef.current &&
+        !headerRightRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((o) => !o);
+        setOpenMenu(null);
+      } else if (e.key === "Escape") {
+        setOpenMenu(null);
+        setCommandOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   const loadAlerts = React.useCallback(async () => {
     try {
@@ -198,6 +430,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         getIssues({ priority: "CRITICAL", status: "OPEN", limit: 10 }).catch(() => ({ items: [] })),
         getGeofenceAlerts().catch(() => []),
       ]);
+
+      setPendingApprovalsCount(bkgRes.items.length);
+      setCriticalIssuesCount(issueRes.items.length);
 
       const next: AlertItem[] = [];
       for (const v of vehRes.items) {
@@ -287,380 +522,727 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     items: g.items.filter((i) => can(i.permission)),
   })).filter((g) => g.items.length > 0);
 
+  const visibleRailSlots = RAIL_SLOTS.map((slot) => ({
+    ...slot,
+    items: slot.items.filter((i) => can(i.permission)),
+  })).filter((slot) => slot.items.length > 0);
+
+  const flatNavItems = visibleGroups.flatMap((g) =>
+    g.items.map((item) => ({ ...item, group: g.title }))
+  );
+  const filteredNavItems = commandQuery.trim()
+    ? flatNavItems.filter((item) => {
+        const q = commandQuery.toLowerCase();
+        return (
+          item.label.toLowerCase().includes(q) ||
+          item.group.toLowerCase().includes(q) ||
+          item.href.toLowerCase().includes(q)
+        );
+      })
+    : flatNavItems;
+
+  const activePool = pools.find((p) => p.id === activePoolId);
   const toggleGroup = (title: string) => {
     setClosedGroups((prev) => ({ ...prev, [title]: !prev[title] }));
   };
 
+  const getItemBadgeCount = (href: string): number => {
+    if (href === "/approvals") return pendingApprovalsCount;
+    if (href === "/issues") return criticalIssuesCount;
+    return 0;
+  };
+
+  const getSlotBadgeCount = (slot: RailSlot): number =>
+    slot.items.reduce((acc, item) => acc + getItemBadgeCount(item.href), 0);
+
   return (
-    <div className="flex min-h-screen bg-background">
-      {/* Desktop Sidebar */}
-      <aside
-        className={cn(
-          "hidden shrink-0 flex-col border-r border-border bg-card transition-all duration-150 lg:flex",
-          collapsed ? "w-16" : "w-60"
-        )}
-      >
-        <div
-          className={cn(
-            "flex h-14 items-center border-b border-border px-3",
-            collapsed ? "justify-center" : "justify-between"
-          )}
-        >
-          {!collapsed && (
-            <Link href="/dashboard" className="flex items-center gap-2 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <CarFront className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="truncate font-heading text-sm font-bold leading-none text-foreground">
-                  Pool Station
-                </p>
-                <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                  Enterprise v2.6
-                </p>
-              </div>
-            </Link>
-          )}
+    <div className="flex min-h-screen flex-col bg-background">
+      {/* FULL-WIDTH MedServ Top Bar (56px) */}
+      <header className="sticky top-0 z-40 flex h-14 w-full items-center justify-between gap-3 border-b border-border bg-card px-4 lg:px-5">
+        <div className="flex items-center gap-3 min-w-0">
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? "Perluas sidebar" : "Ciutkan sidebar"}
+            className="lg:hidden shrink-0"
+            onClick={() => setMobileOpen(true)}
+            aria-label="Buka menu navigasi"
           >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
+            <Menu className="h-5 w-5" />
           </Button>
-        </div>
 
-        <nav className="flex-1 overflow-y-auto p-2 space-y-3">
-          {visibleGroups.map((group) => {
-            const isClosed = Boolean(closedGroups[group.title]) && !collapsed;
-            return (
-              <div key={group.title} className="space-y-0.5">
-                {!collapsed && (
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(group.title)}
-                    className="flex w-full items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle hover:text-foreground"
-                  >
-                    <span className="truncate">{group.title}</span>
-                    {isClosed ? (
-                      <ChevronRight className="h-3 w-3 shrink-0" />
-                    ) : (
-                      <ChevronDown className="h-3 w-3 shrink-0" />
-                    )}
-                  </button>
-                )}
-                {!isClosed &&
-                  group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = pathname === item.href;
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        title={collapsed ? item.label : undefined}
-                        className={cn(
-                          "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
-                          collapsed && "justify-center px-0 py-2",
-                          active
-                            ? "bg-primary text-primary-foreground"
-                            : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-                        )}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        {!collapsed && (
-                          <span className="truncate">{item.label}</span>
-                        )}
-                      </Link>
-                    );
-                  })}
-              </div>
-            );
-          })}
-        </nav>
+          {/* Brand Logo (kiri atas, sejajar breadcrumb seperti MedServ) */}
+          <Link
+            href="/dashboard"
+            className="flex items-center gap-2 shrink-0 pr-2 lg:pr-5"
+          >
+            <PoolStationBrandMark />
+            <span className="font-heading text-[17px] font-bold tracking-tight text-foreground">
+              PoolStation
+            </span>
+          </Link>
 
-        {!collapsed && (
-          <div className="border-t border-border p-3 text-xs text-muted-foreground space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span>Tenant</span>
-              <button
-                type="button"
-                onClick={() => setTenantEditOpen((o) => !o)}
-                title={tenantId}
-                className="inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground tabular-nums hover:bg-secondary/80"
-              >
-                <Database className="h-2.5 w-2.5" />
-                {tenantId.slice(0, 8)}
-              </button>
-            </div>
-            {tenantEditOpen && (
-              <div className="flex items-center gap-1 pt-1">
-                <Input
-                  value={draftTenant}
-                  onChange={(e) => setDraftTenant(e.target.value)}
-                  className="h-7 text-[10px] font-mono tabular-nums"
-                  placeholder="UUID Tenant"
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-7 px-2 text-[10px]"
-                  onClick={() => {
-                    setTenantId(draftTenant);
-                    setTenantEditOpen(false);
-                  }}
-                >
-                  Set
-                </Button>
-              </div>
-            )}
-            <div className="flex items-center justify-between">
-              <span>API Status</span>
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 font-medium",
-                  apiOnline === true
-                    ? "text-status-available"
-                    : apiOnline === false
-                      ? "text-status-overdue"
-                      : "text-muted-foreground"
+          {/* Breadcrumb */}
+          <nav
+            aria-label="Breadcrumb"
+            className="hidden sm:flex items-center gap-2 text-sm min-w-0"
+          >
+            {breadcrumbs.map((crumb, idx) => (
+              <React.Fragment key={crumb}>
+                {idx > 0 && (
+                  <span className="text-muted-subtle select-none">/</span>
                 )}
-              >
                 <span
                   className={cn(
-                    "h-1.5 w-1.5 rounded-full",
+                    "truncate",
+                    idx === 0
+                      ? "font-medium text-foreground"
+                      : "font-normal text-muted-subtle"
+                  )}
+                >
+                  {crumb}
+                </span>
+              </React.Fragment>
+            ))}
+          </nav>
+        </div>
+
+        {/* Right Controls (Cloud, Help/Search, Pool Scope, Bell, User + Avatar) */}
+        <div
+          ref={headerRightRef}
+          className="flex items-center gap-1 sm:gap-2 shrink-0"
+        >
+          {/* API Sync Cloud Icon (exact MedServ green cloud) */}
+          <div
+            title={
+              apiOnline === true
+                ? "API Pool Station tersambung"
+                : apiOnline === false
+                  ? "API Pool Station offline"
+                  : "Memeriksa status API..."
+            }
+            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg"
+          >
+            {apiOnline === false ? (
+              <CloudOff className="h-[19px] w-[19px] text-status-overdue" />
+            ) : (
+              <span className="relative flex items-center justify-center">
+                <Cloud
+                  className={cn(
+                    "h-[19px] w-[19px]",
                     apiOnline === true
-                      ? "bg-status-available"
-                      : apiOnline === false
-                        ? "bg-status-overdue"
-                        : "bg-status-out-of-service"
+                      ? "text-foreground"
+                      : "text-muted-subtle"
                   )}
                 />
-                {apiOnline === true
-                  ? "Online"
-                  : apiOnline === false
-                    ? "Offline"
-                    : "Cek..."}
-              </span>
-            </div>
-          </div>
-        )}
-      </aside>
-
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div
-          className="fixed inset-0 z-50 flex bg-foreground/40 lg:hidden"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setMobileOpen(false);
-          }}
-        >
-          <aside className="flex h-full w-64 flex-col border-r border-border bg-card shadow-sm">
-            <div className="flex h-14 items-center justify-between border-b border-border px-4">
-              <span className="font-heading text-sm font-bold text-foreground">
-                Pool Station v2.6
-              </span>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setMobileOpen(false)}
-                aria-label="Tutup menu"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            <nav className="flex-1 overflow-y-auto p-3 space-y-3">
-              {visibleGroups.map((group) => (
-                <div key={group.title} className="space-y-0.5">
-                  <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
-                    {group.title}
-                  </p>
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = pathname === item.href;
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        onClick={() => setMobileOpen(false)}
-                        className={cn(
-                          "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium",
-                          active
-                            ? "bg-primary text-primary-foreground"
-                            : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-                        )}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span>{item.label}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-          </aside>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Sticky Top Bar (56px) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-card px-4 shadow-sm lg:px-6">
-          <div className="flex items-center gap-2 min-w-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="lg:hidden shrink-0"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Buka menu navigasi"
-            >
-              <Menu className="h-5 w-5" />
-            </Button>
-            <nav
-              aria-label="Breadcrumb"
-              className="flex items-center gap-1.5 text-sm min-w-0"
-            >
-              {breadcrumbs.map((crumb, idx) => (
-                <React.Fragment key={crumb}>
-                  {idx > 0 && (
-                    <ChevronRight className="hidden sm:inline h-3.5 w-3.5 shrink-0 text-muted-subtle" />
-                  )}
-                  <span
-                    className={cn(
-                      "truncate",
-                      idx === breadcrumbs.length - 1
-                        ? "font-heading font-semibold text-foreground"
-                        : "hidden sm:inline text-muted-foreground"
-                    )}
-                  >
-                    {crumb}
-                  </span>
-                </React.Fragment>
-              ))}
-            </nav>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Active Pool Scope Selector */}
-            <div className="hidden xl:block">
-              <Select
-                id="header-active-pool"
-                className="h-8 w-44 text-xs"
-                value={activePoolId}
-                onChange={(e) => setActivePoolId(e.target.value)}
-                aria-label="Filter pool aktif"
-              >
-                <option value="">Semua Pool</option>
-                {pools.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} — {p.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-
-            {/* Alert Center */}
-            <div className="relative">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setAlertOpen((o) => !o)}
-                aria-label="Pusat peringatan"
-                className="relative"
-              >
-                <Bell className="h-4 w-4" />
-                {alerts.length > 0 && (
-                  <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-status-overdue px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
-                    {alerts.length}
-                  </span>
+                {apiOnline === true && (
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-status-available ring-2 ring-card" />
                 )}
-              </Button>
-              {alertOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-lg border border-border bg-card shadow-sm z-40">
-                  <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-                    <span className="font-heading text-xs font-semibold text-foreground">
-                      Alert Center ({alerts.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAlertOpen(false)}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="max-h-80 divide-y divide-border overflow-y-auto">
-                    {alerts.length === 0 ? (
-                      <p className="p-4 text-center text-xs text-muted-foreground">
-                        Tidak ada peringatan aktif.
-                      </p>
-                    ) : (
-                      alerts.map((a) => (
-                        <Link
-                          key={a.id}
-                          href={a.href}
-                          onClick={() => setAlertOpen(false)}
-                          className="block px-3.5 py-2.5 hover:bg-secondary/60 transition-colors"
-                        >
-                          <p
-                            className={cn(
-                              "text-xs font-semibold",
-                              a.tone === "overdue"
-                                ? "text-status-overdue"
-                                : a.tone === "maintenance"
-                                  ? "text-status-maintenance"
-                                  : "text-status-due-soon"
-                            )}
-                          >
-                            {a.label}
-                          </p>
-                          <p className="text-[11px] text-muted-foreground truncate">
-                            {a.detail}
-                          </p>
-                        </Link>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Dev Role/Actor Switcher */}
-            <Select
-              id="header-dev-role"
-              className="h-8 w-32 sm:w-48 text-xs"
-              value={persona.id}
-              onChange={(e) => switchPersona(e.target.value)}
-              aria-label="Pilih role dev"
-            >
-              {DEV_PERSONAS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </Select>
-
-            {can("action:create_booking") && (
-              <Button
-                size="sm"
-                variant="accent"
-                onClick={() => setBookingOpen(true)}
-                className="shrink-0"
-                aria-label="Buat Booking"
-              >
-                <Plus className="h-4 w-4" />
-                <span className="hidden sm:inline">Booking</span>
-              </Button>
+              </span>
             )}
           </div>
-        </header>
 
+          {/* Quick Module Search / Help Trigger (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => {
+              setCommandOpen(true);
+              setOpenMenu(null);
+            }}
+            title="Pencarian cepat modul (Ctrl+K)"
+            aria-label="Pencarian cepat modul"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <HelpCircle className="h-[19px] w-[19px]" />
+          </button>
+
+          {/* Pool Scope Popover */}
+          <div className="relative hidden xl:block">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "pool" ? null : "pool"))
+              }
+              aria-label="Pilih cakupan pool"
+              className={cn(
+                "inline-flex h-9 max-w-[180px] items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-accent/40",
+                openMenu === "pool" && "border-primary bg-accent text-primary"
+              )}
+            >
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
+              <span className="truncate">
+                {activePool ? activePool.name : "Semua Pool"}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-subtle" />
+            </button>
+
+            {openMenu === "pool" && (
+              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-border bg-card p-1.5 shadow-card-overlap z-50">
+                <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                  Cakupan Pool Aktif
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePoolId("");
+                    setOpenMenu(null);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                    activePoolId === ""
+                      ? "bg-accent font-semibold text-primary"
+                      : "text-foreground hover:bg-secondary"
+                  )}
+                >
+                  <span>Semua Pool</span>
+                  {activePoolId === "" && <Check className="h-3.5 w-3.5" />}
+                </button>
+                <div className="max-h-60 overflow-y-auto mt-0.5 space-y-0.5">
+                  {pools.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setActivePoolId(p.id);
+                        setOpenMenu(null);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                        activePoolId === p.id
+                          ? "bg-accent font-semibold text-primary"
+                          : "text-foreground hover:bg-secondary"
+                      )}
+                    >
+                      <span className="truncate">
+                        <span className="font-mono font-semibold">{p.code}</span>{" "}
+                        — {p.name}
+                      </span>
+                      {activePoolId === p.id && (
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Notification Bell with Coral Dot */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "alert" ? null : "alert"))
+              }
+              aria-label="Pusat peringatan"
+              className="relative flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <Bell className="h-[19px] w-[19px]" />
+              {alerts.length > 0 && (
+                <span className="absolute right-2 top-1.5 h-2 w-2 rounded-full bg-brand-decline ring-2 ring-card" />
+              )}
+            </button>
+
+            {openMenu === "alert" && (
+              <div className="absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card shadow-card-overlap z-50">
+                <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                  <span className="font-heading text-xs font-semibold text-foreground">
+                    Alert Center ({alerts.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu(null)}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-80 divide-y divide-border overflow-y-auto">
+                  {alerts.length === 0 ? (
+                    <p className="p-5 text-center text-xs text-muted-foreground">
+                      Tidak ada peringatan aktif.
+                    </p>
+                  ) : (
+                    alerts.map((a) => (
+                      <Link
+                        key={a.id}
+                        href={a.href}
+                        onClick={() => setOpenMenu(null)}
+                        className="block px-4 py-3 hover:bg-muted transition-colors"
+                      >
+                        <p
+                          className={cn(
+                            "text-xs font-semibold",
+                            a.tone === "overdue"
+                              ? "text-status-overdue"
+                              : a.tone === "maintenance"
+                                ? "text-status-maintenance"
+                                : "text-status-due-soon"
+                          )}
+                        >
+                          {a.label}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground truncate">
+                          {a.detail}
+                        </p>
+                      </Link>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* User Name + Circular Avatar with Green Dot (exact MedServ top-right) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "profile" ? null : "profile"))
+              }
+              aria-label="Profil dan pengaturan peran"
+              className={cn(
+                "flex items-center gap-2.5 rounded-lg px-2 py-1 text-right transition-colors hover:bg-secondary",
+                openMenu === "profile" && "bg-secondary"
+              )}
+            >
+              <span className="hidden md:block max-w-[140px] truncate text-xs font-semibold text-foreground">
+                {persona.label}
+              </span>
+              <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-primary ring-1 ring-primary/20">
+                {getInitials(persona.label)}
+                <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-status-available ring-2 ring-card" />
+              </span>
+            </button>
+
+            {openMenu === "profile" && (
+              <div className="absolute right-0 mt-2 w-72 rounded-xl border border-border bg-card shadow-card-overlap z-50">
+                <div className="border-b border-border px-4 py-3">
+                  <p className="font-heading text-xs font-semibold text-foreground truncate">
+                    {persona.label}
+                  </p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        apiOnline === true
+                          ? "bg-status-available"
+                          : apiOnline === false
+                            ? "bg-status-overdue"
+                            : "bg-status-out-of-service"
+                      )}
+                    />
+                    API{" "}
+                    {apiOnline === true
+                      ? "Online"
+                      : apiOnline === false
+                        ? "Offline"
+                        : "Memeriksa..."}
+                  </p>
+                </div>
+
+                {/* Dev RBAC Switcher */}
+                <div className="border-b border-border p-2">
+                  <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                    Ganti Peran (Dev RBAC)
+                  </p>
+                  <div className="max-h-48 overflow-y-auto space-y-0.5">
+                    {DEV_PERSONAS.map((p) => {
+                      const isSelected = p.id === persona.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            switchPersona(p.id);
+                            setOpenMenu(null);
+                          }}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                            isSelected
+                              ? "bg-accent font-semibold text-primary"
+                              : "text-foreground hover:bg-secondary"
+                          )}
+                        >
+                          <span className="truncate">{p.label}</span>
+                          {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Tenant UUID Config */}
+                <div className="p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1 font-medium">
+                      <Database className="h-3 w-3" />
+                      Tenant UUID
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums">
+                      {tenantId.slice(0, 8)}…
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={draftTenant}
+                      onChange={(e) => setDraftTenant(e.target.value)}
+                      className="h-8 text-[11px] font-mono tabular-nums"
+                      placeholder="UUID Tenant"
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 px-2.5 text-xs shrink-0"
+                      onClick={() => {
+                        setTenantId(draftTenant);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      Set
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {can("action:create_booking") && (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => setBookingOpen(true)}
+              className="ml-1 h-9 rounded-lg px-3 font-semibold shrink-0"
+              aria-label="Buat Booking"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">Booking</span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      {/* BODY BELOW FULL-WIDTH TOP BAR */}
+      <div className="flex flex-1 min-w-0">
+        {/* Desktop Sidebar: Collapsed Icon Rail (72px) OR Expanded Full Sidebar (252px) */}
+        <aside
+          className={cn(
+            "hidden sticky top-14 z-30 h-[calc(100vh-3.5rem)] shrink-0 flex-col border-r border-border bg-card transition-all duration-150 lg:flex",
+            collapsed ? "w-[72px]" : "w-[252px]"
+          )}
+        >
+          {/* Toggle Button matching image_fdbebc.png */}
+          <div className={cn("shrink-0 pt-3.5 pb-2", collapsed ? "px-3" : "px-3.5")}>
+            {collapsed ? (
+              <button
+                type="button"
+                onClick={() => toggleCollapsed(false)}
+                title="Buka sidebar penuh"
+                aria-label="Buka sidebar penuh"
+                className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-rail-btn transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-primary"
+              >
+                <SidebarToggleGlyph direction="right" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggleCollapsed(true)}
+                className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-border bg-card px-3 text-xs font-medium text-muted-foreground shadow-rail-btn transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-primary"
+              >
+                <SidebarToggleGlyph direction="left" />
+                <span>Sembunyikan sidebar</span>
+              </button>
+            )}
+          </div>
+
+          {/* Navigation Content */}
+          {collapsed ? (
+            /* EXACT 10-ICON RAIL (image_fdbebc.png) */
+            <nav className="flex-1 flex flex-col items-center gap-2 py-2 px-2">
+              {visibleRailSlots.map((slot) => {
+                const Icon = slot.icon;
+                const isActive = slot.items.some((item) => item.href === pathname);
+                const badgeCount = getSlotBadgeCount(slot);
+                const primaryHref = slot.items[0]?.href ?? "/dashboard";
+                const isHovered = hoveredSlotId === slot.id;
+
+                return (
+                  <div
+                    key={slot.id}
+                    className="relative flex w-full justify-center"
+                    onMouseEnter={() => setHoveredSlotId(slot.id)}
+                    onMouseLeave={() => setHoveredSlotId(null)}
+                  >
+                    <Link
+                      href={primaryHref}
+                      aria-label={slot.label}
+                      className={cn(
+                        "relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors",
+                        isActive
+                          ? "bg-accent text-primary"
+                          : "text-muted-foreground hover:bg-secondary hover:text-primary"
+                      )}
+                    >
+                      <Icon
+                        className={cn(
+                          "h-[21px] w-[21px] transition-colors",
+                          isActive
+                            ? "stroke-[2.1] fill-primary/20 text-primary"
+                            : "stroke-[1.65]"
+                        )}
+                      />
+                      {badgeCount > 0 && (
+                        <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-brand-decline ring-2 ring-card" />
+                      )}
+                    </Link>
+
+                    {/* Floating Flyout Menu / Tooltip beside Icon Rail */}
+                    {isHovered && (
+                      <div className="absolute left-full top-0 z-50 pl-2">
+                        <div className="min-w-[204px] rounded-xl border border-border bg-card p-1.5 shadow-card-overlap">
+                          <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                            {slot.label}
+                          </p>
+                          <div className="space-y-0.5">
+                            {slot.items.map((item) => {
+                              const SubIcon = item.icon;
+                              const subActive = pathname === item.href;
+                              const subCount = getItemBadgeCount(item.href);
+                              return (
+                                <Link
+                                  key={item.href}
+                                  href={item.href}
+                                  onClick={() => setHoveredSlotId(null)}
+                                  className={cn(
+                                    "flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors",
+                                    subActive
+                                      ? "bg-accent font-semibold text-primary"
+                                      : "font-medium text-foreground hover:bg-secondary hover:text-primary"
+                                  )}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{item.label}</span>
+                                  </span>
+                                  {subCount > 0 && (
+                                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-decline px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
+                                      {subCount}
+                                    </span>
+                                  )}
+                                </Link>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+          ) : (
+            /* EXPANDED 7-GROUP SIDEBAR */
+            <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-3">
+              {visibleGroups.map((group) => {
+                const isClosed = Boolean(closedGroups[group.title]);
+                return (
+                  <div key={group.title} className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(group.title)}
+                      className="flex w-full items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle transition-colors hover:text-foreground"
+                    >
+                      <span className="truncate">{group.title}</span>
+                      {isClosed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      )}
+                    </button>
+                    {!isClosed &&
+                      group.items.map((item) => {
+                        const Icon = item.icon;
+                        const active = pathname === item.href;
+                        const badgeCount = getItemBadgeCount(item.href);
+                        return (
+                          <Link
+                            key={item.href}
+                            href={item.href}
+                            className={cn(
+                              "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors",
+                              active
+                                ? "bg-accent font-semibold text-primary"
+                                : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                            )}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className="relative shrink-0">
+                                <Icon
+                                  className={cn(
+                                    "h-4 w-4 transition-colors",
+                                    active
+                                      ? "text-primary"
+                                      : "text-muted-foreground group-hover:text-foreground"
+                                  )}
+                                />
+                                {badgeCount > 0 && (
+                                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand-decline" />
+                                )}
+                              </span>
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {badgeCount > 0 && (
+                              <span
+                                className={cn(
+                                  "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                                  active
+                                    ? "bg-primary text-primary-foreground"
+                                    : "bg-status-overdue-soft text-status-overdue"
+                                )}
+                              >
+                                {badgeCount}
+                              </span>
+                            )}
+                          </Link>
+                        );
+                      })}
+                  </div>
+                );
+              })}
+            </nav>
+          )}
+        </aside>
+
+        {/* Mobile Drawer */}
+        {mobileOpen && (
+          <div
+            className="fixed inset-0 z-50 flex bg-foreground/30 backdrop-blur-[2px] lg:hidden"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setMobileOpen(false);
+            }}
+          >
+            <aside className="flex h-full w-72 flex-col border-r border-border bg-card shadow-card-overlap">
+              <div className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4">
+                <div className="flex items-center gap-2">
+                  <PoolStationBrandMark />
+                  <span className="font-heading text-sm font-bold text-foreground">
+                    PoolStation
+                  </span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setMobileOpen(false)}
+                  aria-label="Tutup menu"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+              <nav className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
+                {visibleGroups.map((group) => (
+                  <div key={group.title} className="space-y-0.5">
+                    <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                      {group.title}
+                    </p>
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = pathname === item.href;
+                      const badgeCount = getItemBadgeCount(item.href);
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          onClick={() => setMobileOpen(false)}
+                          className={cn(
+                            "flex items-center justify-between rounded-lg px-2.5 py-2 text-sm transition-colors",
+                            active
+                              ? "bg-accent font-semibold text-primary"
+                              : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          )}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span>{item.label}</span>
+                          </span>
+                          {badgeCount > 0 && (
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-status-overdue-soft px-1.5 text-[10px] font-semibold text-status-overdue tabular-nums">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                ))}
+              </nav>
+            </aside>
+          </div>
+        )}
+
+        {/* Main Workspace Canvas */}
         <main className="flex-1 p-4 lg:p-6 min-w-0">{children}</main>
       </div>
+
+      {/* Quick Module Command Palette (Ctrl+K) */}
+      {commandOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-foreground/30 backdrop-blur-[2px] p-4 pt-20"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCommandOpen(false);
+          }}
+        >
+          <div className="w-full max-w-lg rounded-xl border border-border bg-card shadow-card-overlap overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+              <Search className="h-4 w-4 text-muted-subtle shrink-0" />
+              <input
+                autoFocus
+                type="text"
+                value={commandQuery}
+                onChange={(e) => setCommandQuery(e.target.value)}
+                placeholder="Ketik nama modul (contoh: Approvals, Armada, Audit)..."
+                className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-subtle focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setCommandOpen(false)}
+                className="text-muted-subtle hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-2 space-y-0.5">
+              {filteredNavItems.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  Modul tidak ditemukan.
+                </p>
+              ) : (
+                filteredNavItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      onClick={() => {
+                        setCommandOpen(false);
+                        setCommandQuery("");
+                        router.push(item.href);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-primary"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="font-medium">{item.label}</span>
+                      </span>
+                      <span className="text-[11px] text-muted-subtle">
+                        {item.group}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <BookingCreateDialog
         open={bookingOpen}

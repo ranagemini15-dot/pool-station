@@ -9,7 +9,6 @@ import {
   Eye,
   Maximize2,
   Minimize2,
-  Plus,
   RefreshCw,
   ShieldAlert,
   XCircle,
@@ -42,6 +41,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { FilterToolbar } from "@/components/ui/FilterToolbar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -73,6 +73,7 @@ function BoardContent() {
   const [poolFilter, setPoolFilter] = React.useState(activePoolId);
   const [ownershipFilter, setOwnershipFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [filtersOpen, setFiltersOpen] = React.useState(true);
 
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [pools, setPools] = React.useState<Pool[]>([]);
@@ -144,7 +145,6 @@ function BoardContent() {
     return () => window.removeEventListener("pool-station:data-refresh", onRefresh);
   }, [loadBoard]);
 
-  // Auto-refresh every 30s in Mode Kiosk (/board?kiosk=true)
   React.useEffect(() => {
     if (!isKiosk) return;
     const timer = window.setInterval(() => {
@@ -167,6 +167,9 @@ function BoardContent() {
     });
   }, [vehicles, poolFilter, ownershipFilter, statusFilter]);
 
+  const activeFilterCount =
+    (poolFilter ? 1 : 0) + (ownershipFilter ? 1 : 0) + (statusFilter ? 1 : 0);
+
   const dayRange = React.useMemo(() => {
     const start = new Date(`${selectedDate}T00:00:00`);
     const axisStart = new Date(start);
@@ -176,7 +179,6 @@ function BoardContent() {
     return { axisStart, axisEnd };
   }, [selectedDate]);
 
-  // Current time red line position (when viewing today)
   const nowPercent = React.useMemo(() => {
     const now = new Date();
     if (toLocalDateInputValue(now) !== selectedDate) return null;
@@ -218,7 +220,6 @@ function BoardContent() {
           ["OPEN", "IN_PROGRESS", "WAITING_PARTS"].includes(w.status)
       )
       .map((w) => {
-        // Parse simple tstzrange if available; otherwise display a clear full-day maintenance marker.
         if (!w.blocked_range) {
           return { workOrder: w, leftPercent: 0, widthPercent: 100 };
         }
@@ -295,7 +296,7 @@ function BoardContent() {
   };
 
   // =========================================================================
-  // MODE KIOSK (/board?kiosk=true) — Fullscreen High-Contrast Security Monitor
+  // MODE KIOSK (/board?kiosk=true) — Solid Deep Teal Header + 3 Columns
   // =========================================================================
   if (isKiosk) {
     const inPool = filteredVehicles.filter(
@@ -319,35 +320,36 @@ function BoardContent() {
       );
 
     return (
-      <div className="flex min-h-screen flex-col bg-background p-6">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+      <div className="flex min-h-screen flex-col bg-background">
+        {/* Solid Deep Teal Kiosk Top Bar */}
+        <header className="flex flex-wrap items-center justify-between gap-4 bg-primary px-6 py-4 text-primary-foreground shadow-sm">
           <div>
-            <h1 className="font-heading text-2xl font-bold text-foreground">
+            <h1 className="font-heading text-2xl font-bold tracking-tight">
               POOL STATION — MONITOR POS SECURITY
             </h1>
-            <p className="text-base text-muted-foreground tabular-nums">
+            <p className="text-sm text-primary-foreground/85 tabular-nums">
               Tanggal {selectedDate} · {filteredVehicles.length} unit terdaftar
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-2 rounded-full border border-status-available/30 bg-status-available-soft px-3.5 py-1.5 text-xs font-semibold text-status-available tabular-nums">
+            <span className="inline-flex items-center gap-2 rounded-full bg-card px-3.5 py-1.5 text-xs font-semibold text-status-available tabular-nums">
               <span className="h-2 w-2 rounded-full bg-status-available animate-pulse" />
               Live Sync (30s) · {lastSyncedAt}
             </span>
-            <Button
-              variant="outline"
-              size="sm"
+            <button
+              type="button"
               onClick={() => router.push("/board")}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-primary-foreground/40 bg-primary-foreground/10 px-3.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-foreground/20"
             >
               <Minimize2 className="h-4 w-4" />
               Keluar Kiosk
-            </Button>
+            </button>
           </div>
-        </div>
+        </header>
 
-        <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-3">
+        <div className="grid flex-1 grid-cols-1 gap-5 p-6 lg:grid-cols-3">
           {/* Di Pool */}
-          <Card className="flex flex-col border-status-available/40 p-5">
+          <Card className="flex flex-col border-t-4 border-t-status-available p-5">
             <div className="mb-4 flex items-center justify-between border-b border-border pb-3">
               <h2 className="font-heading text-xl font-bold text-status-available">
                 DI POOL
@@ -360,7 +362,7 @@ function BoardContent() {
               {inPool.map((v) => (
                 <div
                   key={v.id}
-                  className="rounded-lg border border-border bg-secondary/40 p-4 space-y-1"
+                  className="rounded-xl border border-border bg-muted p-4 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
@@ -380,7 +382,7 @@ function BoardContent() {
           </Card>
 
           {/* Sedang Di Luar */}
-          <Card className="flex flex-col border-status-booked/40 p-5">
+          <Card className="flex flex-col border-t-4 border-t-status-booked p-5">
             <div className="mb-4 flex items-center justify-between border-b border-border pb-3">
               <h2 className="font-heading text-xl font-bold text-status-booked">
                 SEDANG DI LUAR
@@ -395,7 +397,7 @@ function BoardContent() {
                 return (
                   <div
                     key={v.id}
-                    className="rounded-lg border border-border bg-secondary/40 p-4 space-y-1.5"
+                    className="rounded-xl border border-border bg-muted p-4 space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
@@ -423,7 +425,7 @@ function BoardContent() {
           </Card>
 
           {/* Di Bengkel */}
-          <Card className="flex flex-col border-status-maintenance/40 p-5">
+          <Card className="flex flex-col border-t-4 border-t-status-maintenance p-5">
             <div className="mb-4 flex items-center justify-between border-b border-border pb-3">
               <h2 className="font-heading text-xl font-bold text-status-maintenance">
                 DI BENGKEL
@@ -436,7 +438,7 @@ function BoardContent() {
               {inWorkshop.map((v) => (
                 <div
                   key={v.id}
-                  className="rounded-lg border border-border bg-secondary/40 p-4 space-y-1"
+                  className="rounded-xl border border-border bg-muted p-4 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
@@ -466,107 +468,109 @@ function BoardContent() {
   // =========================================================================
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">
-            Pool Station Board
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Timeline jadwal 06:00–22:00 dengan indikator buffer 30 menit dan blok Work Order.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadBoard} disabled={loading}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Muat Ulang
-          </Button>
-          {can("view:kiosk") && (
+      <FilterToolbar
+        title="Pool Station Board"
+        count={filteredVehicles.length}
+        countLabel="unit"
+        subtitle="Timeline jadwal 06:00–22:00 dengan indikator buffer 30 menit dan blok Work Order."
+        onFiltersClick={() => setFiltersOpen((o) => !o)}
+        activeFilterCount={activeFilterCount}
+        extraActions={
+          <div className="flex items-center gap-2">
             <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => router.push("/board?kiosk=true")}
+              variant="outline"
+              className="h-10"
+              onClick={loadBoard}
+              disabled={loading}
             >
-              <Maximize2 className="h-3.5 w-3.5" />
-              Mode Kiosk
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              Muat Ulang
             </Button>
-          )}
-          {can("action:create_booking") && (
-            <Button
-              variant="accent"
-              size="sm"
-              onClick={() => {
-                setCreateVehicleId(undefined);
-                setCreateOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Buat Booking
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Filters */}
-      <Card className="p-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="space-y-1">
-            <Label htmlFor="board-date">Tanggal</Label>
-            <Input
-              id="board-date"
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-            />
+            {can("view:kiosk") && (
+              <Button
+                variant="outline-teal"
+                className="h-10"
+                onClick={() => router.push("/board?kiosk=true")}
+              >
+                <Maximize2 className="h-4 w-4" />
+                Mode Kiosk
+              </Button>
+            )}
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="board-pool">Pool</Label>
-            <Select
-              id="board-pool"
-              value={poolFilter}
-              onChange={(e) => setPoolFilter(e.target.value)}
-            >
-              <option value="">Semua Pool</option>
-              {pools.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.code} — {p.name}
-                </option>
-              ))}
-            </Select>
+        }
+        primaryAction={
+          can("action:create_booking")
+            ? {
+                label: "Buat Booking",
+                onClick: () => {
+                  setCreateVehicleId(undefined);
+                  setCreateOpen(true);
+                },
+              }
+            : undefined
+        }
+      >
+        {filtersOpen && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1">
+              <Label htmlFor="board-date">Tanggal</Label>
+              <Input
+                id="board-date"
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="board-pool">Pool</Label>
+              <Select
+                id="board-pool"
+                value={poolFilter}
+                onChange={(e) => setPoolFilter(e.target.value)}
+              >
+                <option value="">Semua Pool</option>
+                {pools.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="board-ownership">Kepemilikan</Label>
+              <Select
+                id="board-ownership"
+                value={ownershipFilter}
+                onChange={(e) => setOwnershipFilter(e.target.value)}
+              >
+                <option value="">Semua</option>
+                <option value="OWNED">OWNED</option>
+                <option value="RENTED">RENTED</option>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="board-status">Status Unit</Label>
+              <Select
+                id="board-status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">Semua Status</option>
+                <option value="AVAILABLE">AVAILABLE</option>
+                <option value="DUE_SOON">DUE_SOON</option>
+                <option value="BOOKED">BOOKED</option>
+                <option value="IN_USE">IN_USE</option>
+                <option value="MAINTENANCE">MAINTENANCE</option>
+                <option value="OVERDUE">OVERDUE</option>
+                <option value="OUT_OF_SERVICE">OUT_OF_SERVICE</option>
+              </Select>
+            </div>
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="board-ownership">Kepemilikan</Label>
-            <Select
-              id="board-ownership"
-              value={ownershipFilter}
-              onChange={(e) => setOwnershipFilter(e.target.value)}
-            >
-              <option value="">Semua</option>
-              <option value="OWNED">OWNED</option>
-              <option value="RENTED">RENTED</option>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="board-status">Status Unit</Label>
-            <Select
-              id="board-status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="">Semua Status</option>
-              <option value="AVAILABLE">AVAILABLE</option>
-              <option value="DUE_SOON">DUE_SOON</option>
-              <option value="BOOKED">BOOKED</option>
-              <option value="IN_USE">IN_USE</option>
-              <option value="MAINTENANCE">MAINTENANCE</option>
-              <option value="OVERDUE">OVERDUE</option>
-              <option value="OUT_OF_SERVICE">OUT_OF_SERVICE</option>
-            </Select>
-          </div>
-        </div>
-      </Card>
+        )}
+      </FilterToolbar>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+        <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -577,11 +581,11 @@ function BoardContent() {
         <div className="overflow-x-auto">
           <div className="min-w-[980px]">
             {/* X-Axis */}
-            <div className="grid grid-cols-[152px_1fr] sm:grid-cols-[220px_1fr] border-b border-border bg-secondary text-xs font-medium text-muted-foreground">
-              <div className="sticky left-0 z-20 border-r border-border bg-secondary px-3 py-2.5 uppercase tracking-wider sm:px-3.5">
+            <div className="grid grid-cols-[152px_1fr] sm:grid-cols-[224px_1fr] border-b border-border bg-muted text-xs font-semibold text-muted-foreground">
+              <div className="sticky left-0 z-20 border-r border-border bg-muted px-3 py-3 sm:px-4">
                 Kendaraan ({filteredVehicles.length})
               </div>
-              <div className="relative flex items-center justify-between px-3 py-2.5">
+              <div className="relative flex items-center justify-between px-3 py-3">
                 {HOURS.filter((_, idx) => idx % 2 === 0).map((hour) => (
                   <span key={hour} className="font-mono text-[11px] tabular-nums">
                     {String(hour).padStart(2, "0")}:00
@@ -593,8 +597,8 @@ function BoardContent() {
             {loading ? (
               <div className="divide-y divide-border">
                 {[1, 2, 3].map((i) => (
-                  <div key={i} className="grid grid-cols-[220px_1fr] h-16">
-                    <div className="border-r border-border px-3.5 py-3 space-y-1.5">
+                  <div key={i} className="grid grid-cols-[224px_1fr] h-16">
+                    <div className="border-r border-border px-4 py-3 space-y-1.5">
                       <div className="h-4 w-24 animate-pulse rounded bg-secondary" />
                       <div className="h-3 w-32 animate-pulse rounded bg-secondary" />
                     </div>
@@ -605,7 +609,7 @@ function BoardContent() {
                 ))}
               </div>
             ) : filteredVehicles.length === 0 ? (
-              <div className="px-6 py-10 text-center text-sm text-muted-foreground">
+              <div className="px-6 py-12 text-center text-sm text-muted-foreground">
                 Belum ada unit kendaraan yang sesuai filter.
               </div>
             ) : (
@@ -616,12 +620,12 @@ function BoardContent() {
                   return (
                     <div
                       key={v.id}
-                      className="grid grid-cols-[152px_1fr] sm:grid-cols-[220px_1fr] items-stretch"
+                      className="grid grid-cols-[152px_1fr] sm:grid-cols-[224px_1fr] items-stretch"
                     >
                       {/* Sticky Y-Axis */}
-                      <div className="sticky left-0 z-10 flex flex-col justify-center gap-1 border-r border-border bg-card px-2.5 py-2.5 sm:px-3.5">
+                      <div className="sticky left-0 z-10 flex flex-col justify-center gap-1 border-r border-border bg-card px-3 py-2.5 sm:px-4">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-sm font-bold text-foreground tabular-nums">
+                          <span className="font-mono text-sm font-bold text-primary tabular-nums">
                             {v.plate_number}
                           </span>
                           <span
@@ -654,7 +658,7 @@ function BoardContent() {
                       </div>
 
                       {/* Timeline Track */}
-                      <div className="relative min-h-[64px] bg-card">
+                      <div className="relative min-h-[66px] bg-card">
                         <div
                           style={{ gridTemplateColumns: "repeat(16, minmax(0, 1fr))" }}
                           className="pointer-events-none absolute inset-0 grid"
@@ -667,7 +671,6 @@ function BoardContent() {
                           ))}
                         </div>
 
-                        {/* Red Now indicator line */}
                         {nowPercent !== null && (
                           <div
                             style={{ left: `${nowPercent}%` }}
@@ -709,7 +712,7 @@ function BoardContent() {
                                   setCreateVehicleId(v.id);
                                   setCreateOpen(true);
                                 }}
-                                className="rounded px-2 py-1 text-[11px] text-muted-subtle hover:bg-secondary hover:text-foreground"
+                                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-subtle transition-colors hover:bg-accent hover:text-primary"
                               >
                                 Belum ada jadwal — Buat Booking
                               </button>
@@ -762,7 +765,7 @@ function BoardContent() {
                     selectedBooking.status
                   ) && (
                     <Button
-                      variant="outline"
+                      variant="outline-teal"
                       size="sm"
                       onClick={() => setSwapOpen(true)}
                     >
@@ -775,7 +778,7 @@ function BoardContent() {
                     selectedBooking.status
                   ) && (
                     <Button
-                      variant="outline"
+                      variant="decline"
                       size="sm"
                       onClick={() => {
                         setActionReason("");
@@ -786,7 +789,7 @@ function BoardContent() {
                         });
                       }}
                     >
-                      <XCircle className="h-3.5 w-3.5 text-status-overdue" />
+                      <XCircle className="h-3.5 w-3.5" />
                       Batalkan
                     </Button>
                   )}
@@ -796,7 +799,7 @@ function BoardContent() {
                 selectedBooking.status === "PENDING_APPROVAL" && (
                   <div className="flex items-center gap-2">
                     <Button
-                      variant="destructive"
+                      variant="decline"
                       size="sm"
                       onClick={() => {
                         setActionReason("");
@@ -810,6 +813,7 @@ function BoardContent() {
                       Tolak
                     </Button>
                     <Button
+                      variant="accent"
                       size="sm"
                       onClick={() => {
                         setActionReason("");
@@ -831,12 +835,21 @@ function BoardContent() {
       >
         {selectedBooking && (
           <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Status Booking</span>
-              <StatusBadge status={selectedBooking.status} />
+            <div className="rounded-xl bg-primary p-4 text-primary-foreground space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-bold tabular-nums">
+                  {selectedBooking.booking_code}
+                </span>
+                <span className="rounded-full bg-card px-1 py-0.5">
+                  <StatusBadge status={selectedBooking.status} />
+                </span>
+              </div>
+              <p className="font-heading text-sm font-bold">
+                {selectedBooking.destination}
+              </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 rounded-md border border-border bg-secondary/40 p-3.5">
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted p-3.5">
               <div>
                 <p className="text-muted-foreground">Peminjam</p>
                 <p className="font-semibold text-foreground">
@@ -877,7 +890,7 @@ function BoardContent() {
             </div>
 
             {selectedBooking.driver_mode === "EXTERNAL_DRIVER" && (
-              <div className="rounded-md border border-status-due-soon/30 bg-status-due-soon-soft p-3.5 space-y-2">
+              <div className="rounded-xl border border-status-due-soon/30 bg-status-due-soon-soft p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                     <ShieldAlert className="h-4 w-4 text-status-due-soon" />
@@ -886,7 +899,7 @@ function BoardContent() {
                   {can("action:view_pii") && (
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant="outline-teal"
                       onClick={() => handleViewPII(selectedBooking.id)}
                     >
                       <Eye className="h-3.5 w-3.5" />
@@ -898,7 +911,7 @@ function BoardContent() {
                   <p className="text-status-overdue">{piiError}</p>
                 )}
                 {piiData && (
-                  <div className="space-y-1 rounded border border-border bg-card p-2.5 text-[11px]">
+                  <div className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-[11px]">
                     <p>
                       <strong>{piiData.external_driver_name}</strong> (
                       {piiData.external_driver_relation}) ·{" "}
@@ -989,7 +1002,7 @@ export default function BoardPage() {
   return (
     <React.Suspense
       fallback={
-        <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
           Memuat Pool Station Board...
         </div>
       }

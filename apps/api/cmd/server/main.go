@@ -15,6 +15,7 @@ import (
 
 	"pool-station/api/internal/config"
 	appmw "pool-station/api/internal/middleware"
+	"pool-station/api/internal/modules/asset"
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/modules/bkg"
 	"pool-station/api/internal/modules/dynmaster"
@@ -43,7 +44,6 @@ func main() {
 	}
 	defer pool.Close()
 
-	// Initialize repositories, services, and handlers for all modules (v2.6.0).
 	sysHandler := sys.NewHandler(sys.NewService(pool, sys.NewRepository()))
 	empHandler := emp.NewHandler(emp.NewService(pool, emp.NewRepository(), cfg.HRISWebhookSecret))
 	fltHandler := flt.NewHandler(flt.NewService(pool, flt.NewRepository()))
@@ -59,8 +59,12 @@ func main() {
 	webhookDispatcher := integration.NewDispatcher(pool, intRepo, encKeyBytes)
 	intHandler := integration.NewHandler(integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey))
 
-	// Start background outbound webhook exponential backoff retry worker.
+	assetRepo := asset.NewRepository()
+	erpOutboxWorker := asset.NewOutboxWorker(pool, assetRepo, encKeyBytes)
+	assetHandler := asset.NewHandler(asset.NewService(pool, assetRepo), erpOutboxWorker)
+
 	go webhookDispatcher.StartRetryWorker(rootCtx)
+	go erpOutboxWorker.Start(rootCtx)
 
 	r := chi.NewRouter()
 	r.Use(appmw.CORS)
@@ -82,9 +86,9 @@ func main() {
 				return
 			}
 
-			pkg.RespondOK(w, http.StatusOK, "Pool Station API v2.6.0 running", map[string]any{
+			pkg.RespondOK(w, http.StatusOK, "Pool Station EAM API v2.8.0 running", map[string]any{
 				"status":   "ok",
-				"version":  "2.6.0",
+				"version":  "2.8.0",
 				"env":      cfg.AppEnv,
 				"database": "connected",
 			}, nil)
@@ -102,12 +106,12 @@ func main() {
 		// Read-only Kiosk Device Token route (/board?kiosk=true)
 		api.Group(func(kiosk chi.Router) {
 			kiosk.Use(appmw.KioskAuth(pool))
-			kiosk.Get("/kiosk/board", rbacHandler.GetKioskBoard)
+			kiosk.With(appmw.RequirePermission("board:kiosk")).Get("/kiosk/board", rbacHandler.GetKioskBoard)
 		})
 
-		// Tenant-scoped REST API routes (RLS + JWT/Dev Headers + RBAC 3D Scopes/Delegations)
+		// Tenant-scoped REST API routes (RLS + Env-Strict JWT + RBAC 3.5D)
 		api.Group(func(protected chi.Router) {
-			protected.Use(appmw.TenantContextWithJWT(cfg.JWTSecret))
+			protected.Use(appmw.TenantContextWithConfig(cfg.JWTSecret, cfg.AppEnv))
 			protected.Use(appmw.LoadRBAC3D(pool))
 
 			// Auth session endpoints
@@ -116,62 +120,68 @@ func main() {
 
 			// 1. sys: Tenant policies & Pools
 			protected.Get("/tenants/policies", sysHandler.GetPolicy)
-			protected.Put("/tenants/policies", sysHandler.UpdatePolicy)
+			protected.With(appmw.RequirePermission("master:manage")).Put("/tenants/policies", sysHandler.UpdatePolicy)
 			protected.Get("/pools", sysHandler.ListPools)
-			protected.Post("/pools", sysHandler.CreatePool)
-			protected.Patch("/pools/{id}", sysHandler.UpdatePool)
+			protected.With(appmw.RequirePermission("master:manage")).Post("/pools", sysHandler.CreatePool)
+			protected.With(appmw.RequirePermission("master:manage")).Patch("/pools/{id}", sysHandler.UpdatePool)
 
-			// 2. rbac: 3D Scopes, Delegations, Active Sessions & Kiosk Tokens
+			// 2. rbac: Permissions Catalog, Custom Roles, 3.5D Scopes, Delegations, Sessions & Kiosk Tokens
+			protected.With(appmw.RequireAnyPermission("rbac:manage", "users:view")).Get("/permissions", rbacHandler.ListPermissions)
+			protected.With(appmw.RequireAnyPermission("rbac:manage", "users:view")).Get("/roles", rbacHandler.ListRoles)
+			protected.With(appmw.RequirePermission("rbac:manage")).Post("/roles", rbacHandler.CreateRole)
+			protected.With(appmw.RequirePermission("rbac:manage")).Patch("/roles/{id}", rbacHandler.UpdateRole)
+			protected.With(appmw.RequirePermission("rbac:manage")).Put("/roles/{id}/permissions", rbacHandler.ReplaceRolePermissions)
+
 			protected.Get("/users/scopes", rbacHandler.ListScopes)
-			protected.Post("/users/scopes", rbacHandler.CreateScope)
-			protected.Patch("/users/scopes/{id}", rbacHandler.UpdateScope)
-			protected.Delete("/users/scopes/{id}", rbacHandler.DeleteScope)
+			protected.With(appmw.RequirePermission("users:manage")).Post("/users/scopes", rbacHandler.CreateScope)
+			protected.With(appmw.RequirePermission("users:manage")).Patch("/users/scopes/{id}", rbacHandler.UpdateScope)
+			protected.With(appmw.RequirePermission("users:manage")).Delete("/users/scopes/{id}", rbacHandler.DeleteScope)
 
 			protected.Get("/approval-delegations", rbacHandler.ListDelegations)
-			protected.Post("/approval-delegations", rbacHandler.CreateDelegation)
-			protected.Post("/approval-delegations/{id}/revoke", rbacHandler.RevokeDelegation)
+			protected.With(appmw.RequireAnyPermission("users:manage", "delegation:manage_self")).Post("/approval-delegations", rbacHandler.CreateDelegation)
+			protected.With(appmw.RequireAnyPermission("users:manage", "delegation:manage_self")).Post("/approval-delegations/{id}/revoke", rbacHandler.RevokeDelegation)
 
-			protected.Get("/sessions", rbacHandler.ListSessions)
-			protected.Post("/sessions/{id}/revoke", rbacHandler.RevokeSession)
+			protected.With(appmw.RequirePermission("users:view")).Get("/sessions", rbacHandler.ListSessions)
+			protected.With(appmw.RequirePermission("users:manage")).Post("/sessions/{id}/revoke", rbacHandler.RevokeSession)
 
-			protected.Get("/kiosk-tokens", rbacHandler.ListKioskTokens)
-			protected.Post("/kiosk-tokens", rbacHandler.CreateKioskToken)
-			protected.Post("/kiosk-tokens/{id}/revoke", rbacHandler.RevokeKioskToken)
+			protected.With(appmw.RequirePermission("users:view")).Get("/kiosk-tokens", rbacHandler.ListKioskTokens)
+			protected.With(appmw.RequirePermission("users:manage")).Post("/kiosk-tokens", rbacHandler.CreateKioskToken)
+			protected.With(appmw.RequirePermission("users:manage")).Post("/kiosk-tokens/{id}/revoke", rbacHandler.RevokeKioskToken)
 
 			// 3. dynmaster: Dynamic References & Custom Fields
 			protected.Get("/references", dynHandler.ListReferences)
-			protected.Post("/references", dynHandler.CreateReference)
-			protected.Patch("/references/{id}", dynHandler.UpdateReference)
-			protected.Delete("/references/{id}", dynHandler.DeleteReference)
+			protected.With(appmw.RequirePermission("master:manage")).Post("/references", dynHandler.CreateReference)
+			protected.With(appmw.RequirePermission("master:manage")).Patch("/references/{id}", dynHandler.UpdateReference)
+			protected.With(appmw.RequirePermission("master:manage")).Delete("/references/{id}", dynHandler.DeleteReference)
 
 			protected.Get("/custom-fields/definitions", dynHandler.ListCustomFieldDefs)
-			protected.Post("/custom-fields/definitions", dynHandler.CreateCustomFieldDef)
-			protected.Patch("/custom-fields/definitions/{id}", dynHandler.UpdateCustomFieldDef)
-			protected.Delete("/custom-fields/definitions/{id}", dynHandler.DeleteCustomFieldDef)
+			protected.With(appmw.RequirePermission("custom_field:manage")).Post("/custom-fields/definitions", dynHandler.CreateCustomFieldDef)
+			protected.With(appmw.RequirePermission("custom_field:manage")).Patch("/custom-fields/definitions/{id}", dynHandler.UpdateCustomFieldDef)
+			protected.With(appmw.RequirePermission("custom_field:manage")).Delete("/custom-fields/definitions/{id}", dynHandler.DeleteCustomFieldDef)
 			protected.Get("/custom-fields/values/{entity_type}/{entity_id}", dynHandler.GetCustomFieldValues)
 			protected.Put("/custom-fields/values/{entity_type}/{entity_id}", dynHandler.UpsertCustomFieldValues)
 
 			// 4. integration: Connectors, Webhooks, Delivery Logs & Replay
-			protected.Get("/integrations/connectors", intHandler.ListConnectors)
-			protected.Post("/integrations/connectors", intHandler.CreateConnector)
-			protected.Get("/integrations/connectors/{id}", intHandler.GetConnector)
-			protected.Patch("/integrations/connectors/{id}", intHandler.UpdateConnector)
-			protected.Delete("/integrations/connectors/{id}", intHandler.DeleteConnector)
-			protected.Post("/integrations/connectors/{id}/test", intHandler.TestConnector)
-			protected.Post("/integrations/connectors/{id}/dry-run", intHandler.DryRunConnector)
-			protected.Post("/integrations/connectors/{id}/sync", intHandler.SyncConnector)
+			protected.With(appmw.RequirePermission("integration:view")).Get("/integrations/connectors", intHandler.ListConnectors)
+			protected.With(appmw.RequirePermission("integration:manage")).Post("/integrations/connectors", intHandler.CreateConnector)
+			protected.With(appmw.RequirePermission("integration:view")).Get("/integrations/connectors/{id}", intHandler.GetConnector)
+			protected.With(appmw.RequirePermission("integration:manage")).Patch("/integrations/connectors/{id}", intHandler.UpdateConnector)
+			protected.With(appmw.RequirePermission("integration:manage")).Delete("/integrations/connectors/{id}", intHandler.DeleteConnector)
+			protected.With(appmw.RequirePermission("integration:view")).Post("/integrations/connectors/{id}/test", intHandler.TestConnector)
+			protected.With(appmw.RequirePermission("integration:view")).Post("/integrations/connectors/{id}/dry-run", intHandler.DryRunConnector)
+			protected.With(appmw.RequirePermission("integration:manage")).Post("/integrations/connectors/{id}/sync", intHandler.SyncConnector)
 
-			protected.Get("/webhooks", intHandler.ListWebhooks)
-			protected.Post("/webhooks", intHandler.CreateWebhook)
-			protected.Get("/webhooks/{id}", intHandler.GetWebhook)
-			protected.Patch("/webhooks/{id}", intHandler.UpdateWebhook)
-			protected.Delete("/webhooks/{id}", intHandler.DeleteWebhook)
-			protected.Post("/webhooks/{id}/rotate-secret", intHandler.RotateSecret)
-			protected.Post("/webhooks/{id}/test", intHandler.TestWebhook)
-			protected.Get("/webhooks/{id}/deliveries", intHandler.ListDeliveries)
+			protected.With(appmw.RequirePermission("webhook:view")).Get("/webhooks", intHandler.ListWebhooks)
+			protected.With(appmw.RequirePermission("webhook:manage")).Post("/webhooks", intHandler.CreateWebhook)
+			protected.With(appmw.RequirePermission("webhook:view")).Get("/webhooks/{id}", intHandler.GetWebhook)
+			protected.With(appmw.RequirePermission("webhook:manage")).Patch("/webhooks/{id}", intHandler.UpdateWebhook)
+			protected.With(appmw.RequirePermission("webhook:manage")).Delete("/webhooks/{id}", intHandler.DeleteWebhook)
+			protected.With(appmw.RequirePermission("webhook:manage")).Post("/webhooks/{id}/rotate-secret", intHandler.RotateSecret)
+			protected.With(appmw.RequirePermission("webhook:view")).Post("/webhooks/{id}/test", intHandler.TestWebhook)
+			protected.With(appmw.RequirePermission("webhook:view")).Get("/webhooks/{id}/deliveries", intHandler.ListDeliveries)
 
-			protected.Get("/webhook-deliveries/{id}", intHandler.GetDelivery)
-			protected.Post("/webhook-deliveries/{id}/replay", intHandler.ReplayDelivery)
+			protected.With(appmw.RequirePermission("webhook:view")).Get("/webhook-deliveries/{id}", intHandler.GetDelivery)
+			protected.With(appmw.RequirePermission("webhook:manage")).Post("/webhook-deliveries/{id}/replay", intHandler.ReplayDelivery)
 
 			// 5. emp: Employees & Available drivers
 			protected.Get("/employees", empHandler.ListEmployees)
@@ -180,69 +190,90 @@ func main() {
 
 			// 6. flt: Vehicles, Vendors, Documents & Fleet Cards
 			protected.Get("/vehicles", fltHandler.ListVehicles)
-			protected.Post("/vehicles", fltHandler.CreateVehicle)
+			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles", fltHandler.CreateVehicle)
 			protected.Get("/vehicles/{id}", fltHandler.GetVehicle)
-			protected.Patch("/vehicles/{id}", fltHandler.UpdateVehicle)
-			protected.Post("/vehicles/{id}/replacement", fltHandler.LinkReplacement)
+			protected.With(appmw.RequirePermission("fleet:manage")).Patch("/vehicles/{id}", fltHandler.UpdateVehicle)
+			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/replacement", fltHandler.LinkReplacement)
 			protected.Get("/vehicles/{id}/documents", fltHandler.ListVehicleDocuments)
-			protected.Post("/vehicles/{id}/documents", fltHandler.CreateVehicleDocument)
+			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/documents", fltHandler.CreateVehicleDocument)
 			protected.Get("/vehicles/{id}/location", geoHandler.GetVehicleLocation)
 
 			protected.Get("/rental-vendors", fltHandler.ListRentalVendors)
-			protected.Post("/rental-vendors", fltHandler.CreateRentalVendor)
+			protected.With(appmw.RequirePermission("vendor:manage")).Post("/rental-vendors", fltHandler.CreateRentalVendor)
 
 			protected.Get("/fleet-cards", fltHandler.ListFleetCards)
-			protected.Post("/fleet-cards", fltHandler.CreateFleetCard)
+			protected.With(appmw.RequirePermission("fuel:manage")).Post("/fleet-cards", fltHandler.CreateFleetCard)
 
 			// 7. bkg + ops + aud endpoints under /bookings
 			protected.Get("/bookings", bkgHandler.List)
-			protected.With(appmw.Idempotency).Post("/bookings", bkgHandler.Create)
-			protected.Post("/bookings/emergency", bkgHandler.CreateEmergency)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("booking:create")).Post("/bookings", bkgHandler.Create)
+			protected.With(appmw.RequirePermission("booking:override")).Post("/bookings/emergency", bkgHandler.CreateEmergency)
 			protected.Get("/bookings/{id}/approvals", bkgHandler.ListApprovals)
-			protected.Post("/bookings/{id}/approve", bkgHandler.Approve)
-			protected.Patch("/bookings/{id}/dispatch", bkgHandler.Dispatch)
-			protected.Post("/bookings/{id}/cancel", bkgHandler.Cancel)
-			protected.Post("/bookings/{id}/reassign-vehicle", bkgHandler.ReassignVehicle)
-			protected.With(appmw.Idempotency).Post("/bookings/{id}/check-out", opsHandler.CheckOut)
-			protected.With(appmw.Idempotency).Post("/bookings/{id}/check-in", opsHandler.CheckIn)
-			protected.Post("/bookings/{id}/expenses", opsHandler.CreateExpense)
-			protected.Get("/bookings/{id}/pii-access", audHandler.GetBookingPII)
+			protected.With(appmw.RequireAnyPermission("booking:approve", "booking:override")).Post("/bookings/{id}/approve", bkgHandler.Approve)
+			protected.With(appmw.RequirePermission("booking:dispatch")).Patch("/bookings/{id}/dispatch", bkgHandler.Dispatch)
+			protected.With(appmw.RequirePermission("booking:cancel")).Post("/bookings/{id}/cancel", bkgHandler.Cancel)
+			protected.With(appmw.RequirePermission("booking:swap_vehicle")).Post("/bookings/{id}/reassign-vehicle", bkgHandler.ReassignVehicle)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("handover:execute")).Post("/bookings/{id}/check-out", opsHandler.CheckOut)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("handover:execute")).Post("/bookings/{id}/check-in", opsHandler.CheckIn)
+			protected.With(appmw.RequireAnyPermission("expense:manage", "fuel:manage")).Post("/bookings/{id}/expenses", opsHandler.CreateExpense)
+			protected.With(appmw.RequirePermission("pii:view")).Get("/bookings/{id}/pii-access", audHandler.GetBookingPII)
 
-			// 8. ops: Issue Triage (Fleetio Wave 1)
+			// 8. ops: Issue Triage
 			protected.Get("/issues", opsHandler.ListIssues)
-			protected.Post("/issues", opsHandler.CreateIssue)
-			protected.Post("/issues/convert-to-work-order", opsHandler.ConvertIssuesToWorkOrder)
+			protected.With(appmw.RequirePermission("issue:report")).Post("/issues", opsHandler.CreateIssue)
+			protected.With(appmw.RequirePermission("issue:manage")).Post("/issues/convert-to-work-order", opsHandler.ConvertIssuesToWorkOrder)
 			protected.Get("/issues/{id}", opsHandler.GetIssueDetail)
-			protected.Patch("/issues/{id}", opsHandler.UpdateIssue)
+			protected.With(appmw.RequirePermission("issue:manage")).Patch("/issues/{id}", opsHandler.UpdateIssue)
 
 			// 9. ops: Inspection templates, Work orders + Items, Incidents & Traffic fines
 			protected.Get("/inspection-templates", opsHandler.ListInspectionTemplates)
-			protected.Post("/inspection-templates", opsHandler.CreateInspectionTemplate)
-			protected.Patch("/inspection-templates/{id}", opsHandler.UpdateInspectionTemplate)
+			protected.With(appmw.RequirePermission("master:manage")).Post("/inspection-templates", opsHandler.CreateInspectionTemplate)
+			protected.With(appmw.RequirePermission("master:manage")).Patch("/inspection-templates/{id}", opsHandler.UpdateInspectionTemplate)
 
 			protected.Get("/work-orders", opsHandler.ListWorkOrders)
-			protected.Post("/work-orders", opsHandler.CreateWorkOrder)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/work-orders", opsHandler.CreateWorkOrder)
 			protected.Get("/work-orders/{id}", opsHandler.GetWorkOrderDetail)
-			protected.Patch("/work-orders/{id}/status", opsHandler.UpdateWorkOrderStatus)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Patch("/work-orders/{id}/status", opsHandler.UpdateWorkOrderStatus)
 			protected.Get("/work-orders/{id}/items", opsHandler.ListWorkOrderItems)
-			protected.Post("/work-orders/{id}/items", opsHandler.CreateWorkOrderItem)
-			protected.Patch("/work-orders/{id}/items/{item_id}", opsHandler.UpdateWorkOrderItem)
-			protected.Delete("/work-orders/{id}/items/{item_id}", opsHandler.DeleteWorkOrderItem)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/work-orders/{id}/items", opsHandler.CreateWorkOrderItem)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Patch("/work-orders/{id}/items/{item_id}", opsHandler.UpdateWorkOrderItem)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Delete("/work-orders/{id}/items/{item_id}", opsHandler.DeleteWorkOrderItem)
 
 			protected.Get("/incidents", opsHandler.ListIncidents)
-			protected.Post("/incidents", opsHandler.CreateIncident)
+			protected.With(appmw.RequirePermission("incident:report")).Post("/incidents", opsHandler.CreateIncident)
 			protected.Get("/traffic-fines", opsHandler.ListTrafficFines)
-			protected.Post("/traffic-fines", opsHandler.CreateTrafficFine)
+			protected.With(appmw.RequirePermission("incident:manage")).Post("/traffic-fines", opsHandler.CreateTrafficFine)
 
 			// 10. geo: Geofences, Telemetry & Alerts
 			protected.Get("/geofences", geoHandler.ListGeofences)
-			protected.Post("/geofences", geoHandler.CreateGeofence)
+			protected.With(appmw.RequirePermission("master:manage")).Post("/geofences", geoHandler.CreateGeofence)
 			protected.Post("/telemetry/ingest", geoHandler.IngestTelemetry)
 			protected.Get("/geofence-alerts", geoHandler.ListAlerts)
 
 			// 11. aud: Read-only audit logs & CSV export
-			protected.Get("/audit-logs", audHandler.ListAuditLogs)
-			protected.Get("/audit-logs/export", audHandler.ExportAuditLogs)
+			protected.With(appmw.RequirePermission("audit:view")).Get("/audit-logs", audHandler.ListAuditLogs)
+			protected.With(appmw.RequirePermission("audit:export")).Get("/audit-logs/export", audHandler.ExportAuditLogs)
+
+			// 12. asset (EAM: Operational Asset Register, QR Stock Opname & ERP Outbox)
+			protected.With(appmw.RequirePermission("asset:view")).Get("/assets", assetHandler.ListAssets)
+			protected.With(appmw.RequirePermission("asset:manage")).Post("/assets", assetHandler.CreateAsset)
+			protected.With(appmw.RequirePermission("erp_sync:manage")).Post("/assets/sync-erp", assetHandler.SyncFromERP)
+			protected.With(appmw.RequireAnyPermission("asset:view", "opname:execute")).Get("/assets/by-qr/{qr}", assetHandler.GetAssetByQR)
+
+			protected.With(appmw.RequirePermission("opname:view")).Get("/assets/opname/sessions", assetHandler.ListOpnameSessions)
+			protected.With(appmw.RequireAnyPermission("asset:manage", "opname:execute")).Post("/assets/opname/sessions", assetHandler.CreateOpnameSession)
+			protected.With(appmw.RequirePermission("opname:view")).Get("/assets/opname/sessions/{id}", assetHandler.GetOpnameSessionDetail)
+			protected.With(appmw.RequireAnyPermission("asset:manage", "opname:execute")).Patch("/assets/opname/sessions/{id}/status", assetHandler.UpdateOpnameSessionStatus)
+			protected.With(appmw.RequirePermission("opname:execute")).Post("/assets/opname/sessions/{id}/scans", assetHandler.RecordOpnameScan)
+
+			protected.With(appmw.RequirePermission("asset:view")).Get("/assets/{id}", assetHandler.GetAsset)
+			protected.With(appmw.RequirePermission("asset:manage")).Patch("/assets/{id}", assetHandler.UpdateAsset)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("asset:manage")).Post("/assets/{id}/erp-action", assetHandler.QueueERPAction)
+
+			protected.With(appmw.RequirePermission("erp_sync:view")).Get("/erp/outbox", assetHandler.ListERPOutbox)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("erp_sync:manage")).Post("/erp/outbox", assetHandler.EnqueueERPOutbox)
+			protected.With(appmw.RequirePermission("erp_sync:manage")).Post("/erp/outbox/process", assetHandler.ProcessERPOutboxNow)
+			protected.With(appmw.RequirePermission("erp_sync:manage")).Post("/erp/outbox/{id}/replay", assetHandler.ReplayERPOutbox)
 		})
 	})
 
@@ -255,7 +286,7 @@ func main() {
 
 	serverErr := make(chan error, 1)
 	go func() {
-		log.Printf("Pool Station API v2.6.0 listening on %s (env=%s)", addr, cfg.AppEnv)
+		log.Printf("Pool Station EAM API v2.8.0 listening on %s (env=%s)", addr, cfg.AppEnv)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
@@ -278,5 +309,5 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
-	log.Println("Pool Station API stopped")
+	log.Println("Pool Station EAM API stopped")
 }

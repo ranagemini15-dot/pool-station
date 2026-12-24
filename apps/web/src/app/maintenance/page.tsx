@@ -2,7 +2,16 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  CalendarClock,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Wrench,
+} from "lucide-react";
 import {
   ApiClientError,
   createWorkOrder,
@@ -26,8 +35,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/DataTable";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { FilterToolbar } from "@/components/ui/FilterToolbar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MetricStatCard } from "@/components/ui/MetricStatCard";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
@@ -40,13 +51,18 @@ import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 function MaintenanceContent() {
   const { can } = useRole();
   const [tab, setTab] = React.useState<"wo" | "pm">("wo");
+  const [search, setSearch] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState("");
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
+
   const [workOrders, setWorkOrders] = React.useState<WorkOrder[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const [detail, setDetail] = React.useState<WorkOrderDetail | null>(null);
-  const [itemType, setItemType] = React.useState<WorkOrderItem["item_type"]>("LABOR");
+  const [itemType, setItemType] =
+    React.useState<WorkOrderItem["item_type"]>("LABOR");
   const [itemDesc, setItemDesc] = React.useState("");
   const [itemQty, setItemQty] = React.useState("1");
   const [itemCost, setItemCost] = React.useState("0");
@@ -54,7 +70,9 @@ function MaintenanceContent() {
   // Create WO state
   const [createOpen, setCreateOpen] = React.useState(false);
   const [vehId, setVehId] = React.useState("");
-  const [orderType, setOrderType] = React.useState<"PREVENTIVE" | "CORRECTIVE" | "VENDOR_SERVICE">("PREVENTIVE");
+  const [orderType, setOrderType] = React.useState<
+    "PREVENTIVE" | "CORRECTIVE" | "VENDOR_SERVICE"
+  >("PREVENTIVE");
   const [workshop, setWorkshop] = React.useState("");
   const [summary, setSummary] = React.useState("");
   const [unsafe, setUnsafe] = React.useState(false);
@@ -73,26 +91,78 @@ function MaintenanceContent() {
       ]);
       setWorkOrders(woRes.items);
       setVehicles(vehRes.items);
-      if (vehRes.items.length > 0 && !vehId) setVehId(vehRes.items[0].id);
+      if (vehRes.items.length > 0) {
+        setVehId((prev) => prev || vehRes.items[0].id);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat Work Orders.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal memuat Work Orders."
+      );
     } finally {
       setLoading(false);
     }
-  }, [vehId]);
+  }, []);
 
   React.useEffect(() => {
     loadData();
   }, [loadData]);
 
-  const vehMap = React.useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+  const vehMap = React.useMemo(
+    () => new Map(vehicles.map((v) => [v.id, v])),
+    [vehicles]
+  );
+
+  const filteredWorkOrders = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return workOrders.filter((w) => {
+      if (statusFilter && w.status !== statusFilter) return false;
+      if (!q) return true;
+      const plate = vehMap.get(w.vehicle_id)?.plate_number.toLowerCase() ?? "";
+      return (
+        plate.includes(q) ||
+        w.issue_summary.toLowerCase().includes(q) ||
+        (w.workshop_name?.toLowerCase().includes(q) ?? false) ||
+        w.order_type.toLowerCase().includes(q)
+      );
+    });
+  }, [workOrders, search, statusFilter, vehMap]);
+
+  const pmVehicles = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return vehicles.filter((v) => {
+      const due =
+        Boolean(v.next_service_km) &&
+        v.current_odometer_km >= (v.next_service_km ?? 0) - 2000;
+      if (!due) return false;
+      if (!q) return true;
+      return (
+        v.plate_number.toLowerCase().includes(q) ||
+        v.brand.toLowerCase().includes(q) ||
+        v.model.toLowerCase().includes(q)
+      );
+    });
+  }, [vehicles, search]);
+
+  const openCount = workOrders.filter((w) =>
+    ["OPEN", "IN_PROGRESS", "WAITING_PARTS"].includes(w.status)
+  ).length;
+  const totalCost = workOrders.reduce(
+    (s, w) => s + w.parts_cost + w.labor_cost,
+    0
+  );
 
   const openDetail = async (id: string) => {
     try {
       const d = await getWorkOrderDetail(id);
       setDetail(d);
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat detail Work Order.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal memuat detail Work Order."
+      );
     }
   };
 
@@ -114,7 +184,9 @@ function MaintenanceContent() {
         is_unsafe_to_drive: unsafe,
       });
       if (cfDefs.length > 0 && Object.keys(cfValues).length > 0) {
-        await upsertCustomFieldValues("WORK_ORDER", created.id, cfValues).catch(() => {});
+        await upsertCustomFieldValues("WORK_ORDER", created.id, cfValues).catch(
+          () => {}
+        );
       }
       setCreateOpen(false);
       setSummary("");
@@ -123,7 +195,11 @@ function MaintenanceContent() {
       setCfValues({});
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal membuat Work Order.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal membuat Work Order."
+      );
     } finally {
       setSaving(false);
     }
@@ -147,7 +223,11 @@ function MaintenanceContent() {
       await openDetail(detail.work_order.id);
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal menambahkan item.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal menambahkan item."
+      );
     } finally {
       setSaving(false);
     }
@@ -159,7 +239,7 @@ function MaintenanceContent() {
         id: "vehicle",
         header: "Unit",
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-bold tabular-nums">
+          <span className="font-mono text-xs font-bold text-primary tabular-nums">
             {vehMap.get(row.original.vehicle_id)?.plate_number ?? "-"}
           </span>
         ),
@@ -169,9 +249,12 @@ function MaintenanceContent() {
         header: "Ringkasan & Bengkel",
         cell: ({ row }) => (
           <div>
-            <p className="font-medium text-foreground">{row.original.issue_summary}</p>
+            <p className="font-medium text-foreground">
+              {row.original.issue_summary}
+            </p>
             <p className="text-[11px] text-muted-foreground">
-              {row.original.order_type} · {row.original.workshop_name || "Bengkel belum diisi"}
+              {row.original.order_type} ·{" "}
+              {row.original.workshop_name || "Bengkel belum diisi"}
             </p>
           </div>
         ),
@@ -181,8 +264,12 @@ function MaintenanceContent() {
         header: "Parts / Labor",
         cell: ({ row }) => (
           <div className="font-mono text-xs tabular-nums">
-            <p>Part: {formatCurrencyIDR(row.original.parts_cost)}</p>
-            <p className="text-muted-foreground">Jasa: {formatCurrencyIDR(row.original.labor_cost)}</p>
+            <p className="font-semibold text-foreground">
+              Part: {formatCurrencyIDR(row.original.parts_cost)}
+            </p>
+            <p className="text-muted-foreground">
+              Jasa: {formatCurrencyIDR(row.original.labor_cost)}
+            </p>
           </div>
         ),
       },
@@ -195,46 +282,139 @@ function MaintenanceContent() {
     [vehMap]
   );
 
-  const pmVehicles = vehicles.filter(
-    (v) => v.next_service_km && v.current_odometer_km >= v.next_service_km - 2000
-  );
-
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">
-            Work Orders & Preventive Maintenance
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Detail biaya Jasa (Labor) & Suku Cadang (Parts) serta verifikasi garansi aktif.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+      <FilterToolbar
+        title="Work Orders & PM"
+        count={tab === "wo" ? filteredWorkOrders.length : pmVehicles.length}
+        countLabel={tab === "wo" ? "tiket" : "unit"}
+        subtitle="Rincian biaya Jasa (Labor), Suku Cadang (Parts), dan pemeriksaan garansi aktif."
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Cari plat nomor, bengkel, atau ringkasan pekerjaan..."
+        onFiltersClick={tab === "wo" ? () => setFiltersOpen((o) => !o) : undefined}
+        activeFilterCount={statusFilter ? 1 : 0}
+        extraActions={
+          <Button
+            variant="outline"
+            className="h-10"
+            onClick={loadData}
+            disabled={loading}
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Muat Ulang
           </Button>
-          {can("action:manage_wo") && (
-            <Button variant="accent" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              Buat Work Order
-            </Button>
-          )}
-        </div>
+        }
+        primaryAction={
+          can("action:manage_wo")
+            ? {
+                label: "Buat Work Order",
+                icon: <Plus className="h-4 w-4" />,
+                onClick: () => setCreateOpen(true),
+              }
+            : undefined
+        }
+      >
+        {tab === "wo" && filtersOpen && (
+          <div className="max-w-xs space-y-1">
+            <Label htmlFor="wo-filter-status">Filter Status Work Order</Label>
+            <Select
+              id="wo-filter-status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="">Semua Status</option>
+              <option value="OPEN">OPEN</option>
+              <option value="IN_PROGRESS">IN_PROGRESS</option>
+              <option value="WAITING_PARTS">WAITING_PARTS</option>
+              <option value="COMPLETED">COMPLETED</option>
+              <option value="CANCELLED">CANCELLED</option>
+            </Select>
+          </div>
+        )}
+      </FilterToolbar>
+
+      {/* MedServ Vital-Style KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <MetricStatCard
+          label="Work Order Aktif"
+          value={openCount}
+          subtitle="OPEN / IN_PROGRESS / WAITING_PARTS"
+          icon={Wrench}
+          tone={openCount > 0 ? "maintenance" : "available"}
+          loading={loading}
+        />
+        <MetricStatCard
+          label="Akumulasi Biaya Servis"
+          value={formatCurrencyIDR(totalCost)}
+          subtitle="Total Parts + Labor"
+          icon={ReceiptText}
+          tone="primary"
+          loading={loading}
+        />
+        <MetricStatCard
+          label="PM Jatuh Tempo"
+          value={pmVehicles.length}
+          subtitle="Ambang <= 2.000 km sebelum servis"
+          icon={CalendarClock}
+          tone={pmVehicles.length > 0 ? "due-soon" : "available"}
+          loading={loading}
+        />
       </div>
 
-      <div className="flex gap-2 border-b border-border pb-2">
-        <Button size="sm" variant={tab === "wo" ? "default" : "ghost"} onClick={() => setTab("wo")}>
-          Work Orders ({workOrders.length})
-        </Button>
-        <Button size="sm" variant={tab === "pm" ? "default" : "ghost"} onClick={() => setTab("pm")}>
-          PM Jatuh Tempo ({pmVehicles.length})
-        </Button>
+      {/* Teal-Underlined Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto border-b border-border">
+        <button
+          type="button"
+          onClick={() => setTab("wo")}
+          className={`relative inline-flex items-center gap-2 whitespace-nowrap px-3 py-3 text-sm transition-colors ${
+            tab === "wo"
+              ? "font-semibold text-foreground"
+              : "font-medium text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span>Work Orders</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+              tab === "wo"
+                ? "bg-accent text-primary"
+                : "bg-secondary text-muted-foreground"
+            }`}
+          >
+            {workOrders.length}
+          </span>
+          {tab === "wo" && (
+            <span className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-t bg-primary" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTab("pm")}
+          className={`relative inline-flex items-center gap-2 whitespace-nowrap px-3 py-3 text-sm transition-colors ${
+            tab === "pm"
+              ? "font-semibold text-foreground"
+              : "font-medium text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span>PM Jatuh Tempo</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+              tab === "pm"
+                ? "bg-accent text-primary"
+                : "bg-secondary text-muted-foreground"
+            }`}
+          >
+            {pmVehicles.length}
+          </span>
+          {tab === "pm" && (
+            <span className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-t bg-primary" />
+          )}
+        </button>
       </div>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+        <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -243,25 +423,33 @@ function MaintenanceContent() {
       {tab === "wo" ? (
         <DataTable
           columns={columns}
-          data={workOrders}
+          data={filteredWorkOrders}
           loading={loading}
           emptyMessage="Belum ada Work Order terdaftar."
           onRowClick={(wo) => openDetail(wo.id)}
         />
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {pmVehicles.length === 0 ? (
-            <Card className="col-span-2 p-8 text-center text-sm text-muted-foreground">
+            <Card className="col-span-full p-10 text-center text-sm text-muted-foreground">
               Seluruh unit masih berada di bawah ambang servis berkala berikutnya.
             </Card>
           ) : (
             pmVehicles.map((v) => (
-              <Card key={v.id} className="p-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="font-mono text-sm font-bold tabular-nums">{v.plate_number}</p>
-                  <p className="text-xs text-muted-foreground">{v.brand} {v.model}</p>
-                  <p className="text-xs tabular-nums">
-                    Odo: {formatNumberID(v.current_odometer_km)} / Next: {formatNumberID(v.next_service_km ?? 0)} km
+              <Card
+                key={v.id}
+                className="flex items-center justify-between gap-3 p-4 transition-shadow hover:shadow-row-hover"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-mono text-sm font-bold text-primary tabular-nums">
+                    {v.plate_number}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {v.brand} {v.model}
+                  </p>
+                  <p className="text-xs text-foreground tabular-nums">
+                    Odo: {formatNumberID(v.current_odometer_km)} / Next:{" "}
+                    {formatNumberID(v.next_service_km ?? 0)} km
                   </p>
                 </div>
                 <StatusBadge status="DUE_SOON" label="Perlu Servis" />
@@ -275,88 +463,130 @@ function MaintenanceContent() {
       <DrawerModal
         open={Boolean(detail)}
         onClose={() => setDetail(null)}
-        title={detail ? `Work Order · ${vehMap.get(detail.work_order.vehicle_id)?.plate_number ?? ""}` : ""}
+        title={
+          detail
+            ? `Work Order · ${vehMap.get(detail.work_order.vehicle_id)?.plate_number ?? ""}`
+            : ""
+        }
         description={detail?.work_order.issue_summary}
         size="xl"
       >
         {detail && (
           <div className="space-y-5 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <StatusBadge status={detail.work_order.status} />
-              {can("action:manage_wo") && (
-                <div className="flex items-center gap-2">
-                  <Select
-                    className="h-8 w-44 text-xs"
-                    value={detail.work_order.status}
-                    onChange={async (e) => {
-                      await updateWorkOrderStatus(detail.work_order.id, { status: e.target.value });
-                      await openDetail(detail.work_order.id);
-                      await loadData();
-                    }}
-                  >
-                    <option value="OPEN">OPEN</option>
-                    <option value="IN_PROGRESS">IN_PROGRESS</option>
-                    <option value="WAITING_PARTS">WAITING_PARTS</option>
-                    <option value="COMPLETED">COMPLETED</option>
-                    <option value="CANCELLED">CANCELLED</option>
-                  </Select>
+            {/* Deep Teal Banner */}
+            <div className="rounded-xl bg-primary p-4 text-primary-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="font-mono text-xs text-primary-foreground/80">
+                    {detail.work_order.order_type} ·{" "}
+                    {detail.work_order.workshop_name || "Bengkel belum diisi"}
+                  </p>
+                  <p className="font-heading text-lg font-bold">
+                    {vehMap.get(detail.work_order.vehicle_id)?.plate_number ?? "-"}{" "}
+                    — {detail.work_order.issue_summary}
+                  </p>
                 </div>
-              )}
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-card px-1 py-0.5">
+                    <StatusBadge status={detail.work_order.status} />
+                  </span>
+                  {can("action:manage_wo") && (
+                    <Select
+                      className="h-8 w-40 border-primary-foreground/40 bg-card text-xs text-foreground"
+                      value={detail.work_order.status}
+                      onChange={async (e) => {
+                        await updateWorkOrderStatus(detail.work_order.id, {
+                          status: e.target.value,
+                        });
+                        await openDetail(detail.work_order.id);
+                        await loadData();
+                      }}
+                    >
+                      <option value="OPEN">OPEN</option>
+                      <option value="IN_PROGRESS">IN_PROGRESS</option>
+                      <option value="WAITING_PARTS">WAITING_PARTS</option>
+                      <option value="COMPLETED">COMPLETED</option>
+                      <option value="CANCELLED">CANCELLED</option>
+                    </Select>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-5 border-t border-primary-foreground/20 pt-2.5 text-xs tabular-nums">
+                <span>
+                  Parts:{" "}
+                  <strong>{formatCurrencyIDR(detail.work_order.parts_cost)}</strong>
+                </span>
+                <span>
+                  Labor:{" "}
+                  <strong>{formatCurrencyIDR(detail.work_order.labor_cost)}</strong>
+                </span>
+              </div>
             </div>
 
             {detail.active_warranties.length > 0 && (
-              <div className="rounded-md border border-status-available/40 bg-status-available-soft p-3 text-xs space-y-1">
+              <div className="space-y-1 rounded-xl border border-status-available/40 bg-status-available-soft p-3.5 text-xs">
                 <p className="inline-flex items-center gap-1.5 font-semibold text-status-available">
                   <ShieldCheck className="h-4 w-4" />
                   Masih Dalam Garansi — Klaim Dealer/Vendor
                 </p>
                 {detail.active_warranties.map((w) => (
-                  <p key={w.id}>
-                    {w.coverage_type} · {w.component_category} ({w.provider_name}) s.d. {w.valid_until_date}
+                  <p key={w.id} className="text-foreground">
+                    {w.coverage_type} · {w.component_category} ({w.provider_name})
+                    s.d. {w.valid_until_date}
                   </p>
                 ))}
               </div>
             )}
 
-            <div className="overflow-hidden rounded-lg border border-border">
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
               <table className="w-full text-xs">
-                <thead className="bg-secondary text-muted-foreground uppercase">
+                <thead className="border-b border-border bg-muted text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2 text-left">Tipe</th>
-                    <th className="px-3 py-2 text-left">Deskripsi</th>
-                    <th className="px-3 py-2 text-right">Qty</th>
-                    <th className="px-3 py-2 text-right">Harga</th>
-                    <th className="px-3 py-2 text-right">Subtotal</th>
-                    <th className="px-3 py-2" />
+                    <th className="px-4 py-2.5 text-left font-medium">Tipe</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Deskripsi</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Qty</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Harga</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Subtotal</th>
+                    <th className="px-4 py-2.5" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {detail.items.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-5 text-center text-muted-foreground">
+                      <td
+                        colSpan={6}
+                        className="px-4 py-6 text-center text-muted-foreground"
+                      >
                         Belum ada line item jasa/sparepart.
                       </td>
                     </tr>
                   ) : (
                     detail.items.map((it) => (
-                      <tr key={it.id}>
-                        <td className="px-3 py-2 font-mono font-semibold">{it.item_type}</td>
-                        <td className="px-3 py-2">{it.description}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">{it.qty}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      <tr key={it.id} className="hover:bg-muted/50">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-primary">
+                          {it.item_type}
+                        </td>
+                        <td className="px-4 py-2.5">{it.description}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">
+                          {it.qty}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                           {formatCurrencyIDR(it.unit_cost)}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums">
+                        <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums">
                           {formatCurrencyIDR(it.subtotal)}
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-4 py-2.5 text-right">
                           {can("action:manage_wo") && (
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-6 w-6"
+                              className="h-7 w-7"
                               onClick={async () => {
-                                await deleteWorkOrderItem(detail.work_order.id, it.id);
+                                await deleteWorkOrderItem(
+                                  detail.work_order.id,
+                                  it.id
+                                );
                                 await openDetail(detail.work_order.id);
                                 await loadData();
                               }}
@@ -373,9 +603,18 @@ function MaintenanceContent() {
             </div>
 
             {can("action:manage_wo") && (
-              <form onSubmit={handleAddItem} className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-secondary/30 p-3 sm:grid-cols-12">
+              <form
+                onSubmit={handleAddItem}
+                className="grid grid-cols-1 gap-2 rounded-xl border border-border bg-muted p-3 sm:grid-cols-12"
+              >
                 <div className="sm:col-span-2">
-                  <Select value={itemType} onChange={(e) => setItemType(e.target.value as WorkOrderItem["item_type"])} className="h-8 text-xs">
+                  <Select
+                    value={itemType}
+                    onChange={(e) =>
+                      setItemType(e.target.value as WorkOrderItem["item_type"])
+                    }
+                    className="h-9 text-xs"
+                  >
                     <option value="LABOR">LABOR</option>
                     <option value="PART">PART</option>
                     <option value="SUBLET">SUBLET</option>
@@ -384,16 +623,43 @@ function MaintenanceContent() {
                   </Select>
                 </div>
                 <div className="sm:col-span-4">
-                  <Input placeholder="Deskripsi item..." value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} className="h-8 text-xs" required />
+                  <Input
+                    placeholder="Deskripsi item..."
+                    value={itemDesc}
+                    onChange={(e) => setItemDesc(e.target.value)}
+                    className="h-9 text-xs"
+                    required
+                  />
                 </div>
                 <div className="sm:col-span-2">
-                  <Input type="number" step="0.1" placeholder="Qty" value={itemQty} onChange={(e) => setItemQty(e.target.value)} className="h-8 text-xs tabular-nums" required />
+                  <Input
+                    type="number"
+                    step="0.1"
+                    placeholder="Qty"
+                    value={itemQty}
+                    onChange={(e) => setItemQty(e.target.value)}
+                    className="h-9 text-xs tabular-nums"
+                    required
+                  />
                 </div>
                 <div className="sm:col-span-2">
-                  <Input type="number" placeholder="Biaya" value={itemCost} onChange={(e) => setItemCost(e.target.value)} className="h-8 text-xs tabular-nums" required />
+                  <Input
+                    type="number"
+                    placeholder="Biaya"
+                    value={itemCost}
+                    onChange={(e) => setItemCost(e.target.value)}
+                    className="h-9 text-xs tabular-nums"
+                    required
+                  />
                 </div>
                 <div className="sm:col-span-2">
-                  <Button type="submit" size="sm" variant="accent" className="h-8 w-full text-xs" disabled={saving}>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="accent"
+                    className="h-9 w-full text-xs"
+                    disabled={saving}
+                  >
                     Tambah
                   </Button>
                 </div>
@@ -411,26 +677,50 @@ function MaintenanceContent() {
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Batal</Button>
-            <Button variant="accent" form="create-wo-form" type="submit" disabled={saving}>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              Batal
+            </Button>
+            <Button
+              variant="accent"
+              form="create-wo-form"
+              type="submit"
+              disabled={saving}
+            >
               {saving ? "Menyimpan..." : "Simpan Work Order"}
             </Button>
           </>
         }
       >
         <form id="create-wo-form" onSubmit={handleCreateWO} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="wo-veh">Kendaraan</Label>
-              <Select id="wo-veh" value={vehId} onChange={(e) => setVehId(e.target.value)}>
+              <Select
+                id="wo-veh"
+                value={vehId}
+                onChange={(e) => setVehId(e.target.value)}
+              >
                 {vehicles.map((v) => (
-                  <option key={v.id} value={v.id}>{v.plate_number} — {v.model}</option>
+                  <option key={v.id} value={v.id}>
+                    {v.plate_number} — {v.model}
+                  </option>
                 ))}
               </Select>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="wo-type">Tipe</Label>
-              <Select id="wo-type" value={orderType} onChange={(e) => setOrderType(e.target.value as "PREVENTIVE" | "CORRECTIVE" | "VENDOR_SERVICE")}>
+              <Select
+                id="wo-type"
+                value={orderType}
+                onChange={(e) =>
+                  setOrderType(
+                    e.target.value as
+                      | "PREVENTIVE"
+                      | "CORRECTIVE"
+                      | "VENDOR_SERVICE"
+                  )
+                }
+              >
                 <option value="PREVENTIVE">PREVENTIVE</option>
                 <option value="CORRECTIVE">CORRECTIVE</option>
                 <option value="VENDOR_SERVICE">VENDOR_SERVICE</option>
@@ -439,14 +729,28 @@ function MaintenanceContent() {
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="wo-shop">Nama Bengkel</Label>
-            <Input id="wo-shop" value={workshop} onChange={(e) => setWorkshop(e.target.value)} />
+            <Input
+              id="wo-shop"
+              value={workshop}
+              onChange={(e) => setWorkshop(e.target.value)}
+            />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="wo-sum">Ringkasan Pekerjaan</Label>
-            <Textarea id="wo-sum" value={summary} onChange={(e) => setSummary(e.target.value)} required />
+            <Textarea
+              id="wo-sum"
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              required
+            />
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-medium text-status-overdue cursor-pointer">
-            <input type="checkbox" checked={unsafe} onChange={(e) => setUnsafe(e.target.checked)} className="h-4 w-4 accent-primary" />
+            <input
+              type="checkbox"
+              checked={unsafe}
+              onChange={(e) => setUnsafe(e.target.checked)}
+              className="h-4 w-4 accent-primary"
+            />
             Unsafe to Drive (kunci unit otomatis ke MAINTENANCE)
           </label>
           <DynamicFieldRenderer

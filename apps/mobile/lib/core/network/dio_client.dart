@@ -5,8 +5,8 @@ import '../config/app_config.dart';
 import '../state/session_provider.dart';
 import 'api_error.dart';
 
-/// Shared Dio HTTP client injecting Pool Station multi-tenant headers and
-/// parsing `ApiError` responses from `docs/openapi.yaml`.
+/// Shared Dio HTTP client supporting Bearer JWT (when accessToken is present)
+/// with fallback to development headers (restricted to development on backend).
 final dioProvider = Provider<Dio>((ref) {
   final dio = Dio(
     BaseOptions(
@@ -27,8 +27,17 @@ final dioProvider = Provider<Dio>((ref) {
         final session = ref.read(sessionProvider);
         options.headers['X-Tenant-ID'] = AppConfig.tenantId;
         options.headers['X-Platform'] = AppConfig.platform;
-        options.headers['X-User-ID'] = session.userId;
-        options.headers['X-User-Role'] = session.role.apiValue;
+
+        final token = session.accessToken?.trim();
+        if (token != null && token.isNotEmpty) {
+          options.headers['Authorization'] = 'Bearer $token';
+          options.headers.remove('X-User-ID');
+          options.headers.remove('X-User-Role');
+        } else {
+          options.headers.remove('Authorization');
+          options.headers['X-User-ID'] = session.userId;
+          options.headers['X-User-Role'] = session.role.apiValue;
+        }
         handler.next(options);
       },
       onError: (err, handler) {

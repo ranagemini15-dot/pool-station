@@ -1,8 +1,7 @@
 /**
  * Centralized Design Tokens & Semantic Status Mapping for Pool Station (Web).
- * Follows docs/DESIGN.md strictly.
+ * Follows docs/DESIGN.md v2.7 (MedServ Deep Teal Enterprise Edition).
  * Hex values are ONLY declared here and mirrored as HSL CSS variables in globals.css.
- * Feature pages and components MUST NOT contain hardcoded hex colors.
  */
 
 export const DESIGN_TOKENS = {
@@ -22,27 +21,32 @@ export const DESIGN_TOKENS = {
   radius: {
     md: "6px",
     lg: "8px",
+    xl: "12px",
     pill: "9999px",
   },
   neutrals: {
-    bgCanvas: "#F8FAFC",
+    bgCanvas: "#F6F9FA",
     bgSurface: "#FFFFFF",
-    bgSubtle: "#F1F5F9",
-    borderDefault: "#E2E8F0",
+    bgSubtle: "#F8FAFB",
+    borderDefault: "#E2ECEF",
     textPrimary: "#0F172A",
     textSecondary: "#475569",
-    textMuted: "#94A3B8",
-    brandPrimary: "#1E293B",
-    brandAccent: "#2563EB",
+    textMuted: "#8DA0B5",
+    brandPrimary: "#0E7C86",
+    brandPrimaryHover: "#0B666F",
+    brandTint: "#EDF7F8",
+    brandAccent: "#0E7C86",
+    actionDecline: "#E34F26",
+    tooltipDark: "#111827",
   },
   semanticColors: {
-    AVAILABLE: "#10B981",
+    AVAILABLE: "#16A34A",
     DUE_SOON: "#F59E0B",
-    BOOKED: "#3B82F6",
-    IN_USE: "#3B82F6",
+    BOOKED: "#2563EB",
+    IN_USE: "#2563EB",
     MAINTENANCE: "#F97316",
-    OVERDUE: "#EF4444",
-    ALERT: "#EF4444",
+    OVERDUE: "#DC2626",
+    ALERT: "#DC2626",
     OUT_OF_SERVICE: "#64748B",
   },
 } as const;
@@ -119,84 +123,35 @@ const TONE_CLASSES: Record<
 };
 
 export const STATUS_META: Record<string, StatusMeta> = {
-  // Vehicle statuses
   AVAILABLE: { label: "Tersedia", tone: "available", ...TONE_CLASSES.available },
   DUE_SOON: { label: "Due Soon", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
   BOOKED: { label: "Dipesan", tone: "booked", ...TONE_CLASSES.booked },
-  IN_USE: { label: "IN_USE", tone: "booked", ...TONE_CLASSES.booked },
-  MAINTENANCE: {
-    label: "Maintenance",
-    tone: "maintenance",
-    ...TONE_CLASSES.maintenance,
-  },
+  IN_USE: { label: "Digunakan", tone: "booked", ...TONE_CLASSES.booked },
+  MAINTENANCE: { label: "Maintenance", tone: "maintenance", ...TONE_CLASSES.maintenance },
   OVERDUE: { label: "Overdue", tone: "overdue", ...TONE_CLASSES.overdue },
-  OUT_OF_SERVICE: {
-    label: "Nonaktif",
-    tone: "out-of-service",
-    ...TONE_CLASSES["out-of-service"],
-  },
-  REPLACEMENT: {
-    label: "REPLACEMENT",
-    tone: "due-soon",
-    ...TONE_CLASSES["due-soon"],
-  },
+  OUT_OF_SERVICE: { label: "Nonaktif", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
+  REPLACEMENT: { label: "Unit Pengganti", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
 
-  // Booking statuses
-  DRAFT: {
-    label: "Draft",
-    tone: "out-of-service",
-    ...TONE_CLASSES["out-of-service"],
-  },
-  PENDING_APPROVAL: {
-    label: "Menunggu Approval",
-    tone: "due-soon",
-    ...TONE_CLASSES["due-soon"],
-  },
+  DRAFT: { label: "Draft", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
+  PENDING_APPROVAL: { label: "Menunggu Approval", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
   APPROVED: { label: "Disetujui", tone: "booked", ...TONE_CLASSES.booked },
   REJECTED: { label: "Ditolak", tone: "overdue", ...TONE_CLASSES.overdue },
   CHECKED_OUT: { label: "Sedang Jalan", tone: "booked", ...TONE_CLASSES.booked },
   CHECKED_IN: { label: "Kembali", tone: "available", ...TONE_CLASSES.available },
   COMPLETED: { label: "Selesai", tone: "available", ...TONE_CLASSES.available },
-  CANCELLED: {
-    label: "Dibatalkan",
-    tone: "out-of-service",
-    ...TONE_CLASSES["out-of-service"],
-  },
-  AUTO_RELEASED: {
-    label: "Rilis Otomatis",
-    tone: "maintenance",
-    ...TONE_CLASSES.maintenance,
-  },
+  CANCELLED: { label: "Dibatalkan", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
+  AUTO_RELEASED: { label: "Rilis Otomatis", tone: "maintenance", ...TONE_CLASSES.maintenance },
 
-  // Work order statuses
   OPEN: { label: "Terbuka", tone: "maintenance", ...TONE_CLASSES.maintenance },
-  IN_PROGRESS: {
-    label: "Dikerjakan",
-    tone: "due-soon",
-    ...TONE_CLASSES["due-soon"],
-  },
-  WAITING_PARTS: {
-    label: "Tunggu Part",
-    tone: "due-soon",
-    ...TONE_CLASSES["due-soon"],
-  },
+  IN_PROGRESS: { label: "Dikerjakan", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
+  WAITING_PARTS: { label: "Tunggu Part", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
 
-  // Ownership types
   OWNED: { label: "OWNED", tone: "available", ...TONE_CLASSES.available },
   RENTED: { label: "RENTED", tone: "booked", ...TONE_CLASSES.booked },
 
-  // Employee & driver schedules
   ACTIVE: { label: "Aktif", tone: "available", ...TONE_CLASSES.available },
-  RESIGNED: {
-    label: "Resign",
-    tone: "out-of-service",
-    ...TONE_CLASSES["out-of-service"],
-  },
-  INACTIVE: {
-    label: "Nonaktif",
-    tone: "out-of-service",
-    ...TONE_CLASSES["out-of-service"],
-  },
+  RESIGNED: { label: "Resign", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
+  INACTIVE: { label: "Nonaktif", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
   SUSPENDED: { label: "Suspend", tone: "overdue", ...TONE_CLASSES.overdue },
   SHIFT: { label: "SHIFT", tone: "available", ...TONE_CLASSES.available },
   LEAVE: { label: "CUTI", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
@@ -205,12 +160,10 @@ export const STATUS_META: Record<string, StatusMeta> = {
   OFF: { label: "OFF", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
   EXPIRED: { label: "Kadaluarsa", tone: "overdue", ...TONE_CLASSES.overdue },
 
-  // Alert types
   EXIT_ZONE: { label: "Keluar Zona", tone: "overdue", ...TONE_CLASSES.overdue },
   AFTER_HOURS: { label: "Luar Jam Kerja", tone: "overdue", ...TONE_CLASSES.overdue },
   ALERT: { label: "Alert", tone: "overdue", ...TONE_CLASSES.overdue },
 
-  // Issue priorities & statuses (Wave 1)
   CRITICAL: { label: "CRITICAL", tone: "overdue", ...TONE_CLASSES.overdue },
   HIGH: { label: "HIGH", tone: "maintenance", ...TONE_CLASSES.maintenance },
   MEDIUM: { label: "MEDIUM", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
@@ -221,7 +174,6 @@ export const STATUS_META: Record<string, StatusMeta> = {
   CLOSED: { label: "Ditutup", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
   WONT_FIX: { label: "Tidak Diperbaiki", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
 
-  // Integrations & Webhooks
   CONNECTED: { label: "Terhubung", tone: "available", ...TONE_CLASSES.available },
   SUCCESS: { label: "Sukses", tone: "available", ...TONE_CLASSES.available },
   PARTIAL: { label: "Sebagian", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
@@ -233,7 +185,6 @@ export const STATUS_META: Record<string, StatusMeta> = {
   INBOUND: { label: "INBOUND", tone: "booked", ...TONE_CLASSES.booked },
   OUTBOUND: { label: "OUTBOUND", tone: "available", ...TONE_CLASSES.available },
 
-  // Incidents & E-TLE
   PAID: { label: "Lunas", tone: "available", ...TONE_CLASSES.available },
   UNPAID: { label: "Belum Bayar", tone: "overdue", ...TONE_CLASSES.overdue },
   DISPUTED: { label: "Sengketa", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
@@ -242,7 +193,6 @@ export const STATUS_META: Record<string, StatusMeta> = {
   DAMAGE: { label: "Kerusakan", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
   THEFT: { label: "Kehilangan", tone: "overdue", ...TONE_CLASSES.overdue },
 
-  // Sessions & Kiosk
   KIOSK_DEVICE: { label: "KIOSK", tone: "booked", ...TONE_CLASSES.booked },
   WEB: { label: "WEB", tone: "available", ...TONE_CLASSES.available },
   MOBILE: { label: "MOBILE", tone: "due-soon", ...TONE_CLASSES["due-soon"] },

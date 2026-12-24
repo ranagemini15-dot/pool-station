@@ -1,55 +1,208 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/rbac_models.dart';
+
 enum AppRole {
-  user('USER', 'Karyawan'),
-  driver('DRIVER', 'Supir'),
-  security('SECURITY', 'Security Pool'),
+  superAdmin('SUPER_ADMIN', 'Super Admin / IT'),
+  adminGa('ADMIN_GA', 'Admin / GA'),
   approver('APPROVER', 'Atasan / Approver'),
-  adminGa('ADMIN_GA', 'Admin / GA');
+  security('SECURITY', 'Security Pool'),
+  driver('DRIVER', 'Supir'),
+  user('USER', 'Karyawan');
 
   const AppRole(this.apiValue, this.displayName);
 
   final String apiValue;
   final String displayName;
+
+  static AppRole? tryParse(String? raw) {
+    final normalized = (raw ?? '').trim().toUpperCase();
+    for (final role in AppRole.values) {
+      if (role.apiValue == normalized) return role;
+    }
+    return null;
+  }
 }
+
+/// Fallback kanonik selaras migrasi 000007 (RBAC) + 000009 (6 izin EAM & ERP Bridge).
+/// Dipakai hanya saat endpoint GET /api/v1/auth/me belum terhubung / offline.
+const Map<AppRole, List<String>> kFallbackRolePermissions = {
+  AppRole.superAdmin: ['*'],
+  AppRole.adminGa: [
+    'dashboard:view', 'board:view', 'board:kiosk', 'map:view',
+    'booking:view', 'booking:create', 'booking:create_on_behalf',
+    'booking:approve', 'booking:dispatch', 'booking:swap_vehicle',
+    'booking:cancel', 'booking:override',
+    'handover:view', 'handover:execute',
+    'driver:view', 'driver:manage',
+    'asset:view', 'asset:manage', 'opname:view', 'opname:execute', 'erp_sync:view',
+    'fleet:view', 'fleet:manage', 'vendor:view', 'vendor:manage',
+    'issue:view', 'issue:report', 'issue:manage',
+    'maintenance:view', 'maintenance:manage',
+    'incident:view', 'incident:report', 'incident:manage',
+    'fuel:view', 'fuel:manage', 'expense:view', 'expense:manage', 'report:view',
+    'master:view', 'master:manage',
+    'users:view', 'users:manage', 'delegation:manage_self',
+    'integration:view', 'webhook:view', 'custom_field:view',
+    'audit:view', 'pii:view',
+  ],
+  AppRole.approver: [
+    'dashboard:view', 'board:view', 'map:view',
+    'booking:view', 'booking:create', 'booking:approve', 'booking:cancel',
+    'driver:view', 'asset:view', 'opname:view', 'fleet:view', 'vendor:view',
+    'issue:view', 'issue:report', 'maintenance:view',
+    'incident:view', 'incident:report',
+    'fuel:view', 'expense:view', 'report:view',
+    'master:view', 'users:view', 'delegation:manage_self',
+    'audit:view', 'pii:view',
+  ],
+  AppRole.security: [
+    'dashboard:view', 'board:view', 'board:kiosk', 'map:view',
+    'booking:view', 'handover:view', 'handover:execute',
+    'asset:view', 'opname:view', 'opname:execute',
+    'fleet:view', 'issue:view', 'issue:report', 'maintenance:view',
+    'incident:view', 'incident:report', 'pii:view',
+  ],
+  AppRole.driver: [
+    'dashboard:view', 'board:view', 'booking:view',
+    'handover:view', 'handover:execute', 'driver:view',
+    'issue:report', 'fuel:manage', 'expense:manage', 'incident:report',
+  ],
+  AppRole.user: [
+    'dashboard:view', 'board:view',
+    'booking:view', 'booking:create', 'booking:cancel',
+    'issue:report', 'incident:report',
+  ],
+};
 
 class UserSession {
   const UserSession({
     required this.userId,
     required this.fullName,
     required this.role,
+    this.accessToken,
+    this.roles = const [],
+    this.effectivePermissions,
+    this.deniedPermissions = const [],
+    this.permVersion = 1,
+    this.scopes = const [],
+    this.activeDelegationsCount = 0,
+    this.authSource = 'fallback',
   });
 
   final String userId;
   final String fullName;
   final AppRole role;
+  final String? accessToken;
+  final List<String> roles;
+  final List<String>? effectivePermissions;
+  final List<String> deniedPermissions;
+  final int permVersion;
+  final List<UserScopeModel> scopes;
+  final int activeDelegationsCount;
+  final String authSource;
+
+  List<String> get activeRoles =>
+      roles.isNotEmpty ? roles : <String>[role.apiValue];
+
+  bool get isSyncedFromBackend => authSource == 'backend';
+
+  bool get isSuperAdmin =>
+      role == AppRole.superAdmin ||
+      activeRoles.any((r) => r.toUpperCase() == 'SUPER_ADMIN');
+
+  /// Evaluasi izin kanonik (Explicit Deny > Allow), identik dengan middleware Go & Web.
+  bool hasPermission(String code) {
+    if (isSuperAdmin) return true;
+    final target = code.trim().toLowerCase();
+    if (target.isEmpty) return true;
+
+    for (final d in deniedPermissions) {
+      if (d.trim().toLowerCase() == target) return false;
+    }
+
+    final list = effectivePermissions ??
+        kFallbackRolePermissions[role] ??
+        const <String>[];
+    for (final p in list) {
+      final pl = p.trim().toLowerCase();
+      if (pl == '*' || pl == target) return true;
+    }
+    return false;
+  }
+
+  bool hasAnyPermission(List<String> codes) {
+    if (codes.isEmpty) return true;
+    for (final code in codes) {
+      if (hasPermission(code)) return true;
+    }
+    return false;
+  }
+
+  UserSession copyWith({
+    String? userId,
+    String? fullName,
+    AppRole? role,
+    String? accessToken,
+    bool clearAccessToken = false,
+    List<String>? roles,
+    List<String>? effectivePermissions,
+    bool clearEffectivePermissions = false,
+    List<String>? deniedPermissions,
+    int? permVersion,
+    List<UserScopeModel>? scopes,
+    int? activeDelegationsCount,
+    String? authSource,
+  }) {
+    return UserSession(
+      userId: userId ?? this.userId,
+      fullName: fullName ?? this.fullName,
+      role: role ?? this.role,
+      accessToken: clearAccessToken ? null : (accessToken ?? this.accessToken),
+      roles: roles ?? this.roles,
+      effectivePermissions: clearEffectivePermissions
+          ? null
+          : (effectivePermissions ?? this.effectivePermissions),
+      deniedPermissions: deniedPermissions ?? this.deniedPermissions,
+      permVersion: permVersion ?? this.permVersion,
+      scopes: scopes ?? this.scopes,
+      activeDelegationsCount:
+          activeDelegationsCount ?? this.activeDelegationsCount,
+      authSource: authSource ?? this.authSource,
+    );
+  }
 }
 
 const Map<AppRole, UserSession> kSeedSessions = {
-  AppRole.user: UserSession(
-    userId: '33333333-3333-3333-3333-333333333305',
-    fullName: 'Siti Rahma',
-    role: AppRole.user,
+  AppRole.superAdmin: UserSession(
+    userId: '33333333-3333-3333-3333-333333333301',
+    fullName: 'Rana Admin',
+    role: AppRole.superAdmin,
   ),
-  AppRole.driver: UserSession(
-    userId: '33333333-3333-3333-3333-333333333306',
-    fullName: 'Asep Supriatna',
-    role: AppRole.driver,
-  ),
-  AppRole.security: UserSession(
-    userId: '33333333-3333-3333-3333-333333333304',
-    fullName: 'Dadan Security',
-    role: AppRole.security,
+  AppRole.adminGa: UserSession(
+    userId: '33333333-3333-3333-3333-333333333302',
+    fullName: 'Budi Santoso',
+    role: AppRole.adminGa,
   ),
   AppRole.approver: UserSession(
     userId: '33333333-3333-3333-3333-333333333303',
     fullName: 'Dewi Kartika',
     role: AppRole.approver,
   ),
-  AppRole.adminGa: UserSession(
-    userId: '33333333-3333-3333-3333-333333333302',
-    fullName: 'Budi Santoso',
-    role: AppRole.adminGa,
+  AppRole.security: UserSession(
+    userId: '33333333-3333-3333-3333-333333333304',
+    fullName: 'Dadan Security',
+    role: AppRole.security,
+  ),
+  AppRole.driver: UserSession(
+    userId: '33333333-3333-3333-3333-333333333306',
+    fullName: 'Asep Supriatna',
+    role: AppRole.driver,
+  ),
+  AppRole.user: UserSession(
+    userId: '33333333-3333-3333-3333-333333333305',
+    fullName: 'Siti Rahma',
+    role: AppRole.user,
   ),
 };
 
@@ -60,8 +213,48 @@ class SessionNotifier extends Notifier<UserSession> {
   void switchRole(AppRole role) {
     state = kSeedSessions[role]!;
   }
+
+  void applyAuthMe(AuthMeModel me) {
+    if (me.userId.isNotEmpty && me.userId != state.userId) return;
+
+    final matchedRole = AppRole.tryParse(me.primaryRole) ?? state.role;
+    state = state.copyWith(
+      fullName: me.fullName.isNotEmpty ? me.fullName : state.fullName,
+      role: matchedRole,
+      roles: me.roles.isNotEmpty ? me.roles : <String>[matchedRole.apiValue],
+      effectivePermissions: me.permissions,
+      deniedPermissions: me.deniedPermissions,
+      permVersion: me.permVersion,
+      scopes: me.scopes,
+      activeDelegationsCount: me.activeDelegationsCount,
+      authSource: 'backend',
+    );
+  }
+
+  void markFallback() {
+    state = state.copyWith(
+      clearEffectivePermissions: true,
+      deniedPermissions: const [],
+      scopes: const [],
+      activeDelegationsCount: 0,
+      authSource: 'fallback',
+    );
+  }
+
+  void setAccessToken(String? token) {
+    final clean = token?.trim();
+    if (clean == null || clean.isEmpty) {
+      state = state.copyWith(clearAccessToken: true);
+    } else {
+      state = state.copyWith(accessToken: clean);
+    }
+  }
 }
 
 final sessionProvider = NotifierProvider<SessionNotifier, UserSession>(
   SessionNotifier.new,
 );
+
+final canPermissionProvider = Provider.family<bool, String>((ref, code) {
+  return ref.watch(sessionProvider).hasPermission(code);
+});

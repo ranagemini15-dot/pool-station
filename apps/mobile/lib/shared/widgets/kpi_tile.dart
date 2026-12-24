@@ -11,6 +11,7 @@ class KpiTile extends StatelessWidget {
     required this.icon,
     this.accentColor = AppTokens.primary,
     this.accentBackground = AppTokens.primarySoft,
+    this.subtitle,
   });
 
   final String label;
@@ -18,47 +19,65 @@ class KpiTile extends StatelessWidget {
   final IconData icon;
   final Color accentColor;
   final Color accentBackground;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
     return AppCard(
       padding: const EdgeInsets.all(AppTokens.s3),
-      child: Row(
+      elevated: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: accentBackground,
-              borderRadius: BorderRadius.circular(AppTokens.rSm),
-            ),
-            child: Icon(icon, color: accentColor, size: 20),
-          ),
-          const SizedBox(width: AppTokens.s3),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  value,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppTokens.textPrimary,
-                  ),
+          Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: accentBackground,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
                 ),
-                Text(
+                child: Icon(icon, color: accentColor, size: 17),
+              ),
+              const SizedBox(width: AppTokens.s2),
+              Expanded(
+                child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
                     color: AppTokens.textSecondary,
                   ),
                 ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.s2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              color: accentColor,
+              letterSpacing: -0.3,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+          if (subtitle != null && subtitle!.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppTokens.textMuted,
+              ),
+            ),
+          ],
         ],
       ),
     );

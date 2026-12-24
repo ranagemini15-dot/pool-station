@@ -4,60 +4,68 @@
 
 @layer base {
   :root {
-    /* Neutral & Surface Palette — docs/DESIGN.md Section 2A */
-    --background: 210 40% 98%;          /* #F8FAFC Slate 50 (bg-canvas) */
-    --foreground: 222 47% 11%;          /* #0F172A Slate 900 (text-primary) */
+    /* MedServ Deep Teal Enterprise Palette — docs/DESIGN.md v2.7 */
+    --background: 195 25% 97%;            /* #F6F9FA Clean Clinical Canvas */
+    --foreground: 222 47% 11%;            /* #0F172A Text Primary */
 
-    --card: 0 0% 100%;                  /* #FFFFFF (bg-surface) */
+    --card: 0 0% 100%;                    /* #FFFFFF Pure Surface */
     --card-foreground: 222 47% 11%;
 
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
 
-    --primary: 217 33% 17%;             /* #1E293B Slate 800 (brand-primary) */
+    --primary: 185 81% 29%;               /* #0E7C86 Brand Deep Teal */
     --primary-foreground: 0 0% 100%;
 
-    --brand-accent: 221 83% 53%;        /* #2563EB Blue 600 (brand-accent) */
+    --brand-primary-hover: 185 82% 24%;   /* #0B666F Deep Teal Hover */
+    --brand-tint: 188 48% 95%;            /* #EDF7F8 Soft Ice Teal Active */
+
+    --brand-accent: 185 81% 29%;          /* #0E7C86 Unified CTA Primary */
     --brand-accent-foreground: 0 0% 100%;
 
-    --secondary: 210 40% 96%;           /* #F1F5F9 Slate 100 (bg-subtle) */
+    --action-decline: 13 78% 52%;         /* #E34F26 Coral Decline / Dot */
+    --action-decline-soft: 14 100% 97%;   /* #FFF5F2 Decline Hover Tint */
+
+    --tooltip-dark: 221 39% 11%;          /* #111827 Chart Tooltip Dark */
+
+    --secondary: 195 22% 96%;             /* #F1F5F7 Subtle Surface */
     --secondary-foreground: 222 47% 11%;
 
-    --muted: 210 40% 96%;               /* #F1F5F9 Slate 100 */
-    --muted-foreground: 215 19% 35%;    /* #475569 Slate 600 (text-secondary) */
+    --muted: 195 28% 98%;                 /* #F8FAFB Inset / Table Header */
+    --muted-foreground: 215 19% 35%;      /* #475569 Text Secondary */
 
-    --text-subtle: 215 20% 65%;         /* #94A3B8 Slate 400 (text-muted) */
+    --text-subtle: 215 20% 62%;           /* #8DA0B5 Text Muted */
 
-    --accent: 214 95% 95%;
-    --accent-foreground: 221 83% 45%;
+    --accent: 188 48% 95%;                /* #EDF7F8 Ice Teal */
+    --accent-foreground: 185 81% 29%;     /* #0E7C86 Deep Teal */
 
-    --destructive: 0 84% 60%;           /* #EF4444 Rose */
+    --destructive: 0 72% 51%;             /* #DC2626 Critical Red */
     --destructive-foreground: 0 0% 100%;
 
-    --border: 214 32% 91%;              /* #E2E8F0 Slate 200 (border-default) */
-    --input: 214 32% 87%;
-    --ring: 221 83% 53%;                /* Blue 600 focus ring */
+    --border: 194 27% 91%;                /* #E2ECEF Crisp Teal-Tinted Border */
+    --input: 194 24% 86%;
+    --ring: 185 81% 29%;                  /* Deep Teal Focus Ring */
 
-    --radius: 0.5rem;                   /* 8px rounded-lg */
+    --radius: 0.5rem;                     /* 8px Buttons & Inputs */
 
-    /* Semantic Status Colors — docs/DESIGN.md Section 2B */
-    --status-available: 160 84% 39%;         /* #10B981 Emerald */
-    --status-available-soft: 152 81% 96%;    /* #ECFDF5 */
+    /* Semantic Status Colors (Terpisah dari Brand Teal) */
+    --status-available: 142 76% 36%;           /* #16A34A Emerald */
+    --status-available-soft: 152 81% 96%;      /* #ECFDF5 */
 
-    --status-due-soon: 38 92% 45%;           /* #F59E0B Amber */
-    --status-due-soon-soft: 48 100% 96%;     /* #FFFBEB */
+    --status-due-soon: 38 92% 45%;             /* #F59E0B Amber */
+    --status-due-soon-soft: 48 100% 96%;       /* #FFFBEB */
 
-    --status-booked: 217 91% 60%;            /* #3B82F6 Blue */
-    --status-booked-soft: 214 100% 97%;      /* #EFF6FF */
+    --status-booked: 221 83% 53%;              /* #2563EB Royal Blue */
+    --status-booked-soft: 214 100% 97%;        /* #EFF6FF */
 
-    --status-maintenance: 25 95% 53%;        /* #F97316 Orange */
-    --status-maintenance-soft: 34 100% 96%;  /* #FFF7ED */
+    --status-maintenance: 25 95% 53%;          /* #F97316 Orange */
+    --status-maintenance-soft: 34 100% 96%;    /* #FFF7ED */
 
-    --status-overdue: 0 84% 60%;             /* #EF4444 Rose */
-    --status-overdue-soft: 0 86% 97%;        /* #FEF2F2 */
+    --status-overdue: 0 72% 51%;               /* #DC2626 Red */
+    --status-overdue-soft: 0 86% 97%;          /* #FEF2F2 */
 
-    --status-out-of-service: 215 16% 47%;    /* #64748B Slate */
-    --status-out-of-service-soft: 210 40% 96%; /* #F1F5F9 */
+    --status-out-of-service: 215 16% 47%;      /* #64748B Slate */
+    --status-out-of-service-soft: 195 20% 96%; /* #F1F5F7 */
   }
 
   * {
@@ -89,7 +97,6 @@
   }
 }
 
-/* Crisp subtle scrollbars for Gantt Board & tables */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

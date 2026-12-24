@@ -6,6 +6,7 @@ import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
+import '../../shared/widgets/app_confirm_dialog.dart';
 import '../../shared/widgets/checklist_item_tile.dart';
 import '../../shared/widgets/qr_scanner_sheet.dart';
 
@@ -20,6 +21,7 @@ class HandoverScreen extends ConsumerStatefulWidget {
 
 class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   String _mode = 'CHECK_OUT'; // CHECK_OUT | CHECK_IN
+  bool _initialResolved = false;
   bool _loading = true;
   bool _submitting = false;
   String? _errorMsg;
@@ -63,15 +65,26 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
     });
     try {
       final api = ref.read(poolStationApiProvider);
-      final targetStatus = _mode == 'CHECK_OUT' ? 'APPROVED' : 'CHECKED_OUT';
-      final results = await Future.wait([
-        api.getBookings(status: targetStatus),
-        api.getVehicles(),
-      ]);
-      if (!mounted) return;
-      final bookings = results[0] as List<BookingModel>;
-      final vehicles = results[1] as List<VehicleModel>;
+      var targetStatus = _mode == 'CHECK_OUT' ? 'APPROVED' : 'CHECKED_OUT';
 
+      final vehFuture = api.getVehicles();
+      var bookings = await api.getBookings(status: targetStatus);
+      final vehicles = await vehFuture;
+
+      // Auto-switch to CHECK_IN when deep-linked to a CHECKED_OUT booking
+      if (!_initialResolved &&
+          widget.initialBookingId != null &&
+          !bookings.any((b) => b.id == widget.initialBookingId)) {
+        final checkedOutList = await api.getBookings(status: 'CHECKED_OUT');
+        if (checkedOutList.any((b) => b.id == widget.initialBookingId)) {
+          _mode = 'CHECK_IN';
+          targetStatus = 'CHECKED_OUT';
+          bookings = checkedOutList;
+        }
+      }
+      _initialResolved = true;
+
+      if (!mounted) return;
       String? selectedId = widget.initialBookingId;
       if (selectedId == null || !bookings.any((b) => b.id == selectedId)) {
         selectedId = bookings.firstOrNull?.id;
@@ -101,6 +114,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   Future<void> _syncSelectedVehicleAndTemplates() async {
     final veh = _selectedVehicle;
     if (veh == null) {
+      if (!mounted) return;
       setState(() {
         _templates = const [];
         _checklistState.clear();
@@ -179,16 +193,16 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
         await api.checkIn(bookingId: _selectedBookingId!, payload: payload);
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppTokens.available,
-          content: Text(
-            _mode == 'CHECK_OUT'
-                ? 'Check-Out berhasil dicatat!'
-                : 'Check-In berhasil divalidasi & dicatat!',
-          ),
-        ),
+      await AppConfirmDialog.show(
+        context,
+        title: _mode == 'CHECK_OUT'
+            ? 'Check-Out Tercatat'
+            : 'Check-In Tervalidasi',
+        description:
+            'QR: ${_qrCtrl.text.trim()}\nOdometer: $odo km · BBM: ${_fuelPct.round()}%',
+        confirmLabel: 'OK',
       );
+      if (!mounted) return;
       await _loadData();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -208,232 +222,378 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final safeBookingId = _bookings.any((b) => b.id == _selectedBookingId)
+        ? _selectedBookingId
+        : null;
+    final passedCount = _templates
+        .where((t) => _checklistState[t.itemCode] == true)
+        .length;
+
     return RefreshIndicator(
+      color: AppTokens.primary,
       onRefresh: _loadData,
       child: ListView(
-        padding: const EdgeInsets.all(AppTokens.s4),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
         children: [
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(
-                value: 'CHECK_OUT',
-                icon: Icon(Icons.logout_rounded, size: 16),
-                label: Text('Check-Out'),
+          // MedServ Teal Strip + Overlapping Mode Switcher
+          Stack(
+            children: [
+              Container(
+                height: 40,
+                width: double.infinity,
+                color: AppTokens.primary,
               ),
-              ButtonSegment(
-                value: 'CHECK_IN',
-                icon: Icon(Icons.login_rounded, size: 16),
-                label: Text('Check-In'),
-              ),
-            ],
-            selected: {_mode},
-            onSelectionChanged: (sel) {
-              setState(() => _mode = sel.first);
-              _loadData();
-            },
-          ),
-          const SizedBox(height: AppTokens.s3),
-          if (_offlineQueueCount > 0)
-            Container(
-              padding: const EdgeInsets.all(AppTokens.s3),
-              margin: const EdgeInsets.only(bottom: AppTokens.s3),
-              decoration: BoxDecoration(
-                color: AppTokens.dueSoonSoft,
-                borderRadius: BorderRadius.circular(AppTokens.rSm),
-              ),
-              child: Text(
-                'Antrean Offline: $_offlineQueueCount form menunggu sinkronisasi.',
-                style: const TextStyle(fontSize: 12, color: AppTokens.dueSoon),
-              ),
-            ),
-          if (_errorMsg != null)
-            Container(
-              padding: const EdgeInsets.all(AppTokens.s3),
-              margin: const EdgeInsets.only(bottom: AppTokens.s3),
-              decoration: BoxDecoration(
-                color: AppTokens.overdueSoft,
-                borderRadius: BorderRadius.circular(AppTokens.rSm),
-              ),
-              child: Text(
-                _errorMsg!,
-                style: const TextStyle(fontSize: 13, color: AppTokens.overdue),
-              ),
-            ),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 48),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_bookings.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 48),
-              child: Center(
-                child: Text(
-                  _mode == 'CHECK_OUT'
-                      ? 'Belum ada booking APPROVED untuk Check-Out.'
-                      : 'Belum ada booking CHECKED_OUT untuk Check-In.',
-                  style: const TextStyle(color: AppTokens.textSecondary),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppTokens.s4,
+                  AppTokens.s2,
+                  AppTokens.s4,
+                  0,
+                ),
+                child: AppCard(
+                  padding: const EdgeInsets.all(6),
+                  elevated: true,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ModeTab(
+                          label: 'Check-Out',
+                          icon: Icons.logout_rounded,
+                          selected: _mode == 'CHECK_OUT',
+                          onTap: () {
+                            if (_mode == 'CHECK_OUT') return;
+                            setState(() => _mode = 'CHECK_OUT');
+                            _loadData();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _ModeTab(
+                          label: 'Check-In',
+                          icon: Icons.login_rounded,
+                          selected: _mode == 'CHECK_IN',
+                          onTap: () {
+                            if (_mode == 'CHECK_IN') return;
+                            setState(() => _mode = 'CHECK_IN');
+                            _loadData();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            )
-          else ...[
-            AppCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  DropdownButtonFormField<String>(
-                    key: ValueKey('ho_$_selectedBookingId'),
-                    initialValue: _selectedBookingId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Tiket Booking',
+            ],
+          ),
+
+          Padding(
+            padding: const EdgeInsets.all(AppTokens.s4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_offlineQueueCount > 0)
+                  Container(
+                    padding: const EdgeInsets.all(AppTokens.s3),
+                    margin: const EdgeInsets.only(bottom: AppTokens.s3),
+                    decoration: BoxDecoration(
+                      color: AppTokens.dueSoonSoft,
+                      borderRadius: BorderRadius.circular(AppTokens.rMd),
+                      border: Border.all(
+                        color: AppTokens.dueSoon.withValues(alpha: 0.35),
+                      ),
                     ),
-                    items: _bookings
-                        .map(
-                          (b) => DropdownMenuItem(
-                            value: b.id,
-                            child: Text(
-                              '${b.bookingCode} — ${b.destination}',
-                              overflow: TextOverflow.ellipsis,
+                    child: Text(
+                      'Antrean Offline: $_offlineQueueCount form menunggu sinkronisasi.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppTokens.dueSoon,
+                      ),
+                    ),
+                  ),
+
+                if (_errorMsg != null)
+                  Container(
+                    padding: const EdgeInsets.all(AppTokens.s3),
+                    margin: const EdgeInsets.only(bottom: AppTokens.s3),
+                    decoration: BoxDecoration(
+                      color: AppTokens.overdueSoft,
+                      borderRadius: BorderRadius.circular(AppTokens.rMd),
+                      border: Border.all(
+                        color: AppTokens.overdue.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      _errorMsg!,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: AppTokens.overdue,
+                      ),
+                    ),
+                  ),
+
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 48),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: AppTokens.primary,
+                      ),
+                    ),
+                  )
+                else if (_bookings.isEmpty)
+                  AppCard(
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: const BoxDecoration(
+                            color: AppTokens.primarySoft,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.qr_code_scanner_rounded,
+                            color: AppTokens.primary,
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        Text(
+                          _mode == 'CHECK_OUT'
+                              ? 'Belum ada booking APPROVED untuk Check-Out.'
+                              : 'Belum ada booking CHECKED_OUT untuk Check-In.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppTokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else ...[
+                  AppCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('ho_$safeBookingId'),
+                          initialValue: safeBookingId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Tiket Booking',
+                          ),
+                          items: _bookings
+                              .map(
+                                (b) => DropdownMenuItem(
+                                  value: b.id,
+                                  child: Text(
+                                    '${b.bookingCode} — ${b.destination}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            setState(() => _selectedBookingId = val);
+                            _syncSelectedVehicleAndTemplates();
+                          },
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _qrCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Kode QR Unit',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppTokens.s2),
+                            Container(
+                              height: 48,
+                              width: 48,
+                              decoration: BoxDecoration(
+                                color: AppTokens.primarySoft,
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.rSm,
+                                ),
+                                border: Border.all(
+                                  color: AppTokens.primary
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: IconButton(
+                                onPressed: _openQrScanner,
+                                icon: const Icon(
+                                  Icons.qr_code_scanner_rounded,
+                                  color: AppTokens.primary,
+                                ),
+                                tooltip: 'Scan QR',
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _odoCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Odometer (KM)',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppTokens.s2),
+                            Expanded(
+                              child: TextField(
+                                controller: _etollCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Saldo E-Toll (Rp)',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Level BBM / Baterai',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppTokens.textPrimary,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTokens.primarySoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${_fuelPct.round()}%',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.primary,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            activeTrackColor: AppTokens.primary,
+                            inactiveTrackColor: AppTokens.border,
+                            thumbColor: AppTokens.primary,
+                            overlayColor:
+                                AppTokens.primary.withValues(alpha: 0.14),
+                          ),
+                          child: Slider(
+                            value: _fuelPct,
+                            min: 0,
+                            max: 100,
+                            divisions: 20,
+                            onChanged: (v) => setState(() => _fuelPct = v),
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.s2),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _latCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                  signed: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Latitude GPS',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppTokens.s2),
+                            Expanded(
+                              child: TextField(
+                                controller: _lonCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                  signed: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Longitude GPS',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        TextField(
+                          controller: _notesCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Catatan Kondisi (Opsional)',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.s4),
+
+                  // MedServ Checklist Card (uses x / check quick-toggle tiles)
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Checklist Inspeksi Dinamis',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (_templates.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTokens.primarySoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '$passedCount/${_templates.length} Baik',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppTokens.primary,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() => _selectedBookingId = val);
-                      _syncSelectedVehicleAndTemplates();
-                    },
-                  ),
-                  const SizedBox(height: AppTokens.s3),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _qrCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Kode QR Unit',
-                          ),
                         ),
-                      ),
-                      const SizedBox(width: AppTokens.s2),
-                      IconButton.filledTonal(
-                        onPressed: _openQrScanner,
-                        icon: const Icon(Icons.qr_code_scanner_rounded),
-                        tooltip: 'Scan QR',
-                      ),
                     ],
-                  ),
-                  const SizedBox(height: AppTokens.s3),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _odoCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Odometer (KM)',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppTokens.s2),
-                      Expanded(
-                        child: TextField(
-                          controller: _etollCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Saldo E-Toll (Rp)',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppTokens.s3),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Level BBM / Baterai',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                      ),
-                      Text(
-                        '${_fuelPct.round()}%',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: AppTokens.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Slider(
-                    value: _fuelPct,
-                    min: 0,
-                    max: 100,
-                    divisions: 20,
-                    onChanged: (v) => setState(() => _fuelPct = v),
                   ),
                   const SizedBox(height: AppTokens.s2),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _latCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Latitude GPS',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppTokens.s2),
-                      Expanded(
-                        child: TextField(
-                          controller: _lonCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Longitude GPS',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppTokens.s3),
-                  TextField(
-                    controller: _notesCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Catatan Kondisi (Opsional)',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppTokens.s4),
-            AppCard(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppTokens.s3,
-                vertical: AppTokens.s3,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: AppTokens.s2),
-                    child: Text(
-                      'Checklist Inspeksi Dinamis',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.s1),
+
                   if (_templates.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(AppTokens.s2),
+                    const AppCard(
                       child: Text(
-                        'Tidak ada item checklist khusus untuk kategori ini.',
+                        'Tidak ada item checklist khusus untuk kategori kendaraan ini.',
                         style: TextStyle(
                           fontSize: 12,
                           color: AppTokens.textSecondary,
@@ -447,30 +607,81 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                         code: item.itemCode,
                         isRequired: item.isRequired,
                         value: _checklistState[item.itemCode] ?? false,
-                        onChanged: (v) =>
-                            setState(() => _checklistState[item.itemCode] = v),
+                        onChanged: (v) => setState(
+                          () => _checklistState[item.itemCode] = v,
+                        ),
                       ),
+
+                  const SizedBox(height: AppTokens.s4),
+                  FilledButton.icon(
+                    onPressed: _submitting ? null : _submit,
+                    icon: Icon(
+                      _mode == 'CHECK_OUT'
+                          ? Icons.logout_rounded
+                          : Icons.login_rounded,
+                    ),
+                    label: Text(
+                      _submitting
+                          ? 'Memproses...'
+                          : _mode == 'CHECK_OUT'
+                              ? 'Simpan Check-Out Unit'
+                              : 'Validasi Radius & Check-In',
+                    ),
+                  ),
                 ],
-              ),
+              ],
             ),
-            const SizedBox(height: AppTokens.s4),
-            FilledButton.icon(
-              onPressed: _submitting ? null : _submit,
-              icon: Icon(
-                _mode == 'CHECK_OUT'
-                    ? Icons.logout_rounded
-                    : Icons.login_rounded,
-              ),
-              label: Text(
-                _submitting
-                    ? 'Memproses...'
-                    : _mode == 'CHECK_OUT'
-                        ? 'Simpan Check-Out Unit'
-                        : 'Validasi Radius & Check-In',
-              ),
-            ),
-          ],
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(AppTokens.rSm);
+    return Material(
+      color: selected ? AppTokens.primary : AppTokens.transparent,
+      borderRadius: radius,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: radius,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? AppTokens.surface : AppTokens.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? AppTokens.surface : AppTokens.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
