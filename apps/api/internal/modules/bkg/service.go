@@ -206,6 +206,9 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		if err := validateVehicleEligibility(vehicle, policy, tripPurpose, driverMode); err != nil {
 			return err
 		}
+		if err := validateTripDriverPolicy(tripPurpose, driverMode); err != nil {
+			return err
+		}
 
 		pickupPoolID := req.PickupPoolID
 		if pickupPoolID == nil {
@@ -229,7 +232,10 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			)
 		}
 
-		// 5. Anti-bentrok #2: HRIS Driver schedule check (only when INTERNAL_DRIVER has been selected).
+		shouldPreempt := req.IsEmergency && (req.CancelConflicting == nil || *req.CancelConflicting)
+		bookingCode := generateBookingCode(req.StartTime)
+
+		// 5. Anti-bentrok #2: Driver existence, absence check (CUTI/SAKIT/IZIN/ALPA), and conflict/preemption.
 		if driverMode == "INTERNAL_DRIVER" && req.InternalDriverID != nil {
 			exists, available, err := s.repo.DriverExistsAndAvailable(ctx, tx, meta.TenantID, *req.InternalDriverID)
 			if err != nil {
@@ -242,42 +248,167 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 				return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir internal sedang tidak tersedia")
 			}
 
-			hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *req.InternalDriverID, req.StartTime, req.EndTime)
+			_, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *req.InternalDriverID, req.StartTime, req.EndTime)
 			if err != nil {
 				return err
 			}
-			if !hasShift || hasAbsence {
+			if hasAbsence {
 				return pkg.NewAppError(
 					http.StatusConflict,
 					"BOOKING_CONFLICT_DRIVER_SCHEDULE",
-					"Jadwal supir HRIS tidak memenuhi syarat (tidak berada dalam SHIFT penuh atau beririsan dengan LEAVE/SICK/PERMIT/OFF)",
+					"Supir internal sedang tidak masuk (CUTI/SAKIT/IZIN/ALPA) pada rentang waktu tersebut",
 				)
 			}
 
-			driverConflict, err := s.repo.HasActiveDriverBookingConflict(ctx, tx, meta.TenantID, *req.InternalDriverID, req.StartTime, blockedEnd, nil)
+			if shouldPreempt {
+				inProg, err := s.repo.HasInProgressDriverConflict(ctx, tx, meta.TenantID, *req.InternalDriverID, req.StartTime, blockedEnd)
+				if err != nil {
+					return err
+				}
+				if inProg {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"DRIVER_ONGOING_IGNORED",
+						"Supir sedang menjalankan perjalanan aktif (On-Going). Break-Glass Emergency hanya berlaku untuk supir yang berstatus Available atau Scheduled.",
+					)
+				}
+			} else {
+				driverConflict, err := s.repo.HasActiveDriverBookingConflict(ctx, tx, meta.TenantID, *req.InternalDriverID, req.StartTime, blockedEnd, nil)
+				if err != nil {
+					return err
+				}
+				if driverConflict {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"BOOKING_CONFLICT_DRIVER",
+						fmt.Sprintf("Supir internal sudah terpakai pada rentang waktu tersebut (termasuk buffer %d menit).", policy.DefaultBufferMinutes),
+					)
+				}
+			}
+		}
+
+		// 6. Anti-bentrok #3: Vehicle overlap check OR atomic Break-Glass preemption.
+		var (
+			preemptedBookings    []PreemptedBookingSummary
+			preemptedAssignments []PreemptedAssignmentSummary
+		)
+		if shouldPreempt {
+			checkedOut, err := s.repo.HasCheckedOutVehicleConflict(ctx, tx, meta.TenantID, req.VehicleID, req.StartTime, blockedEnd)
 			if err != nil {
 				return err
 			}
-			if driverConflict {
+			if checkedOut {
 				return pkg.NewAppError(
 					http.StatusConflict,
-					"BOOKING_CONFLICT_DRIVER",
-					fmt.Sprintf("Supir internal sudah terpakai pada rentang waktu tersebut (termasuk buffer %d menit).", policy.DefaultBufferMinutes),
+					"VEHICLE_CURRENTLY_CHECKED_OUT",
+					"Kendaraan sedang dipakai di luar (CHECKED_OUT) dan belum kembali ke pool. Pilih kendaraan lain yang tersedia di pool.",
 				)
 			}
-		}
 
-		// 6. Anti-bentrok #3: Vehicle overlap check against active bookings (also enforced by DB exclusion constraint).
-		vehicleConflict, err := s.repo.HasActiveVehicleBookingConflict(ctx, tx, meta.TenantID, req.VehicleID, req.StartTime, blockedEnd, nil)
-		if err != nil {
-			return err
-		}
-		if vehicleConflict {
-			return pkg.NewAppError(
-				http.StatusConflict,
-				"BOOKING_CONFLICT_VEHICLE",
-				fmt.Sprintf("Kendaraan sudah terpakai pada rentang waktu tersebut (termasuk buffer %d menit).", policy.DefaultBufferMinutes),
+			emgReasonText := fmt.Sprintf("Dibatalkan otomatis oleh Emergency Override (%s): %s", bookingCode, derefString(req.OverrideReason))
+
+			beforeBookings, reqNames, err := s.repo.PreemptConflictingBookings(
+				ctx, tx, meta.TenantID, req.VehicleID, req.InternalDriverID, req.StartTime, blockedEnd, req.CancelAllInRange,
 			)
+			if err != nil {
+				return err
+			}
+			for _, pb := range beforeBookings {
+				afterCopy := pb
+				afterCopy.Status = "CANCELLED"
+				if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+					ctx,
+					"bkg",
+					"BOOKING_CANCELLED_BY_EMERGENCY",
+					"bkg_bookings",
+					pb.ID.String(),
+					pb,
+					afterCopy,
+					emgReasonText,
+				)); err != nil {
+					return err
+				}
+				preemptedBookings = append(preemptedBookings, PreemptedBookingSummary{
+					ID:             pb.ID,
+					BookingCode:    pb.BookingCode,
+					RequesterID:    pb.RequesterID,
+					RequesterName:  reqNames[pb.RequesterID],
+					VehicleID:      pb.VehicleID,
+					PreviousStatus: pb.Status,
+					Destination:    pb.Destination,
+					StartTime:      pb.StartTime,
+					EndTime:        pb.EndTime,
+				})
+				if pb.InternalDriverID != nil {
+					_ = upsertDriverTaskAckAndNotify(
+						ctx, tx, meta.TenantID,
+						"POOL_BOOKING", pb.ID, *pb.InternalDriverID,
+						false,
+						"TASK_CANCELLED",
+						"Penugasan Dibatalkan (Break-Glass)",
+						fmt.Sprintf("Booking %s (%s) dialihkan karena perintah darurat %s.", pb.BookingCode, pb.Destination, bookingCode),
+						false,
+					)
+				}
+			}
+
+			beforeAssignments, err := s.repo.PreemptConflictingDriverAssignments(
+				ctx, tx, meta.TenantID, req.InternalDriverID, req.StartTime, blockedEnd, req.CancelAllInRange,
+				fmt.Sprintf("[EMERGENCY OVERRIDE %s] %s", bookingCode, derefString(req.OverrideReason)),
+			)
+			if err != nil {
+				return err
+			}
+			for _, pa := range beforeAssignments {
+				afterCopy := pa
+				afterCopy.Status = "CANCELLED"
+				cancelNote := fmt.Sprintf("[EMERGENCY OVERRIDE %s] %s", bookingCode, derefString(req.OverrideReason))
+				afterCopy.CancelReason = &cancelNote
+				if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+					ctx,
+					"bkg",
+					"DRIVER_ASSIGNMENT_CANCELLED_BY_EMERGENCY",
+					"bkg_driver_assignments",
+					pa.ID.String(),
+					pa,
+					afterCopy,
+					emgReasonText,
+				)); err != nil {
+					return err
+				}
+				preemptedAssignments = append(preemptedAssignments, PreemptedAssignmentSummary{
+					ID:             pa.ID,
+					AssignmentCode: pa.AssignmentCode,
+					DriverID:       pa.DriverID,
+					DriverName:     pa.DriverName,
+					RequesterName:  pa.RequesterName,
+					VehicleNote:    pa.VehicleNote,
+					Destination:    pa.Destination,
+					StartTime:      pa.StartTime,
+					EndTime:        pa.EndTime,
+				})
+				_ = upsertDriverTaskAckAndNotify(
+					ctx, tx, meta.TenantID,
+					"DRIVER_ASSIGNMENT", pa.ID, pa.DriverID,
+					false,
+					"TASK_CANCELLED",
+					"Penugasan Direksi Dibatalkan (Break-Glass)",
+					fmt.Sprintf("Tugas %s (%s · %s) dialihkan karena perintah darurat %s.", pa.AssignmentCode, pa.RequesterName, pa.Destination, bookingCode),
+					false,
+				)
+			}
+		} else {
+			vehicleConflict, err := s.repo.HasActiveVehicleBookingConflict(ctx, tx, meta.TenantID, req.VehicleID, req.StartTime, blockedEnd, nil)
+			if err != nil {
+				return err
+			}
+			if vehicleConflict {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"BOOKING_CONFLICT_VEHICLE",
+					fmt.Sprintf("Kendaraan sudah terpakai pada rentang waktu tersebut (termasuk buffer %d menit).", policy.DefaultBufferMinutes),
+				)
+			}
 		}
 
 		// 7. Compute external driver compliance timestamps.
@@ -290,7 +421,6 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			piiExpiresAt = &exp
 		}
 
-		bookingCode := generateBookingCode(req.StartTime)
 		status := "PENDING_APPROVAL"
 		var overrideBy *uuid.UUID
 		var overrideReason *string
@@ -387,6 +517,30 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		if err := s.hydrateBookingApprovals(ctx, tx, booking); err != nil {
 			return err
 		}
+		booking.PreemptedBookings = preemptedBookings
+		booking.PreemptedDriverAssignments = preemptedAssignments
+
+		// 8b. Kirim notifikasi & permintaan konfirmasi ala Ojol ke supir internal bila booking langsung APPROVED.
+		if booking.Status == "APPROVED" && booking.DriverMode == "INTERNAL_DRIVER" && booking.InternalDriverID != nil {
+			notifType := "NEW_POOL_TASK"
+			title := "Penugasan Mobil Pool Baru — Mohon Konfirmasi"
+			if req.IsEmergency {
+				notifType = "EMERGENCY_ASSIGNMENT"
+				title = "TUGAS DARURAT (Break-Glass) — Segera Konfirmasi!"
+			}
+			body := fmt.Sprintf("Booking %s tujuan %s (%s - %s). Buka aplikasi untuk konfirmasi penerimaan.",
+				booking.BookingCode, booking.Destination,
+				booking.StartTime.In(time.FixedZone("WIB", 7*3600)).Format("02 Jan 15:04"),
+				booking.EndTime.In(time.FixedZone("WIB", 7*3600)).Format("02 Jan 15:04"),
+			)
+			if err := upsertDriverTaskAckAndNotify(
+				ctx, tx, meta.TenantID,
+				"POOL_BOOKING", booking.ID, *booking.InternalDriverID,
+				req.IsEmergency, notifType, title, body, true,
+			); err != nil {
+				return err
+			}
+		}
 
 		// 9. Append-only audit log inside the same transaction (actor_id = logged-in user/GA).
 		action := "BOOKING_CREATED"
@@ -394,6 +548,9 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		if req.IsEmergency {
 			action = "BOOKING_EMERGENCY_CREATED"
 			reason = derefString(req.OverrideReason)
+			if len(preemptedBookings) > 0 || len(preemptedAssignments) > 0 {
+				reason = fmt.Sprintf("%s [Preempted: %d booking, %d penugasan supir]", reason, len(preemptedBookings), len(preemptedAssignments))
+			}
 		} else if req.DirectApprove && isOnBehalf {
 			action = "BOOKING_ON_BEHALF_APPROVED"
 			reason = derefString(req.OverrideReason)
@@ -686,6 +843,16 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 					return mapPgError(err)
 				}
 				action = "BOOKING_APPROVED"
+				if after.DriverMode == "INTERNAL_DRIVER" && after.InternalDriverID != nil {
+					body := fmt.Sprintf("Booking %s tujuan %s telah disetujui. Konfirmasi penerimaan tugas Anda.", after.BookingCode, after.Destination)
+					_ = upsertDriverTaskAckAndNotify(
+						ctx, tx, meta.TenantID,
+						"POOL_BOOKING", after.ID, *after.InternalDriverID,
+						after.IsEmergency, "NEW_POOL_TASK",
+						"Penugasan Mobil Pool Baru — Mohon Konfirmasi",
+						body, true,
+					)
+				}
 			} else {
 				// Multi-step approval: keep PENDING_APPROVAL until next step (e.g., GA Dispatch) is completed.
 				after = before
@@ -832,6 +999,9 @@ func (s *Service) DispatchBooking(ctx context.Context, bookingID uuid.UUID, req 
 		if err := validateVehicleEligibility(newVehicle, policy, before.TripPurpose, newDriverMode); err != nil {
 			return err
 		}
+		if err := validateTripDriverPolicy(before.TripPurpose, newDriverMode); err != nil {
+			return err
+		}
 
 		woConflict, err := s.repo.HasWorkOrderConflictByRange(ctx, tx, meta.TenantID, newVehicleID, before.BlockedRange)
 		if err != nil {
@@ -897,15 +1067,15 @@ func (s *Service) DispatchBooking(ctx context.Context, bookingID uuid.UUID, req 
 					return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir internal sedang tidak tersedia")
 				}
 
-				hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *newDriverID, before.StartTime, before.EndTime)
+				_, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *newDriverID, before.StartTime, before.EndTime)
 				if err != nil {
 					return err
 				}
-				if !hasShift || hasAbsence {
+				if hasAbsence {
 					return pkg.NewAppError(
 						http.StatusConflict,
 						"BOOKING_CONFLICT_DRIVER_SCHEDULE",
-						"Jadwal supir HRIS tidak memenuhi syarat (tidak berada dalam SHIFT penuh atau beririsan dengan LEAVE/SICK/PERMIT/OFF)",
+						"Supir internal sedang tidak masuk (CUTI/SAKIT/IZIN/ALPA) pada rentang waktu tersebut",
 					)
 				}
 
@@ -1019,6 +1189,20 @@ func (s *Service) DispatchBooking(ctx context.Context, bookingID uuid.UUID, req 
 
 		if err := s.hydrateBookingApprovals(ctx, tx, after); err != nil {
 			return err
+		}
+
+		// Kirim notifikasi & konfirmasi ke supir bila status APPROVED dan supir ditetapkan / diganti.
+		driverChanged := (before.InternalDriverID == nil && after.InternalDriverID != nil) ||
+			(before.InternalDriverID != nil && after.InternalDriverID != nil && *before.InternalDriverID != *after.InternalDriverID)
+		if after.Status == "APPROVED" && after.DriverMode == "INTERNAL_DRIVER" && after.InternalDriverID != nil && (driverChanged || before.Status != "APPROVED") {
+			body := fmt.Sprintf("Anda ditugaskan pada %s tujuan %s. Mohon konfirmasi penerimaan di aplikasi.", after.BookingCode, after.Destination)
+			_ = upsertDriverTaskAckAndNotify(
+				ctx, tx, meta.TenantID,
+				"POOL_BOOKING", after.ID, *after.InternalDriverID,
+				after.IsEmergency, "NEW_POOL_TASK",
+				"Penugasan Mobil Pool Baru — Mohon Konfirmasi",
+				body, true,
+			)
 		}
 
 		auditReason := req.Reason
@@ -1257,6 +1441,9 @@ func (s *Service) validateFinalApprovalReadiness(ctx context.Context, tx pgx.Tx,
 	if err := validateVehicleEligibility(vehicle, policy, b.TripPurpose, b.DriverMode); err != nil {
 		return err
 	}
+	if err := validateTripDriverPolicy(b.TripPurpose, b.DriverMode); err != nil {
+		return err
+	}
 
 	woConflict, err := s.repo.HasWorkOrderConflictByRange(ctx, tx, tenantID, b.VehicleID, b.BlockedRange)
 	if err != nil {
@@ -1314,15 +1501,15 @@ func (s *Service) validateFinalApprovalReadiness(ctx context.Context, tx pgx.Tx,
 			return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir internal sedang tidak tersedia")
 		}
 
-		hasShift, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, tenantID, *b.InternalDriverID, b.StartTime, b.EndTime)
+		_, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, tenantID, *b.InternalDriverID, b.StartTime, b.EndTime)
 		if err != nil {
 			return err
 		}
-		if !hasShift || hasAbsence {
+		if hasAbsence {
 			return pkg.NewAppError(
 				http.StatusConflict,
 				"BOOKING_CONFLICT_DRIVER_SCHEDULE",
-				"Jadwal supir HRIS tidak lagi memenuhi syarat untuk rentang waktu booking ini",
+				"Supir internal sedang tidak masuk (CUTI/SAKIT/IZIN/ALPA) pada rentang waktu tersebut",
 			)
 		}
 
@@ -1463,6 +1650,17 @@ func validateVehicleEligibility(v *VehicleInfo, policy TenantPolicy, tripPurpose
 	return nil
 }
 
+func validateTripDriverPolicy(tripPurpose, driverMode string) error {
+	if tripPurpose == "PRIBADI" && driverMode == "INTERNAL_DRIVER" {
+		return pkg.NewAppError(
+			http.StatusForbidden,
+			"INTERNAL_DRIVER_NOT_ALLOWED_FOR_PERSONAL",
+			"Perjalanan PRIBADI tidak dapat menggunakan supir dinas kantor (INTERNAL_DRIVER). Gunakan SELF atau EXTERNAL_DRIVER (jika meminta bantuan supir secara pribadi, lengkapi data & Digital Waiver sebagai EXTERNAL_DRIVER).",
+		)
+	}
+	return nil
+}
+
 func mapPgError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
@@ -1479,6 +1677,13 @@ func mapPgError(err error) error {
 				http.StatusConflict,
 				"BOOKING_CONFLICT_DRIVER",
 				"Jadwal supir internal bentrok dengan booking lain yang sudah APPROVED/CHECKED_OUT",
+				err,
+			)
+		case "excl_bkg_driver_assign_overlap":
+			return pkg.WrapAppError(
+				http.StatusConflict,
+				"DRIVER_ASSIGNMENT_CONFLICT",
+				"Supir internal sudah memiliki penugasan aktif yang bentrok pada rentang waktu tersebut",
 				err,
 			)
 		default:

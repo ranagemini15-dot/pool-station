@@ -10,7 +10,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/sop_workflow_models.dart';
 import '../network/pool_station_api.dart';
 
-const String _kOfflineQueueKey = 'sop_gps_offline_queue_v1';
+const String _kOfflineQueueKey = 'sop_gps_offline_queue_v2';
+const int _kMaxOfflineQueueSize = 300;
+const Duration _kWatchdogFallbackGap = Duration(seconds: 25);
 
 class DriverGpsState {
   const DriverGpsState({
@@ -24,6 +26,10 @@ class DriverGpsState {
     this.queuedOfflineCount = 0,
     this.warningMessage,
     this.isGpsDisabled = false,
+    this.isServiceDisabled = false,
+    this.isPermissionDeniedForever = false,
+    this.lastAutoStoppedBookingId,
+    this.autoStopSignal = 0,
     this.statusLabel = 'Siaga (GPS non-aktif di luar perjalanan)',
   });
 
@@ -37,6 +43,10 @@ class DriverGpsState {
   final int queuedOfflineCount;
   final String? warningMessage;
   final bool isGpsDisabled;
+  final bool isServiceDisabled;
+  final bool isPermissionDeniedForever;
+  final String? lastAutoStoppedBookingId;
+  final int autoStopSignal;
   final String statusLabel;
 
   int get silentMinutes {
@@ -58,6 +68,10 @@ class DriverGpsState {
     String? warningMessage,
     bool clearWarning = false,
     bool? isGpsDisabled,
+    bool? isServiceDisabled,
+    bool? isPermissionDeniedForever,
+    String? lastAutoStoppedBookingId,
+    int? autoStopSignal,
     String? statusLabel,
   }) {
     return DriverGpsState(
@@ -75,6 +89,12 @@ class DriverGpsState {
       warningMessage:
           clearWarning ? null : (warningMessage ?? this.warningMessage),
       isGpsDisabled: isGpsDisabled ?? this.isGpsDisabled,
+      isServiceDisabled: isServiceDisabled ?? this.isServiceDisabled,
+      isPermissionDeniedForever:
+          isPermissionDeniedForever ?? this.isPermissionDeniedForever,
+      lastAutoStoppedBookingId:
+          lastAutoStoppedBookingId ?? this.lastAutoStoppedBookingId,
+      autoStopSignal: autoStopSignal ?? this.autoStopSignal,
       statusLabel: statusLabel ?? this.statusLabel,
     );
   }
@@ -84,6 +104,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
   StreamSubscription<Position>? _posSub;
   StreamSubscription<ServiceStatus>? _svcSub;
   Timer? _heartbeatTimer;
+  DateTime? _lastStreamFixAt;
   bool _sending = false;
   final List<SopTelemetryPoint> _offlineQueue = <SopTelemetryPoint>[];
 
@@ -101,6 +122,12 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     _svcSub = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _lastStreamFixAt = null;
+  }
+
+  int _queueCountFor(String? bookingId) {
+    if (bookingId == null || bookingId.isEmpty) return _offlineQueue.length;
+    return _offlineQueue.where((p) => p.bookingId == bookingId).length;
   }
 
   Future<void> _restoreOfflineQueue() async {
@@ -110,26 +137,64 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is List<dynamic>) {
+        final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 2));
         _offlineQueue.clear();
         for (final item in decoded) {
           if (item is Map<String, dynamic>) {
-            _offlineQueue.add(SopTelemetryPoint.fromJson(item));
+            final pt = SopTelemetryPoint.fromJson(item);
+            if (pt.bookingId != null &&
+                pt.bookingId!.isNotEmpty &&
+                pt.recordedAt.isAfter(cutoff)) {
+              _offlineQueue.add(pt);
+            }
           }
         }
-        state = state.copyWith(queuedOfflineCount: _offlineQueue.length);
+        state = state.copyWith(
+          queuedOfflineCount: _queueCountFor(state.activeBookingId),
+        );
       }
     } catch (_) {
-      // ignore local storage corruption
+      // Abaikan korupsi storage lokal.
     }
   }
 
   Future<void> _persistOfflineQueue() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final encoded = jsonEncode(_offlineQueue.map((e) => e.toJson()).toList());
+      final encoded = jsonEncode(
+        _offlineQueue.map((e) => e.toJson(includeBookingId: true)).toList(),
+      );
       await prefs.setString(_kOfflineQueueKey, encoded);
     } catch (_) {
       // ignore
+    }
+  }
+
+  Future<void> _enqueueOfflinePoint(SopTelemetryPoint pt) async {
+    if (pt.bookingId == null || pt.bookingId!.isEmpty) return;
+    if (_offlineQueue.length >= _kMaxOfflineQueueSize) {
+      _offlineQueue.removeAt(0);
+    }
+    _offlineQueue.add(pt);
+    await _persistOfflineQueue();
+    state = state.copyWith(
+      queuedOfflineCount: _queueCountFor(state.activeBookingId),
+    );
+  }
+
+  Future<void> openLocationSettings() async {
+    try {
+      await Geolocator.openLocationSettings();
+    } catch (_) {
+      // Platform tidak mendukung
+    }
+  }
+
+  Future<void> openAppSettings() async {
+    try {
+      await Geolocator.openAppSettings();
+    } catch (_) {
+      // Platform tidak mendukung
     }
   }
 
@@ -138,6 +203,8 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     if (!serviceEnabled) {
       state = state.copyWith(
         isGpsDisabled: true,
+        isServiceDisabled: true,
+        isPermissionDeniedForever: false,
         warningMessage:
             'Layanan GPS perangkat mati! Nyalakan Lokasi segera agar tidak terkena peringatan audit 10 menit.',
       );
@@ -148,17 +215,33 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
     }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
+    if (permission == LocationPermission.deniedForever) {
       state = state.copyWith(
         isGpsDisabled: true,
+        isServiceDisabled: false,
+        isPermissionDeniedForever: true,
         warningMessage:
-            'Izin lokasi ditolak. Aktifkan izin Lokasi untuk Pool Station di Pengaturan HP.',
+            'Izin lokasi diblokir permanen. Buka Pengaturan Aplikasi untuk mengizinkan Lokasi Pool Station.',
+      );
+      return false;
+    }
+    if (permission == LocationPermission.denied) {
+      state = state.copyWith(
+        isGpsDisabled: true,
+        isServiceDisabled: false,
+        isPermissionDeniedForever: false,
+        warningMessage:
+            'Izin lokasi ditolak. Aktifkan izin Lokasi untuk Pool Station agar pelacakan perjalanan berjalan.',
       );
       return false;
     }
 
-    state = state.copyWith(isGpsDisabled: false, clearWarning: true);
+    state = state.copyWith(
+      isGpsDisabled: false,
+      isServiceDisabled: false,
+      isPermissionDeniedForever: false,
+      clearWarning: true,
+    );
     return true;
   }
 
@@ -177,6 +260,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       activeBookingCode: bookingCode,
       activePlateNumber: plateNumber,
       lastPingSuccessAt: DateTime.now(),
+      queuedOfflineCount: _queueCountFor(bookingId),
       statusLabel: 'GPS Aktif · $plateNumber ($bookingCode)',
       clearWarning: true,
     );
@@ -189,8 +273,8 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       await pingNow();
     }
 
-    // Timer watchdog lokal tiap 25 detik (fallback ping + cek 10 menit hening)
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+    // Watchdog hemat baterai: hanya memanggil getCurrentPosition bila stream tidak mengirim fix dalam 25 detik.
+    _heartbeatTimer = Timer.periodic(_kWatchdogFallbackGap, (_) {
       _onPeriodicTick();
     });
   }
@@ -202,6 +286,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
           if (svcStatus == ServiceStatus.disabled) {
             state = state.copyWith(
               isGpsDisabled: true,
+              isServiceDisabled: true,
               warningMessage:
                   'PERINGATAN: GPS perangkat dimatikan saat perjalanan aktif! Kejadian ini dicatat ke audit.',
               statusLabel: 'GPS MATI — Aktifkan segera!',
@@ -210,6 +295,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
           } else {
             state = state.copyWith(
               isGpsDisabled: false,
+              isServiceDisabled: false,
               clearWarning: true,
               statusLabel: 'GPS Aktif · $plateNumber ($bookingCode)',
             );
@@ -229,7 +315,8 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
         intervalDuration: const Duration(seconds: 20),
         foregroundNotificationConfig: ForegroundNotificationConfig(
           notificationTitle: 'Pool Station — Perjalanan Aktif',
-          notificationText: 'Melacak unit $plateNumber ($bookingCode) · Auto-stop saat masuk pool',
+          notificationText:
+              'Melacak unit $plateNumber ($bookingCode) · Auto-stop saat masuk pool',
           enableWakeLock: true,
         ),
       );
@@ -242,6 +329,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
 
     _posSub = Geolocator.getPositionStream(locationSettings: locSettings).listen(
       (pos) {
+        _lastStreamFixAt = DateTime.now();
         _handlePosition(bookingId, pos);
       },
       onError: (_) {
@@ -257,7 +345,6 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     final bkgId = state.activeBookingId;
     if (!state.isTracking || bkgId == null) return;
 
-    // Cek peringatan lokal 10 menit tanpa ping berhasil
     if (state.silentMinutes >= 10) {
       state = state.copyWith(
         warningMessage:
@@ -265,23 +352,38 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       );
     }
 
+    // Jika ada titik offline milik booking ini, flush dulu tanpa memaksa GPS hardware fix baru.
+    if (_queueCountFor(bkgId) > 0) {
+      await _flushOfflineQueue(bkgId);
+      if (!state.isTracking) return;
+    }
+
+    // Optimasi baterai: skip getCurrentPosition() jika stream baru saja mengirim posisi segar (< 25 detik).
+    final lastFix = _lastStreamFixAt;
+    if (lastFix != null && DateTime.now().difference(lastFix) < _kWatchdogFallbackGap) {
+      return;
+    }
+
     await pingNow();
   }
 
   Future<void> pingNow() async {
     final bkgId = state.activeBookingId;
-    if (!state.isTracking || bkgId == null || _sending) return;
+    if (!state.isTracking || bkgId == null) return;
 
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       state = state.copyWith(
         isGpsDisabled: true,
+        isServiceDisabled: true,
         warningMessage:
             'PERINGATAN: GPS perangkat mati saat perjalanan berlangsung!',
       );
       await _reportDeviceEvent(bkgId, 'GPS_DISABLED');
       return;
     }
+
+    if (_sending) return;
 
     try {
       final pos = await Geolocator.getCurrentPosition(
@@ -290,19 +392,40 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
           timeLimit: Duration(seconds: 10),
         ),
       );
+      _lastStreamFixAt = DateTime.now();
       await _handlePosition(bkgId, pos);
     } catch (_) {
-      // Jika gagal ambil posisi baru tapi masih ada offline queue, coba kirim queue
-      if (_offlineQueue.isNotEmpty) {
+      if (_queueCountFor(bkgId) > 0) {
         await _flushOfflineQueue(bkgId);
       }
     }
   }
 
+  Future<bool> _handleAutoStopIfNeeded(
+    String bookingId,
+    Map<String, dynamic> response,
+  ) async {
+    if (response['should_stop_gps'] == true) {
+      // Hapus sisa queue milik booking yang sudah masuk gerbang agar tidak dikirim ulang.
+      _offlineQueue.removeWhere((p) => p.bookingId == bookingId);
+      await _persistOfflineQueue();
+      _teardownStreams();
+      state = DriverGpsState(
+        isTracking: false,
+        queuedOfflineCount: _offlineQueue.length,
+        lastAutoStoppedBookingId: bookingId,
+        autoStopSignal: state.autoStopSignal + 1,
+        statusLabel:
+            'Mobil masuk gerbang — GPS berhenti otomatis (SOP v2.7)',
+      );
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _handlePosition(String bookingId, Position pos) async {
-    if (_sending) return;
-    _sending = true;
     final pt = SopTelemetryPoint(
+      bookingId: bookingId,
       latitude: pos.latitude,
       longitude: pos.longitude,
       speedKmh: (pos.speed.isFinite && pos.speed > 0) ? pos.speed * 3.6 : 0,
@@ -314,21 +437,33 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       lastLat: pt.latitude,
       lastLon: pt.longitude,
       isGpsDisabled: false,
+      isServiceDisabled: false,
     );
 
+    // Jangan buang titik GPS saat request sebelumnya masih berjalan.
+    if (_sending) {
+      await _enqueueOfflinePoint(pt);
+      return;
+    }
+
+    _sending = true;
     try {
       final api = ref.read(poolStationApiProvider);
-      if (_offlineQueue.isNotEmpty) {
-        _offlineQueue.add(pt);
-        await api.sendSopTelemetryHeartbeat(
+      final bookingPoints =
+          _offlineQueue.where((p) => p.bookingId == bookingId).toList();
+      Map<String, dynamic> res;
+
+      if (bookingPoints.isNotEmpty) {
+        bookingPoints.add(pt);
+        res = await api.sendSopTelemetryHeartbeat(
           bookingId: bookingId,
           eventType: 'BACKFILL',
-          points: List<SopTelemetryPoint>.from(_offlineQueue),
+          points: bookingPoints,
         );
-        _offlineQueue.clear();
+        _offlineQueue.removeWhere((p) => p.bookingId == bookingId);
         await _persistOfflineQueue();
       } else {
-        await api.sendSopTelemetryHeartbeat(
+        res = await api.sendSopTelemetryHeartbeat(
           bookingId: bookingId,
           eventType: 'PING',
           latitude: pt.latitude,
@@ -338,23 +473,22 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
         );
       }
 
+      if (await _handleAutoStopIfNeeded(bookingId, res)) {
+        return;
+      }
+
       state = state.copyWith(
         lastPingSuccessAt: DateTime.now(),
-        queuedOfflineCount: _offlineQueue.length,
+        queuedOfflineCount: _queueCountFor(bookingId),
         clearWarning: true,
         statusLabel:
             'GPS Terkirim · ${state.activePlateNumber ?? ""} (${state.activeBookingCode ?? ""})',
       );
     } catch (_) {
-      // Blank spot / sinyal internet putus -> simpan ke offline queue lokal
-      if (_offlineQueue.length < 300) {
-        _offlineQueue.add(pt);
-        await _persistOfflineQueue();
-      }
+      await _enqueueOfflinePoint(pt);
       state = state.copyWith(
-        queuedOfflineCount: _offlineQueue.length,
         warningMessage:
-            'Koneksi lemah (Blank Spot): ${_offlineQueue.length} titik GPS disimpan lokal & akan otomatis dikirim (backfill) saat online.',
+            'Koneksi lemah (Blank Spot): ${_queueCountFor(bookingId)} titik GPS disimpan lokal & akan otomatis dikirim (backfill) saat online.',
       );
     } finally {
       _sending = false;
@@ -362,19 +496,29 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
   }
 
   Future<void> _flushOfflineQueue(String bookingId) async {
-    if (_offlineQueue.isEmpty || _sending) return;
+    final bookingPoints =
+        _offlineQueue.where((p) => p.bookingId == bookingId).toList();
+    if (bookingPoints.isEmpty || _sending) return;
+
     _sending = true;
     try {
-      await ref.read(poolStationApiProvider).sendSopTelemetryHeartbeat(
+      final res = await ref
+          .read(poolStationApiProvider)
+          .sendSopTelemetryHeartbeat(
             bookingId: bookingId,
             eventType: 'BACKFILL',
-            points: List<SopTelemetryPoint>.from(_offlineQueue),
+            points: bookingPoints,
           );
-      _offlineQueue.clear();
+      _offlineQueue.removeWhere((p) => p.bookingId == bookingId);
       await _persistOfflineQueue();
+
+      if (await _handleAutoStopIfNeeded(bookingId, res)) {
+        return;
+      }
+
       state = state.copyWith(
         lastPingSuccessAt: DateTime.now(),
-        queuedOfflineCount: 0,
+        queuedOfflineCount: _queueCountFor(bookingId),
         clearWarning: true,
       );
     } catch (_) {
@@ -386,27 +530,35 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
 
   Future<void> _reportDeviceEvent(String bookingId, String eventType) async {
     try {
-      await ref.read(poolStationApiProvider).sendSopTelemetryHeartbeat(
+      final res = await ref
+          .read(poolStationApiProvider)
+          .sendSopTelemetryHeartbeat(
             bookingId: bookingId,
             eventType: eventType,
             latitude: state.lastLat,
             longitude: state.lastLon,
           );
+      await _handleAutoStopIfNeeded(bookingId, res);
     } catch (_) {
       // best effort
     }
   }
 
   /// Auto-stop saat mobil masuk gerbang (RETURNED_AT_GATE) atau selesai (COMPLETED)
-  Future<void> stopTracking({String reason = 'Perjalanan selesai · GPS otomatis berhenti (Privasi UU PDP)'}) async {
+  Future<void> stopTracking({
+    String reason =
+        'Perjalanan selesai · GPS otomatis berhenti (Privasi UU PDP)',
+  }) async {
     final bkgId = state.activeBookingId;
-    if (bkgId != null && _offlineQueue.isNotEmpty) {
+    if (bkgId != null && _queueCountFor(bkgId) > 0) {
       await _flushOfflineQueue(bkgId);
     }
     _teardownStreams();
     state = DriverGpsState(
       isTracking: false,
       queuedOfflineCount: _offlineQueue.length,
+      lastAutoStoppedBookingId: state.lastAutoStoppedBookingId,
+      autoStopSignal: state.autoStopSignal,
       statusLabel: reason,
     );
   }

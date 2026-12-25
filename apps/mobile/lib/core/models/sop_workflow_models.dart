@@ -42,6 +42,13 @@ int? _sopOptInt(dynamic v) {
   return int.tryParse(v.toString());
 }
 
+double? _sopOptDouble(dynamic v) {
+  if (v == null) return null;
+  if (v is double) return v;
+  if (v is num) return v.toDouble();
+  return double.tryParse(v.toString());
+}
+
 DateTime? _sopDate(dynamic v) {
   if (v is String && v.trim().isNotEmpty) {
     return DateTime.tryParse(v.trim());
@@ -83,14 +90,22 @@ class SopWorkflowModel {
     required this.destination,
     required this.requesterName,
     required this.requesterDepartment,
+    this.internalDriverName,
+    required this.vehicleId,
     required this.plateNumber,
     required this.vehicleName,
     required this.vehicleQrCode,
     required this.vehicleCategory,
     required this.lastOdometerKm,
     required this.keyCustodyLocation,
+    required this.keyReturnTimeoutMinutes,
     required this.gpsOfflineIncidentsCount,
     required this.checklistItems,
+    this.isEmergency = false,
+    this.driverAckStatus = 'PENDING',
+    this.driverAckAt,
+    this.driverAppealCategory,
+    this.driverAppealReason,
     this.startTime,
     this.endTime,
     this.gatePassQr,
@@ -98,10 +113,12 @@ class SopWorkflowModel {
     this.preCheckoutCompletedAt,
     this.preCheckoutOdometerKm,
     this.preCheckoutFuelPct,
+    this.preCheckoutEtollBalance,
     this.gateCheckoutAt,
     this.gateReturnedAt,
     this.postCheckinCompletedAt,
     this.postCheckinOdometerKm,
+    this.postCheckinEtollBalance,
     this.keysReturnedAt,
     this.lastTelemetryAt,
   });
@@ -120,25 +137,45 @@ class SopWorkflowModel {
   final DateTime? endTime;
   final String requesterName;
   final String requesterDepartment;
+  final String? internalDriverName;
+  final String vehicleId;
   final String plateNumber;
   final String vehicleName;
   final String vehicleQrCode;
   final String vehicleCategory;
   final int lastOdometerKm;
   final String keyCustodyLocation;
+  final int keyReturnTimeoutMinutes;
   final String? gatePassQr;
   final String? qrImageDataUrl;
   final DateTime? preCheckoutCompletedAt;
   final int? preCheckoutOdometerKm;
   final int? preCheckoutFuelPct;
+  final double? preCheckoutEtollBalance;
   final DateTime? gateCheckoutAt;
   final DateTime? gateReturnedAt;
   final DateTime? postCheckinCompletedAt;
   final int? postCheckinOdometerKm;
+  final double? postCheckinEtollBalance;
   final DateTime? keysReturnedAt;
   final DateTime? lastTelemetryAt;
   final int gpsOfflineIncidentsCount;
+  final bool isEmergency;
+  final String driverAckStatus;
+  final DateTime? driverAckAt;
+  final String? driverAppealCategory;
+  final String? driverAppealReason;
   final List<SopChecklistItemModel> checklistItems;
+
+  bool get needsDriverAck =>
+      (bookingStatus == 'APPROVED' || bookingStatus == 'CHECKED_OUT') &&
+      driverAckStatus == 'PENDING';
+  bool get isDriverConfirmed => driverAckStatus == 'CONFIRMED';
+  bool get isDriverAppealed => driverAckStatus == 'APPEALED';
+  bool get canAppeal =>
+      bookingStatus == 'APPROVED' &&
+      preCheckoutCompletedAt == null &&
+      driverAckStatus != 'APPEAL_APPROVED';
 
   bool get needsPreCheckout =>
       bookingStatus == 'APPROVED' && preCheckoutCompletedAt == null;
@@ -187,24 +224,37 @@ class SopWorkflowModel {
       endTime: _sopDate(json['end_time']),
       requesterName: _sopStr(json['requester_name'], '-'),
       requesterDepartment: _sopStr(json['requester_department'], '-'),
+      internalDriverName: _sopOptStr(json['internal_driver_name']),
+      vehicleId: _sopStr(json['vehicle_id']),
       plateNumber: _sopStr(json['plate_number'], '-'),
       vehicleName: _sopStr(json['vehicle_name'], '-'),
       vehicleQrCode: _sopStr(json['vehicle_qr_code']),
       vehicleCategory: _sopStr(json['vehicle_category'], 'MPV'),
       lastOdometerKm: _sopInt(json['last_odometer_km']),
       keyCustodyLocation: _sopStr(json['key_custody_location'], 'SECURITY_POST'),
+      keyReturnTimeoutMinutes: () {
+        final v = _sopInt(json['key_return_timeout_minutes']);
+        return v > 0 ? v : 30;
+      }(),
       gatePassQr: _sopOptStr(json['gate_pass_qr']),
       qrImageDataUrl: _sopOptStr(json['qr_image_data_url']),
       preCheckoutCompletedAt: _sopDate(json['pre_checkout_completed_at']),
       preCheckoutOdometerKm: _sopOptInt(json['pre_checkout_odometer_km']),
       preCheckoutFuelPct: _sopOptInt(json['pre_checkout_fuel_pct']),
+      preCheckoutEtollBalance: _sopOptDouble(json['pre_checkout_etoll_balance']),
       gateCheckoutAt: _sopDate(json['gate_checkout_at']),
       gateReturnedAt: _sopDate(json['gate_returned_at']),
       postCheckinCompletedAt: _sopDate(json['post_checkin_completed_at']),
       postCheckinOdometerKm: _sopOptInt(json['post_checkin_odometer_km']),
+      postCheckinEtollBalance: _sopOptDouble(json['post_checkin_etoll_balance']),
       keysReturnedAt: _sopDate(json['keys_returned_at']),
       lastTelemetryAt: _sopDate(json['last_telemetry_at']),
       gpsOfflineIncidentsCount: _sopInt(json['gps_offline_incidents_count']),
+      isEmergency: json['is_emergency'] == true,
+      driverAckStatus: _sopStr(json['driver_ack_status'], 'PENDING').toUpperCase(),
+      driverAckAt: _sopDate(json['driver_ack_at']),
+      driverAppealCategory: _sopOptStr(json['driver_appeal_category']),
+      driverAppealReason: _sopOptStr(json['driver_appeal_reason']),
       checklistItems: _sopMapList(json['checklist_items'])
           .map(SopChecklistItemModel.fromJson)
           .toList(),
@@ -295,6 +345,7 @@ class SopTelemetryPoint {
     required this.speedKmh,
     required this.heading,
     required this.recordedAt,
+    this.bookingId,
   });
 
   final double latitude;
@@ -302,14 +353,17 @@ class SopTelemetryPoint {
   final double speedKmh;
   final double heading;
   final DateTime recordedAt;
+  final String? bookingId;
 
-  SopJsonMap toJson() {
+  SopJsonMap toJson({bool includeBookingId = false}) {
     return <String, dynamic>{
       'latitude': latitude,
       'longitude': longitude,
       'speed_kmh': speedKmh,
       'heading': heading,
       'recorded_at': recordedAt.toUtc().toIso8601String(),
+      if (includeBookingId && bookingId != null && bookingId!.isNotEmpty)
+        'booking_id': bookingId,
     };
   }
 
@@ -321,6 +375,295 @@ class SopTelemetryPoint {
       speedKmh: d(json['speed_kmh']),
       heading: d(json['heading']),
       recordedAt: _sopDate(json['recorded_at']) ?? DateTime.now().toUtc(),
+      bookingId: _sopOptStr(json['booking_id']),
+    );
+  }
+}
+
+class DriverAssignmentModel {
+  const DriverAssignmentModel({
+    required this.id,
+    required this.assignmentCode,
+    required this.driverId,
+    required this.driverName,
+    required this.driverUserId,
+    required this.requesterName,
+    required this.assignmentType,
+    required this.vehicleNote,
+    required this.destination,
+    required this.status,
+    this.driverAckStatus = 'PENDING',
+    this.driverAckAt,
+    this.driverAppealCategory,
+    this.driverAppealReason,
+    this.requesterDepartment,
+    this.startTime,
+    this.endTime,
+    this.notes,
+  });
+
+  final String id;
+  final String assignmentCode;
+  final String driverId;
+  final String driverName;
+  final String driverUserId;
+  final String requesterName;
+  final String? requesterDepartment;
+  final String assignmentType;
+  final String vehicleNote;
+  final String destination;
+  final DateTime? startTime;
+  final DateTime? endTime;
+  final String status;
+  final String driverAckStatus;
+  final DateTime? driverAckAt;
+  final String? driverAppealCategory;
+  final String? driverAppealReason;
+  final String? notes;
+
+  bool get isScheduled => status == 'SCHEDULED';
+  bool get isInProgress => status == 'IN_PROGRESS';
+  bool get isActive => isScheduled || isInProgress;
+  bool get needsDriverAck => isActive && driverAckStatus == 'PENDING';
+  bool get isDriverConfirmed => driverAckStatus == 'CONFIRMED';
+  bool get isDriverAppealed => driverAckStatus == 'APPEALED';
+  bool get canAppeal => isScheduled && driverAckStatus != 'APPEAL_APPROVED';
+
+  factory DriverAssignmentModel.fromJson(SopJsonMap json) {
+    return DriverAssignmentModel(
+      id: _sopStr(json['id']),
+      assignmentCode: _sopStr(json['assignment_code']),
+      driverId: _sopStr(json['driver_id']),
+      driverName: _sopStr(json['driver_name'], '-'),
+      driverUserId: _sopStr(json['driver_user_id']),
+      requesterName: _sopStr(json['requester_name'], '-'),
+      requesterDepartment: _sopOptStr(json['requester_department']),
+      assignmentType: _sopStr(json['assignment_type'], 'DRIVER_ONLY'),
+      vehicleNote: _sopStr(json['vehicle_note'], 'Kendaraan Pribadi / Non-Pool'),
+      destination: _sopStr(json['destination'], '-'),
+      startTime: _sopDate(json['start_time']),
+      endTime: _sopDate(json['end_time']),
+      status: _sopStr(json['status'], 'SCHEDULED').toUpperCase(),
+      driverAckStatus: _sopStr(json['driver_ack_status'], 'PENDING').toUpperCase(),
+      driverAckAt: _sopDate(json['driver_ack_at']),
+      driverAppealCategory: _sopOptStr(json['driver_appeal_category']),
+      driverAppealReason: _sopOptStr(json['driver_appeal_reason']),
+      notes: _sopOptStr(json['notes']),
+    );
+  }
+}
+
+class DriverNotificationModel {
+  const DriverNotificationModel({
+    required this.id,
+    required this.notifType,
+    required this.title,
+    required this.body,
+    required this.requiresAck,
+    required this.isRead,
+    this.taskKind,
+    this.taskId,
+    this.readAt,
+    this.createdAt,
+  });
+
+  final String id;
+  final String notifType;
+  final String? taskKind;
+  final String? taskId;
+  final String title;
+  final String body;
+  final bool requiresAck;
+  final bool isRead;
+  final DateTime? readAt;
+  final DateTime? createdAt;
+
+  bool get isEmergency => notifType == 'EMERGENCY_ASSIGNMENT';
+
+  factory DriverNotificationModel.fromJson(SopJsonMap json) {
+    return DriverNotificationModel(
+      id: _sopStr(json['id']),
+      notifType: _sopStr(json['notif_type']),
+      taskKind: _sopOptStr(json['task_kind']),
+      taskId: _sopOptStr(json['task_id']),
+      title: _sopStr(json['title']),
+      body: _sopStr(json['body']),
+      requiresAck: json['requires_ack'] == true,
+      isRead: json['is_read'] == true,
+      readAt: _sopDate(json['read_at']),
+      createdAt: _sopDate(json['created_at']),
+    );
+  }
+}
+
+class DriverNotificationFeed {
+  const DriverNotificationFeed({
+    required this.unreadCount,
+    required this.pendingAckCount,
+    required this.items,
+  });
+
+  final int unreadCount;
+  final int pendingAckCount;
+  final List<DriverNotificationModel> items;
+
+  factory DriverNotificationFeed.fromJson(SopJsonMap json) {
+    return DriverNotificationFeed(
+      unreadCount: _sopInt(json['unread_count']),
+      pendingAckCount: _sopInt(json['pending_ack_count']),
+      items: _sopMapList(json['items'])
+          .map(DriverNotificationModel.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class DriverHrisScheduleModel {
+  const DriverHrisScheduleModel({
+    required this.id,
+    required this.scheduleType,
+    required this.source,
+    this.startTime,
+    this.endTime,
+    this.notes,
+  });
+
+  final String id;
+  final String scheduleType;
+  final DateTime? startTime;
+  final DateTime? endTime;
+  final String? notes;
+  final String source;
+
+  factory DriverHrisScheduleModel.fromJson(SopJsonMap json) {
+    return DriverHrisScheduleModel(
+      id: _sopStr(json['id']),
+      scheduleType: _sopStr(json['schedule_type'], 'SHIFT').toUpperCase(),
+      startTime: _sopDate(json['start_time']),
+      endTime: _sopDate(json['end_time']),
+      notes: _sopOptStr(json['notes']),
+      source: _sopStr(json['source'], 'HRIS'),
+    );
+  }
+}
+
+class DriverUnifiedScheduleModel {
+  const DriverUnifiedScheduleModel({
+    required this.poolBookings,
+    required this.driverAssignments,
+    required this.hrisSchedules,
+    this.from,
+    this.to,
+  });
+
+  final DateTime? from;
+  final DateTime? to;
+  final List<SopWorkflowModel> poolBookings;
+  final List<DriverAssignmentModel> driverAssignments;
+  final List<DriverHrisScheduleModel> hrisSchedules;
+
+  factory DriverUnifiedScheduleModel.fromJson(SopJsonMap json) {
+    return DriverUnifiedScheduleModel(
+      from: _sopDate(json['from']),
+      to: _sopDate(json['to']),
+      poolBookings: _sopMapList(json['pool_bookings'])
+          .map(SopWorkflowModel.fromJson)
+          .toList(),
+      driverAssignments: _sopMapList(json['driver_assignments'])
+          .map(DriverAssignmentModel.fromJson)
+          .toList(),
+      hrisSchedules: _sopMapList(json['hris_schedules'])
+          .map(DriverHrisScheduleModel.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class DriverExpenseReportModel {
+  const DriverExpenseReportModel({
+    required this.id,
+    required this.taskKind,
+    required this.taskCode,
+    required this.taskLabel,
+    required this.expenseCategory,
+    required this.amount,
+    required this.receiptImageUrl,
+    required this.billedTo,
+    required this.status,
+    this.bookingId,
+    this.driverAssignmentId,
+    this.liters,
+    this.merchantName,
+    this.description,
+    this.expenseDate,
+    this.createdAt,
+  });
+
+  final String id;
+  final String taskKind;
+  final String? bookingId;
+  final String? driverAssignmentId;
+  final String taskCode;
+  final String taskLabel;
+  final String expenseCategory;
+  final double amount;
+  final double? liters;
+  final String? merchantName;
+  final String? description;
+  final String receiptImageUrl;
+  final String billedTo;
+  final String status;
+  final DateTime? expenseDate;
+  final DateTime? createdAt;
+
+  bool get canEdit => status == 'SUBMITTED';
+
+  factory DriverExpenseReportModel.fromJson(SopJsonMap json) {
+    return DriverExpenseReportModel(
+      id: _sopStr(json['id']),
+      taskKind: _sopStr(json['task_kind'], 'POOL_BOOKING'),
+      bookingId: _sopOptStr(json['booking_id']),
+      driverAssignmentId: _sopOptStr(json['driver_assignment_id']),
+      taskCode: _sopStr(json['task_code'], '-'),
+      taskLabel: _sopStr(json['task_label'], '-'),
+      expenseCategory: _sopStr(json['expense_category'], 'OTHER').toUpperCase(),
+      amount: _sopOptDouble(json['amount']) ?? 0,
+      liters: _sopOptDouble(json['liters']),
+      merchantName: _sopOptStr(json['merchant_name']),
+      description: _sopOptStr(json['description']),
+      receiptImageUrl: _sopStr(json['receipt_image_url']),
+      billedTo: _sopStr(json['billed_to'], 'COMPANY').toUpperCase(),
+      status: _sopStr(json['status'], 'SUBMITTED').toUpperCase(),
+      expenseDate: _sopDate(json['expense_date']),
+      createdAt: _sopDate(json['created_at']),
+    );
+  }
+}
+
+class DriverExpenseListResponse {
+  const DriverExpenseListResponse({
+    required this.totalAmount,
+    required this.totalCount,
+    required this.submittedCount,
+    required this.verifiedCount,
+    required this.items,
+  });
+
+  final double totalAmount;
+  final int totalCount;
+  final int submittedCount;
+  final int verifiedCount;
+  final List<DriverExpenseReportModel> items;
+
+  factory DriverExpenseListResponse.fromJson(SopJsonMap json) {
+    return DriverExpenseListResponse(
+      totalAmount: _sopOptDouble(json['total_amount']) ?? 0,
+      totalCount: _sopInt(json['total_count']),
+      submittedCount: _sopInt(json['submitted_count']),
+      verifiedCount: _sopInt(json['verified_count']),
+      items: _sopMapList(json['items'])
+          .map(DriverExpenseReportModel.fromJson)
+          .toList(),
     );
   }
 }

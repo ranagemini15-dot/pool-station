@@ -21,7 +21,17 @@ import {
   ROLE_LABELS,
   type Permission,
 } from "@/lib/rbac";
-import { fetchAuthMe } from "@/lib/rbac-api";
+import {
+  clearAuthSession,
+  getStoredAccessToken,
+  getStoredAuthUser,
+} from "@/lib/auth";
+import {
+  fetchAuthMe,
+  logoutSession,
+  type RbacAuthLoginResponse,
+  type RbacAuthUser,
+} from "@/lib/rbac-api";
 import type {
   ApprovalDelegation,
   DevPersona,
@@ -33,6 +43,11 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
 interface RoleContextValue {
+  authReady: boolean;
+  isAuthenticated: boolean;
+  authUser: RbacAuthUser | null;
+  applyLoginSession: (res: RbacAuthLoginResponse) => void;
+  logout: () => Promise<void>;
   persona: DevPersona;
   role: UserRole;
   roles: string[];
@@ -59,6 +74,9 @@ const RoleContext = React.createContext<RoleContextValue | null>(null);
 
 export function RoleProvider({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = React.useState(false);
+  const [authReady, setAuthReady] = React.useState(false);
+  const [isAuthenticated, setIsAuthenticated] = React.useState(false);
+  const [authUser, setAuthUser] = React.useState<RbacAuthUser | null>(null);
   const [persona, setPersona] = React.useState<DevPersona>(DEV_PERSONAS[0]);
   const [tenantId, setTenantIdState] = React.useState(DEFAULT_TENANT_ID);
   const [pools, setPools] = React.useState<Pool[]>([]);
@@ -81,8 +99,21 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadContextData = React.useCallback((activeUserId?: string) => {
+    const token = getStoredAccessToken();
+    const storedUser = getStoredAuthUser();
+    if (!token) {
+      setIsAuthenticated(false);
+      setAuthUser(null);
+      setEffectivePermissions(null);
+      setDeniedPermissions([]);
+      setAllowedMenus([]);
+      setAuthSource("fallback");
+      setAuthReady(true);
+      return;
+    }
+
     const active = getActivePersona();
-    const uid = activeUserId ?? active.id;
+    const uid = activeUserId ?? storedUser?.id ?? active.id;
 
     getPools()
       .then((list) => setPools(list))
@@ -98,31 +129,88 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
 
     fetchAuthMe()
       .then((me) => {
-        setRoles(me.roles.length > 0 ? me.roles : [active.role]);
+        const primaryRole = (me.roles[0] || me.user.role || "USER") as UserRole;
+        setIsAuthenticated(true);
+        setAuthUser(me.user);
+        setPersona({
+          id: me.user.id,
+          name: me.user.full_name,
+          role: primaryRole,
+          label: `${me.user.full_name} (${primaryRole})`,
+        });
+        setRoles(me.roles.length > 0 ? me.roles : [primaryRole]);
         setEffectivePermissions(me.permissions);
         setDeniedPermissions(me.denied_permissions);
         setPermVersion(me.perm_version);
         setAllowedMenus(me.menus);
         setAuthSource("backend");
       })
-      .catch(() => {
-        setRoles([active.role]);
-        setEffectivePermissions(null);
-        setDeniedPermissions([]);
-        setPermVersion(1);
-        setAllowedMenus([]);
-        setAuthSource("fallback");
+      .catch((err) => {
+        if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 401) {
+          clearAuthSession();
+          setIsAuthenticated(false);
+          setAuthUser(null);
+          setEffectivePermissions(null);
+          setDeniedPermissions([]);
+          setAllowedMenus([]);
+          setAuthSource("fallback");
+        } else {
+          // Offline transient error: pertahankan sesi tersimpan sementara
+          setIsAuthenticated(Boolean(getStoredAccessToken()));
+          if (storedUser) {
+            const r = (storedUser.role || "USER") as UserRole;
+            setAuthUser(storedUser);
+            setPersona({
+              id: storedUser.id,
+              name: storedUser.full_name,
+              role: r,
+              label: `${storedUser.full_name} (${r})`,
+            });
+            setRoles([r]);
+          }
+          setAuthSource("fallback");
+        }
+      })
+      .finally(() => {
+        setAuthReady(true);
       });
   }, []);
 
   React.useEffect(() => {
     setMounted(true);
-    const p = getActivePersona();
-    setPersona(p);
+    const storedUser = getStoredAuthUser();
+    const token = getStoredAccessToken();
     setTenantIdState(getActiveTenantId());
-    setRoles([p.role]);
-    loadContextData(p.id);
+    if (token && storedUser) {
+      const r = (storedUser.role || "USER") as UserRole;
+      setIsAuthenticated(true);
+      setAuthUser(storedUser);
+      setPersona({
+        id: storedUser.id,
+        name: storedUser.full_name,
+        role: r,
+        label: `${storedUser.full_name} (${r})`,
+      });
+      setRoles([r]);
+    }
+    loadContextData(storedUser?.id);
 
+    const onAuthChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ authenticated: boolean; user: RbacAuthUser | null }>).detail;
+      if (detail?.authenticated) {
+        setIsAuthenticated(true);
+        if (detail.user) setAuthUser(detail.user);
+        loadContextData(detail.user?.id);
+      } else {
+        setIsAuthenticated(false);
+        setAuthUser(null);
+        setEffectivePermissions(null);
+        setDeniedPermissions([]);
+        setAllowedMenus([]);
+        setAuthSource("fallback");
+        setAuthReady(true);
+      }
+    };
     const onPersonaChanged = (e: Event) => {
       const detail = (e as CustomEvent<DevPersona>).detail;
       if (detail) {
@@ -132,9 +220,11 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
       }
     };
     const onRefresh = () => loadContextData();
+    window.addEventListener("pool-station:auth-changed", onAuthChanged);
     window.addEventListener("pool-station:persona-changed", onPersonaChanged);
     window.addEventListener("pool-station:data-refresh", onRefresh);
     return () => {
+      window.removeEventListener("pool-station:auth-changed", onAuthChanged);
       window.removeEventListener(
         "pool-station:persona-changed",
         onPersonaChanged
@@ -142,6 +232,42 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("pool-station:data-refresh", onRefresh);
     };
   }, [loadContextData]);
+
+  const applyLoginSession = React.useCallback(
+    (res: RbacAuthLoginResponse) => {
+      const primaryRole = (res.roles[0] || res.user.role || "USER") as UserRole;
+      setIsAuthenticated(true);
+      setAuthUser(res.user);
+      setPersona({
+        id: res.user.id,
+        name: res.user.full_name,
+        role: primaryRole,
+        label: `${res.user.full_name} (${primaryRole})`,
+      });
+      setRoles(res.roles.length > 0 ? res.roles : [primaryRole]);
+      setEffectivePermissions(res.permissions);
+      setDeniedPermissions([]);
+      setPermVersion(res.perm_version);
+      setAuthSource("backend");
+      setAuthReady(true);
+      loadContextData(res.user.id);
+    },
+    [loadContextData]
+  );
+
+  const logout = React.useCallback(async () => {
+    await logoutSession();
+    clearAuthSession();
+    setIsAuthenticated(false);
+    setAuthUser(null);
+    setEffectivePermissions(null);
+    setDeniedPermissions([]);
+    setAllowedMenus([]);
+    setUserScopes([]);
+    setActiveDelegations([]);
+    setAuthSource("fallback");
+    setAuthReady(true);
+  }, []);
 
   const switchPersona = React.useCallback((personaId: string) => {
     const next = setActivePersona(personaId);
@@ -164,6 +290,11 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     const activeDeniedPerms = mounted ? deniedPermissions : [];
 
     return {
+      authReady: mounted && authReady,
+      isAuthenticated: mounted && isAuthenticated,
+      authUser: mounted ? authUser : null,
+      applyLoginSession,
+      logout,
       persona: activePersona,
       role: activePersona.role,
       roles: activeRoles,
@@ -199,6 +330,11 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     };
   }, [
     mounted,
+    authReady,
+    isAuthenticated,
+    authUser,
+    applyLoginSession,
+    logout,
     persona,
     roles,
     effectivePermissions,

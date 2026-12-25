@@ -25,6 +25,7 @@ import {
   Home,
   LayoutDashboard,
   ListChecks,
+  LogOut,
   Mail,
   MapPin,
   Menu,
@@ -53,10 +54,13 @@ import {
   getVehicleDocuments,
   getVehicles,
 } from "@/lib/api";
+import { changeOwnPassword, RbacApiError } from "@/lib/rbac-api";
 import type { Permission } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { BookingCreateDialog } from "./BookingCreateDialog";
 import { RoleProvider, useRole } from "./RoleContext";
 
@@ -342,11 +346,20 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/dashboard";
   const router = useRouter();
   const searchParams = useSearchParams();
-  const isKiosk = (pathname === "/board" && searchParams.get("kiosk") === "true") || pathname === "/book" || pathname.startsWith("/book/") || pathname.startsWith("/m/");
+  const isKiosk =
+    (pathname === "/board" && searchParams.get("kiosk") === "true") ||
+    pathname === "/login" ||
+    pathname === "/book" ||
+    pathname.startsWith("/book/") ||
+    pathname.startsWith("/m/");
 
   const {
+    authReady,
+    isAuthenticated,
+    authUser,
+    roles: activeRoles,
+    logout,
     persona,
-    switchPersona,
     tenantId,
     setTenantId,
     can,
@@ -354,6 +367,14 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     activePoolId,
     setActivePoolId,
   } = useRole();
+
+  const [pwOpen, setPwOpen] = React.useState(false);
+  const [curPw, setCurPw] = React.useState("");
+  const [newPw, setNewPw] = React.useState("");
+  const [confirmPw, setConfirmPw] = React.useState("");
+  const [pwSaving, setPwSaving] = React.useState(false);
+  const [pwErr, setPwErr] = React.useState<string | null>(null);
+  const [pwOk, setPwOk] = React.useState<string | null>(null);
 
   // Default collapsed icon rail matching image_fdbebc.png
   const [collapsed, setCollapsed] = React.useState(true);
@@ -502,7 +523,14 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
-    if (isKiosk) return;
+    if (isKiosk || !authReady) return;
+    if (!isAuthenticated) {
+      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    }
+  }, [isKiosk, authReady, isAuthenticated, pathname, router]);
+
+  React.useEffect(() => {
+    if (isKiosk || !isAuthenticated) return;
     getHealth()
       .then(() => setApiOnline(true))
       .catch(() => setApiOnline(false));
@@ -510,10 +538,18 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     const onRefresh = () => loadAlerts();
     window.addEventListener("pool-station:data-refresh", onRefresh);
     return () => window.removeEventListener("pool-station:data-refresh", onRefresh);
-  }, [isKiosk, loadAlerts, tenantId]);
+  }, [isKiosk, isAuthenticated, loadAlerts, tenantId]);
 
   if (isKiosk) {
     return <div className="min-h-screen bg-background">{children}</div>;
+  }
+
+  if (!authReady || !isAuthenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Memeriksa sesi login...
+      </div>
+    );
   }
 
   const breadcrumbs = BREADCRUMB_MAP[pathname] ?? ["Pool Station"];
@@ -816,11 +852,24 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
             {openMenu === "profile" && (
               <div className="absolute right-0 mt-2 w-72 rounded-xl border border-border bg-card shadow-card-overlap z-50">
-                <div className="border-b border-border px-4 py-3">
-                  <p className="font-heading text-xs font-semibold text-foreground truncate">
-                    {persona.label}
+                <div className="border-b border-border px-4 py-3 space-y-1">
+                  <p className="font-heading text-xs font-bold text-foreground truncate">
+                    {authUser?.full_name ?? persona.name}
                   </p>
-                  <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <p className="font-mono text-[10px] text-muted-foreground truncate">
+                    {authUser ? `${authUser.employee_id} · ${authUser.email}` : persona.label}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
+                    {activeRoles.map((rc) => (
+                      <span
+                        key={rc}
+                        className="rounded bg-accent px-1.5 py-0.5 font-mono text-[9px] font-semibold text-primary"
+                      >
+                        {rc}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="pt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <span
                       className={cn(
                         "h-1.5 w-1.5 rounded-full",
@@ -840,35 +889,36 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   </p>
                 </div>
 
-                {/* Dev RBAC Switcher */}
-                <div className="border-b border-border p-2">
-                  <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
-                    Ganti Peran (Dev RBAC)
-                  </p>
-                  <div className="max-h-48 overflow-y-auto space-y-0.5">
-                    {DEV_PERSONAS.map((p) => {
-                      const isSelected = p.id === persona.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => {
-                            switchPersona(p.id);
-                            setOpenMenu(null);
-                          }}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                            isSelected
-                              ? "bg-accent font-semibold text-primary"
-                              : "text-foreground hover:bg-secondary"
-                          )}
-                        >
-                          <span className="truncate">{p.label}</span>
-                          {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Account Actions: Ganti Password & Logout */}
+                <div className="border-b border-border p-1.5 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPwErr(null);
+                      setPwOk(null);
+                      setCurPw("");
+                      setNewPw("");
+                      setConfirmPw("");
+                      setOpenMenu(null);
+                      setPwOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+                  >
+                    <Settings2 className="h-3.5 w-3.5 text-primary" />
+                    <span>Ganti Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setOpenMenu(null);
+                      await logout();
+                      router.replace("/login");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-status-overdue transition-colors hover:bg-status-overdue-soft"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Keluar (Logout)</span>
+                  </button>
                 </div>
 
                 {/* Tenant UUID Config */}
@@ -1251,6 +1301,102 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           window.dispatchEvent(new CustomEvent("pool-station:data-refresh"))
         }
       />
+
+      <DrawerModal
+        open={pwOpen}
+        onClose={() => setPwOpen(false)}
+        title="Ganti Password Akun"
+        description="Perbarui password login Anda. Password baru minimal 6 karakter."
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setPwOpen(false)}>
+              Batal
+            </Button>
+            <Button variant="accent" form="self-pw-form" type="submit" disabled={pwSaving}>
+              {pwSaving ? "Menyimpan..." : "Simpan Password"}
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="self-pw-form"
+          className="space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPwErr(null);
+            setPwOk(null);
+            if (newPw.length < 6) {
+              setPwErr("Password baru minimal 6 karakter.");
+              return;
+            }
+            if (newPw !== confirmPw) {
+              setPwErr("Konfirmasi password baru tidak cocok.");
+              return;
+            }
+            setPwSaving(true);
+            try {
+              await changeOwnPassword({
+                current_password: curPw,
+                new_password: newPw,
+              });
+              setPwOk("Password berhasil diperbarui.");
+              setCurPw("");
+              setNewPw("");
+              setConfirmPw("");
+            } catch (err) {
+              setPwErr(
+                err instanceof RbacApiError
+                  ? err.message
+                  : "Gagal mengganti password."
+              );
+            } finally {
+              setPwSaving(false);
+            }
+          }}
+        >
+          {pwErr && (
+            <div className="rounded-lg border border-status-overdue/30 bg-status-overdue-soft px-3 py-2 text-xs text-status-overdue">
+              {pwErr}
+            </div>
+          )}
+          {pwOk && (
+            <div className="rounded-lg border border-status-available/30 bg-status-available-soft px-3 py-2 text-xs text-status-available">
+              {pwOk}
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="cur-pw">Password Saat Ini</Label>
+            <Input
+              id="cur-pw"
+              type="password"
+              value={curPw}
+              onChange={(e) => setCurPw(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-pw">Password Baru</Label>
+            <Input
+              id="new-pw"
+              type="password"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="confirm-pw">Ulangi Password Baru</Label>
+            <Input
+              id="confirm-pw"
+              type="password"
+              value={confirmPw}
+              onChange={(e) => setConfirmPw(e.target.value)}
+              required
+            />
+          </div>
+        </form>
+      </DrawerModal>
     </div>
   );
 }

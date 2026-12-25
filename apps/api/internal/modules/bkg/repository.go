@@ -314,7 +314,8 @@ WHERE tenant_id = $1
 	return conflict, nil
 }
 
-// CheckDriverSchedule verifies an HRIS SHIFT covers [start, end) and no LEAVE/SICK/PERMIT/OFF overlaps it.
+// CheckDriverSchedule checks whether an internal driver has a blocking absence (LEAVE/SICK/PERMIT or ALPA OFF).
+// Regular SHIFT and normal weekend/holiday OFF rows do not block availability.
 func (r *Repository) CheckDriverSchedule(ctx context.Context, tx pgx.Tx, tenantID, driverID uuid.UUID, start, end time.Time) (bool, bool, error) {
 	const query = `
 SELECT
@@ -331,11 +332,16 @@ SELECT 1
 FROM emp_driver_schedules
 WHERE tenant_id = $1
   AND driver_id = $2
-  AND schedule_type IN (
-'LEAVE'::public.driver_schedule_type,
-'SICK'::public.driver_schedule_type,
-'PERMIT'::public.driver_schedule_type,
-'OFF'::public.driver_schedule_type
+  AND (
+    schedule_type IN (
+      'LEAVE'::public.driver_schedule_type,
+      'SICK'::public.driver_schedule_type,
+      'PERMIT'::public.driver_schedule_type
+    )
+    OR (
+      schedule_type = 'OFF'::public.driver_schedule_type
+      AND LOWER(COALESCE(notes, '')) ~ '(alpa|alpha|mangkir|tanpa keterangan)'
+    )
   )
   AND time_range && tstzrange($3, $4, '[)')
 ) AS has_absence
@@ -402,7 +408,8 @@ WHERE tenant_id = $1
 	return conflict, nil
 }
 
-// HasActiveDriverBookingConflict checks overlap against APPROVED/CHECKED_OUT bookings for an internal driver.
+// HasActiveDriverBookingConflict checks overlap against APPROVED/CHECKED_OUT pool bookings
+// AND active driver-only assignments (bkg_driver_assignments).
 func (r *Repository) HasActiveDriverBookingConflict(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -411,14 +418,24 @@ func (r *Repository) HasActiveDriverBookingConflict(
 	excludeBookingID *uuid.UUID,
 ) (bool, error) {
 	const query = `
-SELECT EXISTS (
-SELECT 1
-FROM bkg_bookings
-WHERE tenant_id = $1
-  AND internal_driver_id = $2
-  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
-  AND blocked_range && tstzrange($3, $4, '[)')
-  AND ($5::uuid IS NULL OR id <> $5::uuid)
+SELECT (
+	EXISTS (
+		SELECT 1
+		FROM bkg_bookings
+		WHERE tenant_id = $1
+		  AND internal_driver_id = $2
+		  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+		  AND blocked_range && tstzrange($3, $4, '[)')
+		  AND ($5::uuid IS NULL OR id <> $5::uuid)
+	)
+	OR EXISTS (
+		SELECT 1
+		FROM bkg_driver_assignments
+		WHERE tenant_id = $1
+		  AND driver_id = $2
+		  AND status IN ('SCHEDULED', 'IN_PROGRESS')
+		  AND blocked_range && tstzrange($3, $4, '[)')
+	)
 )
 `
 
@@ -429,7 +446,8 @@ WHERE tenant_id = $1
 	return conflict, nil
 }
 
-// HasActiveDriverBookingConflictByRange checks internal driver overlap using an existing tstzrange text.
+// HasActiveDriverBookingConflictByRange checks internal driver overlap against pool bookings
+// AND active driver-only assignments using an existing tstzrange text.
 func (r *Repository) HasActiveDriverBookingConflictByRange(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -438,14 +456,24 @@ func (r *Repository) HasActiveDriverBookingConflictByRange(
 	excludeBookingID *uuid.UUID,
 ) (bool, error) {
 	const query = `
-SELECT EXISTS (
-SELECT 1
-FROM bkg_bookings
-WHERE tenant_id = $1
-  AND internal_driver_id = $2
-  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
-  AND blocked_range && $3::tstzrange
-  AND ($4::uuid IS NULL OR id <> $4::uuid)
+SELECT (
+	EXISTS (
+		SELECT 1
+		FROM bkg_bookings
+		WHERE tenant_id = $1
+		  AND internal_driver_id = $2
+		  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+		  AND blocked_range && $3::tstzrange
+		  AND ($4::uuid IS NULL OR id <> $4::uuid)
+	)
+	OR EXISTS (
+		SELECT 1
+		FROM bkg_driver_assignments
+		WHERE tenant_id = $1
+		  AND driver_id = $2
+		  AND status IN ('SCHEDULED', 'IN_PROGRESS')
+		  AND blocked_range && $3::tstzrange
+	)
 )
 `
 
@@ -454,6 +482,211 @@ WHERE tenant_id = $1
 		return false, fmt.Errorf("check driver booking conflict by range: %w", err)
 	}
 	return conflict, nil
+}
+
+// HasCheckedOutVehicleConflict returns true if vehicleID is physically on the road (CHECKED_OUT)
+// during [start, blockedEnd) OR already started and not yet returned (overdue).
+func (r *Repository) HasCheckedOutVehicleConflict(ctx context.Context, tx pgx.Tx, tenantID, vehicleID uuid.UUID, start, blockedEnd time.Time) (bool, error) {
+	const query = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM bkg_bookings
+			WHERE tenant_id = $1
+			  AND vehicle_id = $2
+			  AND status = 'CHECKED_OUT'::public.booking_status
+			  AND (blocked_range && tstzrange($3, $4, '[)') OR start_time <= $4)
+		)
+	`
+	var conflict bool
+	if err := tx.QueryRow(ctx, query, tenantID, vehicleID, start, blockedEnd).Scan(&conflict); err != nil {
+		return false, fmt.Errorf("check checked-out vehicle conflict: %w", err)
+	}
+	return conflict, nil
+}
+
+// HasInProgressDriverConflict returns true if driverID is physically On-Going
+// (CHECKED_OUT pool booking or IN_PROGRESS driver assignment, including overdue trips not yet completed).
+// Break-Glass Emergency MUST ignore On-Going drivers and only preempt Available / Scheduled drivers.
+func (r *Repository) HasInProgressDriverConflict(ctx context.Context, tx pgx.Tx, tenantID, driverID uuid.UUID, start, blockedEnd time.Time) (bool, error) {
+	const query = `
+		SELECT (
+			EXISTS (
+				SELECT 1
+				FROM bkg_bookings
+				WHERE tenant_id = $1
+				  AND internal_driver_id = $2
+				  AND status = 'CHECKED_OUT'::public.booking_status
+				  AND (blocked_range && tstzrange($3, $4, '[)') OR start_time <= $4)
+			)
+			OR EXISTS (
+				SELECT 1
+				FROM bkg_driver_assignments
+				WHERE tenant_id = $1
+				  AND driver_id = $2
+				  AND status = 'IN_PROGRESS'
+				  AND (blocked_range && tstzrange($3, $4, '[)') OR start_time <= $4)
+			)
+		)
+	`
+	var conflict bool
+	if err := tx.QueryRow(ctx, query, tenantID, driverID, start, blockedEnd).Scan(&conflict); err != nil {
+		return false, fmt.Errorf("check in-progress driver conflict: %w", err)
+	}
+	return conflict, nil
+}
+
+// PreemptConflictingBookings locks and cancels pre-checkout bookings overlapping [start, blockedEnd).
+// When cancelAllInRange is true, cancels ALL pre-checkout bookings across the tenant in that time window;
+// otherwise cancels those matching vehicleID or internalDriverID.
+// Returns the BEFORE snapshots plus a requester_id -> full_name lookup map.
+func (r *Repository) PreemptConflictingBookings(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, vehicleID uuid.UUID,
+	internalDriverID *uuid.UUID,
+	start, blockedEnd time.Time,
+	cancelAllInRange bool,
+) ([]Booking, map[uuid.UUID]string, error) {
+	selectQuery := fmt.Sprintf(`
+		SELECT %s
+		FROM bkg_bookings
+		WHERE tenant_id = $1
+		  AND status IN (
+			'DRAFT'::public.booking_status,
+			'PENDING_APPROVAL'::public.booking_status,
+			'APPROVED'::public.booking_status
+		  )
+		  AND blocked_range && tstzrange($2, $3, '[)')
+		  AND ($4::boolean = true OR vehicle_id = $5 OR ($6::uuid IS NOT NULL AND internal_driver_id = $6::uuid))
+		ORDER BY start_time ASC
+		FOR UPDATE
+	`, bookingSelectColumns)
+
+	rows, err := tx.Query(ctx, selectQuery, tenantID, start, blockedEnd, cancelAllInRange, vehicleID, internalDriverID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock conflicting bookings: %w", err)
+	}
+	defer rows.Close()
+
+	beforeList := make([]Booking, 0)
+	ids := make([]uuid.UUID, 0)
+	reqIDs := make([]uuid.UUID, 0)
+	reqSeen := make(map[uuid.UUID]struct{})
+	for rows.Next() {
+		b, err := scanBooking(rows)
+		if err != nil {
+			return nil, nil, fmt.Errorf("scan conflicting booking: %w", err)
+		}
+		beforeList = append(beforeList, *b)
+		ids = append(ids, b.ID)
+		if _, ok := reqSeen[b.RequesterID]; !ok {
+			reqSeen[b.RequesterID] = struct{}{}
+			reqIDs = append(reqIDs, b.RequesterID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate conflicting bookings: %w", err)
+	}
+	rows.Close()
+
+	names := make(map[uuid.UUID]string, len(reqIDs))
+	if len(ids) == 0 {
+		return beforeList, names, nil
+	}
+
+	const cancelQuery = `
+		UPDATE bkg_bookings
+		SET status = 'CANCELLED'::public.booking_status
+		WHERE tenant_id = $1 AND id = ANY($2)
+	`
+	if _, err := tx.Exec(ctx, cancelQuery, tenantID, ids); err != nil {
+		return nil, nil, fmt.Errorf("cancel conflicting bookings: %w", err)
+	}
+
+	if len(reqIDs) > 0 {
+		nRows, err := tx.Query(ctx, `SELECT id, full_name FROM emp_user WHERE tenant_id = $1 AND id = ANY($2)`, tenantID, reqIDs)
+		if err == nil {
+			defer nRows.Close()
+			for nRows.Next() {
+				var uid uuid.UUID
+				var fullName string
+				if scanErr := nRows.Scan(&uid, &fullName); scanErr == nil {
+					names[uid] = fullName
+				}
+			}
+		}
+	}
+
+	return beforeList, names, nil
+}
+
+// PreemptConflictingDriverAssignments locks and cancels SCHEDULED driver-only assignments overlapping [start, blockedEnd).
+// Returns BEFORE snapshots for append-only audit logging.
+func (r *Repository) PreemptConflictingDriverAssignments(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID uuid.UUID,
+	driverID *uuid.UUID,
+	start, blockedEnd time.Time,
+	cancelAllInRange bool,
+	cancelReason string,
+) ([]DriverAssignment, error) {
+	if !cancelAllInRange && driverID == nil {
+		return nil, nil
+	}
+
+	selectQuery := fmt.Sprintf(`
+		SELECT %s
+		FROM bkg_driver_assignments da
+		INNER JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
+		INNER JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = d.tenant_id
+		INNER JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
+		INNER JOIN emp_user au ON au.id = da.assigned_by AND au.tenant_id = da.tenant_id
+		WHERE da.tenant_id = $1
+		  AND da.status = 'SCHEDULED'
+		  AND da.blocked_range && tstzrange($2, $3, '[)')
+		  AND ($4::boolean = true OR ($5::uuid IS NOT NULL AND da.driver_id = $5::uuid))
+		ORDER BY da.start_time ASC
+		FOR UPDATE OF da
+	`, driverAssignmentSelectColumns)
+
+	rows, err := tx.Query(ctx, selectQuery, tenantID, start, blockedEnd, cancelAllInRange, driverID)
+	if err != nil {
+		return nil, fmt.Errorf("lock conflicting driver assignments: %w", err)
+	}
+	defer rows.Close()
+
+	beforeList := make([]DriverAssignment, 0)
+	ids := make([]uuid.UUID, 0)
+	for rows.Next() {
+		a, err := scanDriverAssignment(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan conflicting driver assignment: %w", err)
+		}
+		beforeList = append(beforeList, *a)
+		ids = append(ids, a.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conflicting driver assignments: %w", err)
+	}
+	rows.Close()
+
+	if len(ids) == 0 {
+		return beforeList, nil
+	}
+
+	const cancelQuery = `
+		UPDATE bkg_driver_assignments
+		SET
+			status = 'CANCELLED',
+			cancel_reason = $3
+		WHERE tenant_id = $1 AND id = ANY($2)
+	`
+	if _, err := tx.Exec(ctx, cancelQuery, tenantID, ids, cancelReason); err != nil {
+		return nil, fmt.Errorf("cancel conflicting driver assignments: %w", err)
+	}
+
+	return beforeList, nil
 }
 
 // CreateBookingParams carries validated values to persist a new bkg_bookings row.

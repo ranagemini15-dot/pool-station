@@ -1,3 +1,9 @@
+import {
+  clearAuthSession,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  saveAuthSession,
+} from "./auth";
 import type {
   ApiErrorBody,
   ApiMeta,
@@ -10,6 +16,7 @@ import type {
   BookingPIIRecord,
   ConnectorTestResponse,
   CreateBookingRequest,
+  CreateDriverAssignmentPayload,
   CreateExpensePayload,
   CreateKioskTokenResponse,
   CreatePoolPayload,
@@ -19,6 +26,7 @@ import type {
   CustomFieldValue,
   DevPersona,
   DispatchBookingPayload,
+  DriverAssignment,
   DriverScheduleView,
   Employee,
   FleetCard,
@@ -152,10 +160,11 @@ interface RequestOptions extends Omit<RequestInit, "headers"> {
 
 export async function apiFetch<T>(
   path: string,
-  options: RequestOptions = {}
+  options: RequestOptions = {},
+  isRetry = false
 ): Promise<ApiResponse<T>> {
-  const persona = getActivePersona();
   const tenantId = getActiveTenantId();
+  const token = getStoredAccessToken();
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-Platform": "WEB",
@@ -168,8 +177,13 @@ export async function apiFetch<T>(
 
   if (!options.skipTenant) {
     headers["X-Tenant-ID"] = tenantId;
-    headers["X-User-ID"] = persona.id;
-    headers["X-User-Role"] = persona.role;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    } else {
+      const persona = getActivePersona();
+      headers["X-User-ID"] = persona.id;
+      headers["X-User-Role"] = persona.role;
+    }
   }
 
   let response: Response;
@@ -185,6 +199,52 @@ export async function apiFetch<T>(
       "NETWORK_ERROR",
       "Tidak dapat terhubung ke server API (pastikan backend berjalan di localhost:8080)."
     );
+  }
+
+  // Silent refresh token sekali saat access token kedaluwarsa (401)
+  if (
+    response.status === 401 &&
+    !isRetry &&
+    token &&
+    !path.startsWith("/auth/login") &&
+    !path.startsWith("/auth/refresh")
+  ) {
+    const rt = getStoredRefreshToken();
+    if (rt) {
+      try {
+        const refRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-Tenant-ID": tenantId,
+            "X-Platform": "WEB",
+          },
+          body: JSON.stringify({ refresh_token: rt }),
+          cache: "no-store",
+        });
+        if (refRes.ok) {
+          const refJson = (await refRes.json()) as {
+            data?: {
+              access_token?: string;
+              refresh_token?: string;
+              user?: unknown;
+            };
+          };
+          if (refJson.data?.access_token && refJson.data?.refresh_token) {
+            saveAuthSession({
+              accessToken: refJson.data.access_token,
+              refreshToken: refJson.data.refresh_token,
+              user: (refJson.data.user as never) ?? null,
+            });
+            return apiFetch<T>(path, options, true);
+          }
+        }
+      } catch {
+        // jatuh ke clearAuthSession di bawah
+      }
+    }
+    clearAuthSession();
   }
 
   let payload: ApiResponse<T> | ApiErrorBody | null = null;
@@ -271,6 +331,7 @@ export async function getEmployees(params?: {
   status?: string;
   role?: string;
   department?: string;
+  search?: string;
   page?: number;
   limit?: number;
 }): Promise<{ items: Employee[]; meta?: ApiMeta }> {
@@ -278,11 +339,66 @@ export async function getEmployees(params?: {
     status: params?.status,
     role: params?.role,
     department: params?.department,
+    search: params?.search,
     page: params?.page ?? 1,
     limit: params?.limit ?? 100,
   });
   const res = await apiFetch<Employee[]>(`/employees${qs}`);
   return { items: res.data ?? [], meta: res.meta };
+}
+
+/**
+ * Mengambil seluruh karyawan HRIS (emp_mstr) lintas halaman agar dropdown & pencarian
+ * tidak terpotong di 100 baris.
+ */
+export async function getAllEmployees(params?: {
+  status?: string;
+  department?: string;
+}): Promise<Employee[]> {
+  const requestedPageSize = 1000;
+  const first = await getEmployees({
+    ...params,
+    page: 1,
+    limit: requestedPageSize,
+  });
+
+  const seen = new Set<string>();
+  const all: Employee[] = [];
+  const pushUnique = (rows: Employee[]) => {
+    for (const row of rows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        all.push(row);
+      }
+    }
+  };
+
+  pushUnique(first.items);
+
+  const total = first.meta?.total ?? first.items.length;
+  if (all.length < total && first.items.length > 0) {
+    const metaLimit = first.meta?.limit;
+    const effectivePageSize = Math.min(
+      first.items.length,
+      metaLimit && metaLimit > 0 ? metaLimit : first.items.length
+    );
+    const pages = Math.ceil(total / effectivePageSize);
+    const rest = await Promise.all(
+      Array.from({ length: Math.max(0, pages - 1) }, (_, i) =>
+        getEmployees({ ...params, page: i + 2, limit: effectivePageSize })
+      )
+    );
+    for (const r of rest) {
+      pushUnique(r.items);
+    }
+  }
+
+  return all;
+}
+
+export async function getDrivers(): Promise<AvailableDriver[]> {
+  const res = await apiFetch<AvailableDriver[]>("/drivers");
+  return res.data ?? [];
 }
 
 export async function getAvailableDrivers(
@@ -295,6 +411,53 @@ export async function getAvailableDrivers(
   });
   const res = await apiFetch<AvailableDriver[]>(`/drivers/available${qs}`);
   return res.data ?? [];
+}
+
+export async function getDriverAssignments(params?: {
+  driver_id?: string;
+  requester_id?: string;
+  status?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: DriverAssignment[]; meta?: ApiMeta }> {
+  const qs = buildQuery({
+    driver_id: params?.driver_id,
+    requester_id: params?.requester_id,
+    status: params?.status,
+    from: params?.from,
+    to: params?.to,
+    page: params?.page ?? 1,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<DriverAssignment[]>(`/driver-assignments${qs}`);
+  return { items: res.data ?? [], meta: res.meta };
+}
+
+export async function createDriverAssignment(
+  payload: CreateDriverAssignmentPayload
+): Promise<DriverAssignment> {
+  const res = await apiFetch<DriverAssignment>("/driver-assignments", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateDriverAssignmentStatus(
+  id: string,
+  status: "IN_PROGRESS" | "COMPLETED" | "CANCELLED",
+  reason?: string
+): Promise<DriverAssignment> {
+  const res = await apiFetch<DriverAssignment>(
+    `/driver-assignments/${id}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status, reason: reason || undefined }),
+    }
+  );
+  return res.data;
 }
 
 export async function getDriverSchedules(params?: {
@@ -1276,13 +1439,23 @@ export async function dryRunConnector(
 
 export async function syncConnector(
   id: string,
-  records?: Array<Record<string, unknown>>
+  records?: Array<Record<string, unknown>>,
+  options?: {
+    attendance_from?: string;
+    attendance_to?: string;
+    include_unfiltered_requests?: boolean;
+  }
 ): Promise<IntegrationConnector> {
   const res = await apiFetch<IntegrationConnector>(
     `/integrations/connectors/${id}/sync`,
     {
       method: "POST",
-      body: JSON.stringify({ records: records ?? [] }),
+      body: JSON.stringify({
+        records: records ?? [],
+        ...(options?.attendance_from ? { attendance_from: options.attendance_from } : {}),
+        ...(options?.attendance_to ? { attendance_to: options.attendance_to } : {}),
+        ...(options?.include_unfiltered_requests ? { include_unfiltered_requests: true } : {}),
+      }),
     }
   );
   return res.data;

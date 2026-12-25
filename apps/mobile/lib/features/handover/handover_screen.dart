@@ -329,7 +329,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Panel Verifikasi QR Cetakan khusus Pos Security / Admin GA
-                SecuritySopGateCard(onCompletedAction: _load),
+                SecuritySopGateCard(onCompletedAction: _loadData),
                 const SizedBox(height: AppTokens.s3),
                 SecurityQrVerifyCard(
                   onVerifiedBooking: _handleSecurityQrVerified,

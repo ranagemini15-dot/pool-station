@@ -118,7 +118,11 @@ func (h *Handler) CreateEmergency(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkg.RespondOK(w, http.StatusCreated, "Booking darurat berhasil dibuat dan dicatat ke audit log", booking, nil)
+	msg := "Booking darurat berhasil dibuat dan dicatat ke audit log"
+	if len(booking.PreemptedBookings) > 0 || len(booking.PreemptedDriverAssignments) > 0 {
+		msg = "Booking darurat berhasil diterbitkan (Gate Pass QR aktif) dan jadwal bentrok dibatalkan otomatis"
+	}
+	pkg.RespondOK(w, http.StatusCreated, msg, booking, nil)
 }
 
 // ListApprovals handles GET /api/v1/bookings/{id}/approvals.

@@ -27,10 +27,15 @@ func NewHandler(svc *Service) *Handler {
 // ListEmployees handles GET /api/v1/employees.
 func (h *Handler) ListEmployees(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	search := strings.TrimSpace(q.Get("search"))
+	if search == "" {
+		search = strings.TrimSpace(q.Get("q"))
+	}
 	filter := ListEmployeesFilter{
 		Status:     strings.TrimSpace(q.Get("status")),
 		Role:       strings.TrimSpace(q.Get("role")),
 		Department: strings.TrimSpace(q.Get("department")),
+		Search:     search,
 	}
 	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
 		parsed, err := strconv.Atoi(rawPage)
@@ -55,6 +60,16 @@ func (h *Handler) ListEmployees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkg.RespondOK(w, http.StatusOK, "Daftar karyawan berhasil diambil", items, meta)
+}
+
+// ListDrivers handles GET /api/v1/drivers.
+func (h *Handler) ListDrivers(w http.ResponseWriter, r *http.Request) {
+	drivers, err := h.svc.ListDrivers(r.Context())
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Daftar supir internal berhasil diambil", drivers, nil)
 }
 
 // ListAvailableDrivers handles GET /api/v1/drivers/available.

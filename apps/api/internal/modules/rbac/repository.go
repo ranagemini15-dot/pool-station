@@ -45,14 +45,15 @@ func (r *Repository) ResolveTenantID(ctx context.Context, tx pgx.Tx, tenantCode 
 	return id, nil
 }
 
-func (r *Repository) GetUserByEmail(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, email string) (*AuthUser, error) {
+func (r *Repository) GetUserByIdentifier(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, identifier string) (*AuthUser, error) {
 	const q = `
 SELECT id, tenant_id, employee_id, full_name, email, department, cost_center_code, job_title, role::text, status::text
 FROM emp_user
-WHERE tenant_id = $1 AND LOWER(email) = LOWER($2)
+WHERE tenant_id = $1 AND (LOWER(email) = LOWER($2) OR LOWER(employee_id) = LOWER($2))
+LIMIT 1
 `
 	var u AuthUser
-	err := tx.QueryRow(ctx, q, tenantID, strings.TrimSpace(email)).Scan(
+	err := tx.QueryRow(ctx, q, tenantID, strings.TrimSpace(identifier)).Scan(
 		&u.ID, &u.TenantID, &u.EmployeeID, &u.FullName, &u.Email,
 		&u.Department, &u.CostCenterCode, &u.JobTitle, &u.Role, &u.Status,
 	)
@@ -60,9 +61,13 @@ WHERE tenant_id = $1 AND LOWER(email) = LOWER($2)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("get user by email: %w", err)
+		return nil, fmt.Errorf("get user by identifier: %w", err)
 	}
 	return &u, nil
+}
+
+func (r *Repository) GetUserByEmail(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, email string) (*AuthUser, error) {
+	return r.GetUserByIdentifier(ctx, tx, tenantID, email)
 }
 
 func (r *Repository) GetUserByID(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) (*AuthUser, error) {
@@ -96,18 +101,30 @@ func (r *Repository) EnsureUserAccount(ctx context.Context, tx pgx.Tx, tenantID,
 	}
 	const q = `
 INSERT INTO sys_user_accounts (tenant_id, user_id, auth_provider, access_status, perm_version, activated_at)
-VALUES ($1, $2, 'LOCAL', $3, 1, CASE WHEN $3 = 'ACTIVE' THEN NOW() ELSE NULL END)
+VALUES ($1, $2, 'LOCAL', $3::text, 1, CASE WHEN $3::text = 'ACTIVE' THEN NOW() ELSE NULL END)
 ON CONFLICT (tenant_id, user_id) DO UPDATE
 SET updated_at = sys_user_accounts.updated_at
-RETURNING id, tenant_id, user_id, auth_provider, access_status, perm_version, mfa_enabled, last_login_at
+RETURNING id, tenant_id, user_id, auth_provider, access_status, perm_version, mfa_enabled, password_hash, last_login_at
 `
 	var a UserAccount
 	if err := tx.QueryRow(ctx, q, tenantID, userID, accessStatus).Scan(
-		&a.ID, &a.TenantID, &a.UserID, &a.AuthProvider, &a.AccessStatus, &a.PermVersion, &a.MFAEnabled, &a.LastLoginAt,
+		&a.ID, &a.TenantID, &a.UserID, &a.AuthProvider, &a.AccessStatus, &a.PermVersion, &a.MFAEnabled, &a.PasswordHash, &a.LastLoginAt,
 	); err != nil {
 		return nil, fmt.Errorf("ensure user account: %w", err)
 	}
 	return &a, nil
+}
+
+func (r *Repository) SetUserPasswordHash(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, passwordHash string) error {
+	_, err := tx.Exec(ctx, `
+INSERT INTO sys_user_accounts (tenant_id, user_id, auth_provider, access_status, perm_version, password_hash, activated_at)
+VALUES ($1, $2, 'LOCAL', 'ACTIVE', 2, $3, NOW())
+ON CONFLICT (tenant_id, user_id) DO UPDATE
+SET password_hash = EXCLUDED.password_hash,
+    perm_version  = sys_user_accounts.perm_version + 1,
+    updated_at    = NOW()
+`, tenantID, userID, passwordHash)
+	return err
 }
 
 func (r *Repository) TouchLastLogin(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
@@ -232,7 +249,38 @@ ORDER BY permission_code ASC
 			roles[idx].Permissions = append(roles[idx].Permissions, code)
 		}
 	}
-	return roles, pRows.Err()
+	if err := pRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Count active users bound to each role (either via role_id or uppercase role_code).
+	cRows, err := tx.Query(ctx, `
+SELECT r.id, COUNT(DISTINCT s.user_id)::int
+FROM sys_roles r
+LEFT JOIN sys_user_scopes s
+  ON s.tenant_id = r.tenant_id
+ AND s.is_active = TRUE
+ AND (s.role_id = r.id OR UPPER(s.role_code) = UPPER(r.code))
+WHERE r.tenant_id = $1
+GROUP BY r.id
+`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("count role users: %w", err)
+	}
+	defer cRows.Close()
+	for cRows.Next() {
+		var (
+			rid   uuid.UUID
+			count int
+		)
+		if err := cRows.Scan(&rid, &count); err != nil {
+			return nil, err
+		}
+		if idx, ok := idxByID[rid]; ok {
+			roles[idx].UserCount = count
+		}
+	}
+	return roles, cRows.Err()
 }
 
 func (r *Repository) GetRoleByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, forUpdate bool) (*Role, error) {
@@ -338,6 +386,26 @@ RETURNING id, tenant_id, code, name, description, is_system, is_active, created_
 	}
 	updated.Permissions = role.Permissions
 	return &updated, nil
+}
+
+func (r *Repository) CountActiveUsersForRole(ctx context.Context, tx pgx.Tx, tenantID, roleID uuid.UUID, roleCode string) (int, error) {
+	var count int
+	err := tx.QueryRow(ctx, `
+SELECT COUNT(DISTINCT user_id)::int
+FROM sys_user_scopes
+WHERE tenant_id = $1
+  AND is_active = TRUE
+  AND (role_id = $2 OR UPPER(role_code) = UPPER($3))
+`, tenantID, roleID, roleCode).Scan(&count)
+	return count, err
+}
+
+func (r *Repository) DeleteRole(ctx context.Context, tx pgx.Tx, tenantID, roleID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM sys_role_permissions WHERE tenant_id = $1 AND role_id = $2`, tenantID, roleID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM sys_roles WHERE tenant_id = $1 AND id = $2 AND is_system = FALSE`, tenantID, roleID)
+	return err
 }
 
 func (r *Repository) ReplaceRolePermissions(ctx context.Context, tx pgx.Tx, tenantID, roleID uuid.UUID, perms []string) error {

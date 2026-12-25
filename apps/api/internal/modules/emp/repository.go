@@ -108,6 +108,17 @@ func (r *Repository) ListEmployees(ctx context.Context, tx pgx.Tx, tenantID uuid
 		args = append(args, filter.Department)
 		idx++
 	}
+	if filter.Search != "" {
+		conditions = append(conditions, fmt.Sprintf(`(
+			LOWER(full_name) LIKE LOWER($%d)
+			OR LOWER(employee_id) LIKE LOWER($%d)
+			OR LOWER(email) LIKE LOWER($%d)
+			OR LOWER(COALESCE(department, '')) LIKE LOWER($%d)
+			OR LOWER(COALESCE(job_title, '')) LIKE LOWER($%d)
+		)`, idx, idx, idx, idx, idx))
+		args = append(args, "%"+filter.Search+"%")
+		idx++
+	}
 
 	whereClause := strings.Join(conditions, " AND ")
 
@@ -161,8 +172,8 @@ func (r *Repository) GetBufferMinutes(ctx context.Context, tx pgx.Tx, tenantID u
 	return buf, nil
 }
 
-// ListAvailableDrivers returns internal drivers inside SHIFT without absences or overlapping bookings.
-func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, start, end, blockedEnd time.Time) ([]AvailableDriver, error) {
+// ListDrivers returns all active internal drivers registered for the tenant.
+func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]AvailableDriver, error) {
 	const query = `
 		SELECT
 			d.id AS driver_id,
@@ -177,26 +188,95 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 		FROM emp_driver d
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
 		WHERE d.tenant_id = $1
+		  AND u.status = 'ACTIVE'::public.employee_status
+		ORDER BY u.full_name ASC
+	`
+
+	rows, err := tx.Query(ctx, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list drivers: %w", err)
+	}
+	defer rows.Close()
+
+	drivers := make([]AvailableDriver, 0)
+	for rows.Next() {
+		var d AvailableDriver
+		if err := rows.Scan(
+			&d.DriverID,
+			&d.UserID,
+			&d.EmployeeID,
+			&d.FullName,
+			&d.Phone,
+			&d.HomePoolID,
+			&d.SimType,
+			&d.SimNumber,
+			&d.IsAvailable,
+		); err != nil {
+			return nil, fmt.Errorf("scan driver: %w", err)
+		}
+		drivers = append(drivers, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate drivers: %w", err)
+	}
+	return drivers, nil
+}
+
+// ListAvailableDrivers returns internal drivers available 24/7.
+// Regular SHIFT and normal weekend/holiday OFF rows do NOT block availability;
+// only LEAVE/SICK/PERMIT, ALPA/mangkir OFF rows, active pool bookings, or active driver-only assignments block.
+func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, start, end, blockedEnd time.Time) ([]AvailableDriver, error) {
+	const query = `
+		SELECT
+			d.id AS driver_id,
+			u.id AS user_id,
+			u.employee_id,
+			u.full_name,
+			u.phone,
+			d.home_pool_id,
+			d.sim_type,
+			u.sim_number,
+			d.is_available,
+			EXISTS (
+				SELECT 1
+				FROM emp_driver_schedules s
+				WHERE s.tenant_id = $1
+				  AND s.driver_id = d.id
+				  AND s.schedule_type = 'OFF'::public.driver_schedule_type
+				  AND NOT (LOWER(COALESCE(s.notes, '')) ~ '(alpa|alpha|mangkir|tanpa keterangan)')
+				  AND s.time_range && tstzrange($2, $3, '[)')
+			) AS is_holiday_overtime,
+			(
+				SELECT NULLIF(TRIM(SPLIT_PART(REPLACE(COALESCE(s.notes, 'Hari Libur / Akhir Pekan'), E'\r', ''), E'\n', 1)), '')
+				FROM emp_driver_schedules s
+				WHERE s.tenant_id = $1
+				  AND s.driver_id = d.id
+				  AND s.schedule_type = 'OFF'::public.driver_schedule_type
+				  AND NOT (LOWER(COALESCE(s.notes, '')) ~ '(alpa|alpha|mangkir|tanpa keterangan)')
+				  AND s.time_range && tstzrange($2, $3, '[)')
+				ORDER BY lower(s.time_range) ASC
+				LIMIT 1
+			) AS holiday_note
+		FROM emp_driver d
+		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
+		WHERE d.tenant_id = $1
 		  AND d.is_available = true
 		  AND u.status = 'ACTIVE'::public.employee_status
-		  AND EXISTS (
-			SELECT 1
-			FROM emp_driver_schedules s
-			WHERE s.tenant_id = $1
-			  AND s.driver_id = d.id
-			  AND s.schedule_type = 'SHIFT'::public.driver_schedule_type
-			  AND s.time_range @> tstzrange($2, $3, '[)')
-		  )
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM emp_driver_schedules s
 			WHERE s.tenant_id = $1
 			  AND s.driver_id = d.id
-			  AND s.schedule_type IN (
-				'LEAVE'::public.driver_schedule_type,
-				'SICK'::public.driver_schedule_type,
-				'PERMIT'::public.driver_schedule_type,
-				'OFF'::public.driver_schedule_type
+			  AND (
+				s.schedule_type IN (
+					'LEAVE'::public.driver_schedule_type,
+					'SICK'::public.driver_schedule_type,
+					'PERMIT'::public.driver_schedule_type
+				)
+				OR (
+					s.schedule_type = 'OFF'::public.driver_schedule_type
+					AND LOWER(COALESCE(s.notes, '')) ~ '(alpa|alpha|mangkir|tanpa keterangan)'
+				)
 			  )
 			  AND s.time_range && tstzrange($2, $3, '[)')
 		  )
@@ -207,6 +287,14 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 			  AND b.internal_driver_id = d.id
 			  AND b.status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
 			  AND b.blocked_range && tstzrange($2, $4, '[)')
+		  )
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM bkg_driver_assignments da
+			WHERE da.tenant_id = $1
+			  AND da.driver_id = d.id
+			  AND da.status IN ('SCHEDULED', 'IN_PROGRESS')
+			  AND da.blocked_range && tstzrange($2, $4, '[)')
 		  )
 		ORDER BY u.full_name ASC
 	`
@@ -230,6 +318,8 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 			&d.SimType,
 			&d.SimNumber,
 			&d.IsAvailable,
+			&d.IsHolidayOvertime,
+			&d.HolidayNote,
 		); err != nil {
 			return nil, fmt.Errorf("scan available driver: %w", err)
 		}

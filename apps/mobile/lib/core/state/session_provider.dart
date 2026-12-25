@@ -1,6 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/rbac_models.dart';
+
+const String _kMobileSessionKey = 'pool_station_mobile_session_v1';
 
 enum AppRole {
   superAdmin('SUPER_ADMIN', 'Super Admin / IT'),
@@ -25,7 +30,6 @@ enum AppRole {
 }
 
 /// Fallback kanonik selaras migrasi 000007 (RBAC) + 000009 (6 izin EAM & ERP Bridge).
-/// Dipakai hanya saat endpoint GET /api/v1/auth/me belum terhubung / offline.
 const Map<AppRole, List<String>> kFallbackRolePermissions = {
   AppRole.superAdmin: ['*'],
   AppRole.adminGa: [
@@ -80,7 +84,13 @@ class UserSession {
     required this.userId,
     required this.fullName,
     required this.role,
+    this.isAuthenticated = false,
+    this.authHydrated = false,
+    this.employeeId,
+    this.email,
+    this.department,
     this.accessToken,
+    this.refreshToken,
     this.roles = const [],
     this.effectivePermissions,
     this.deniedPermissions = const [],
@@ -93,7 +103,13 @@ class UserSession {
   final String userId;
   final String fullName;
   final AppRole role;
+  final bool isAuthenticated;
+  final bool authHydrated;
+  final String? employeeId;
+  final String? email;
+  final String? department;
   final String? accessToken;
+  final String? refreshToken;
   final List<String> roles;
   final List<String>? effectivePermissions;
   final List<String> deniedPermissions;
@@ -111,7 +127,6 @@ class UserSession {
       role == AppRole.superAdmin ||
       activeRoles.any((r) => r.toUpperCase() == 'SUPER_ADMIN');
 
-  /// Evaluasi izin kanonik (Explicit Deny > Allow), identik dengan middleware Go & Web.
   bool hasPermission(String code) {
     if (isSuperAdmin) return true;
     final target = code.trim().toLowerCase();
@@ -143,8 +158,15 @@ class UserSession {
     String? userId,
     String? fullName,
     AppRole? role,
+    bool? isAuthenticated,
+    bool? authHydrated,
+    String? employeeId,
+    String? email,
+    String? department,
     String? accessToken,
     bool clearAccessToken = false,
+    String? refreshToken,
+    bool clearRefreshToken = false,
     List<String>? roles,
     List<String>? effectivePermissions,
     bool clearEffectivePermissions = false,
@@ -158,7 +180,14 @@ class UserSession {
       userId: userId ?? this.userId,
       fullName: fullName ?? this.fullName,
       role: role ?? this.role,
+      isAuthenticated: isAuthenticated ?? this.isAuthenticated,
+      authHydrated: authHydrated ?? this.authHydrated,
+      employeeId: employeeId ?? this.employeeId,
+      email: email ?? this.email,
+      department: department ?? this.department,
       accessToken: clearAccessToken ? null : (accessToken ?? this.accessToken),
+      refreshToken:
+          clearRefreshToken ? null : (refreshToken ?? this.refreshToken),
       roles: roles ?? this.roles,
       effectivePermissions: clearEffectivePermissions
           ? null
@@ -177,49 +206,171 @@ const Map<AppRole, UserSession> kSeedSessions = {
   AppRole.superAdmin: UserSession(
     userId: '33333333-3333-3333-3333-333333333301',
     fullName: 'Rana Admin',
+    employeeId: 'EMP-001',
     role: AppRole.superAdmin,
   ),
   AppRole.adminGa: UserSession(
     userId: '33333333-3333-3333-3333-333333333302',
     fullName: 'Budi Santoso',
+    employeeId: 'EMP-002',
     role: AppRole.adminGa,
   ),
   AppRole.approver: UserSession(
     userId: '33333333-3333-3333-3333-333333333303',
     fullName: 'Dewi Kartika',
+    employeeId: 'EMP-003',
     role: AppRole.approver,
   ),
   AppRole.security: UserSession(
     userId: '33333333-3333-3333-3333-333333333304',
     fullName: 'Dadan Security',
+    employeeId: 'EMP-004',
     role: AppRole.security,
   ),
   AppRole.driver: UserSession(
     userId: '33333333-3333-3333-3333-333333333306',
     fullName: 'Asep Supriatna',
+    employeeId: 'EMP-006',
     role: AppRole.driver,
   ),
   AppRole.user: UserSession(
     userId: '33333333-3333-3333-3333-333333333305',
     fullName: 'Siti Rahma',
+    employeeId: 'EMP-005',
     role: AppRole.user,
   ),
 };
 
 class SessionNotifier extends Notifier<UserSession> {
   @override
-  UserSession build() => kSeedSessions[AppRole.user]!;
+  UserSession build() {
+    Future.microtask(_restoreFromStorage);
+    return kSeedSessions[AppRole.user]!.copyWith(
+      isAuthenticated: false,
+      authHydrated: false,
+    );
+  }
+
+  Future<void> _restoreFromStorage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kMobileSessionKey);
+      if (raw == null || raw.isEmpty) {
+        state = state.copyWith(isAuthenticated: false, authHydrated: true);
+        return;
+      }
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final token = (map['access_token'] as String?) ?? '';
+      if (token.isEmpty) {
+        state = state.copyWith(isAuthenticated: false, authHydrated: true);
+        return;
+      }
+      final matchedRole =
+          AppRole.tryParse(map['role'] as String?) ?? AppRole.user;
+      state = UserSession(
+        userId: (map['user_id'] as String?) ?? '',
+        fullName: (map['full_name'] as String?) ?? '',
+        employeeId: map['employee_id'] as String?,
+        email: map['email'] as String?,
+        department: map['department'] as String?,
+        role: matchedRole,
+        isAuthenticated: true,
+        authHydrated: true,
+        accessToken: token,
+        refreshToken: map['refresh_token'] as String?,
+        roles: ((map['roles'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        effectivePermissions: (map['permissions'] as List<dynamic>?)
+            ?.map((e) => e.toString())
+            .toList(),
+        permVersion: (map['perm_version'] as num?)?.toInt() ?? 1,
+        authSource: 'backend',
+      );
+    } catch (_) {
+      state = state.copyWith(isAuthenticated: false, authHydrated: true);
+    }
+  }
+
+  Future<void> loginSuccess(AuthLoginResult res) async {
+    final primaryRoleStr =
+        res.roles.isNotEmpty ? res.roles.first : res.primaryRole;
+    final matchedRole = AppRole.tryParse(primaryRoleStr) ?? AppRole.user;
+
+    state = UserSession(
+      userId: res.userId,
+      fullName: res.fullName,
+      employeeId: res.employeeId,
+      email: res.email,
+      department: res.department,
+      role: matchedRole,
+      isAuthenticated: true,
+      authHydrated: true,
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+      roles: res.roles.isNotEmpty ? res.roles : <String>[matchedRole.apiValue],
+      effectivePermissions: res.permissions,
+      deniedPermissions: const [],
+      permVersion: res.permVersion,
+      scopes: res.scopes,
+      authSource: 'backend',
+    );
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kMobileSessionKey,
+        jsonEncode(<String, dynamic>{
+          'access_token': res.accessToken,
+          'refresh_token': res.refreshToken,
+          'user_id': res.userId,
+          'employee_id': res.employeeId,
+          'full_name': res.fullName,
+          'email': res.email,
+          'department': res.department,
+          'role': matchedRole.apiValue,
+          'roles': state.roles,
+          'permissions': res.permissions,
+          'perm_version': res.permVersion,
+        }),
+      );
+    } catch (_) {
+      // ignore storage error
+    }
+  }
+
+  Future<void> logout() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kMobileSessionKey);
+    } catch (_) {
+      // ignore
+    }
+    state = kSeedSessions[AppRole.user]!.copyWith(
+      isAuthenticated: false,
+      authHydrated: true,
+      clearAccessToken: true,
+      clearRefreshToken: true,
+      clearEffectivePermissions: true,
+    );
+  }
 
   void switchRole(AppRole role) {
-    state = kSeedSessions[role]!;
+    state = kSeedSessions[role]!.copyWith(
+      isAuthenticated: state.isAuthenticated,
+      authHydrated: true,
+    );
   }
 
   void applyAuthMe(AuthMeModel me) {
     if (me.userId.isNotEmpty && me.userId != state.userId) return;
 
-    final matchedRole = AppRole.tryParse(me.primaryRole) ?? state.role;
+    final matchedRole = AppRole.tryParse(me.primaryRole) ??
+        AppRole.tryParse(me.roles.firstOrNull) ??
+        state.role;
     state = state.copyWith(
       fullName: me.fullName.isNotEmpty ? me.fullName : state.fullName,
+      email: me.email.isNotEmpty ? me.email : state.email,
       role: matchedRole,
       roles: me.roles.isNotEmpty ? me.roles : <String>[matchedRole.apiValue],
       effectivePermissions: me.permissions,

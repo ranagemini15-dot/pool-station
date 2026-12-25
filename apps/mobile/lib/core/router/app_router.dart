@@ -3,15 +3,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/approval/approval_screen.dart';
+import '../../features/auth/login_screen.dart';
 import '../../features/booking/booking_document_screen.dart';
 import '../../features/booking/booking_form_screen.dart';
 import '../../features/booking/vehicles_screen.dart';
+import '../../features/driver/driver_expenses_screen.dart';
+import '../../features/driver/driver_schedule_screen.dart';
 import '../../features/driver/driver_tasks_screen.dart';
 import '../../features/handover/handover_screen.dart';
 import '../../features/incident/incident_screen.dart';
 import '../../features/opname/opname_screen.dart';
 import '../network/api_error.dart';
 import '../network/pool_station_api.dart';
+import '../services/driver_gps_tracker_service.dart';
 import '../state/session_provider.dart';
 import '../theme/app_tokens.dart';
 
@@ -55,14 +59,6 @@ const RoleTabItem _tabHandover = RoleTabItem(
   anyPermissions: ['handover:view', 'handover:execute'],
 );
 
-const RoleTabItem _tabHandoverDriver = RoleTabItem(
-  route: '/handover',
-  label: 'Check-In/Out',
-  icon: Icons.qr_code_scanner_outlined,
-  selectedIcon: Icons.qr_code_scanner_rounded,
-  anyPermissions: ['handover:view', 'handover:execute'],
-);
-
 const RoleTabItem _tabHandoverSecurity = RoleTabItem(
   route: '/handover',
   label: 'Gate QR',
@@ -85,6 +81,22 @@ const RoleTabItem _tabDriver = RoleTabItem(
   icon: Icons.assignment_outlined,
   selectedIcon: Icons.assignment_rounded,
   anyPermissions: ['driver:view'],
+);
+
+const RoleTabItem _tabDriverSchedule = RoleTabItem(
+  route: '/driver/schedule',
+  label: 'Jadwal',
+  icon: Icons.calendar_month_outlined,
+  selectedIcon: Icons.calendar_month_rounded,
+  anyPermissions: ['driver:view'],
+);
+
+const RoleTabItem _tabDriverExpenses = RoleTabItem(
+  route: '/driver/expenses',
+  label: 'Biaya',
+  icon: Icons.receipt_long_outlined,
+  selectedIcon: Icons.receipt_long_rounded,
+  anyPermissions: ['expense:manage', 'fuel:manage', 'driver:view'],
 );
 
 const RoleTabItem _tabIncident = RoleTabItem(
@@ -111,7 +123,12 @@ List<RoleTabItem> tabsForRole(AppRole role) {
     case AppRole.security:
       return const [_tabHandoverSecurity, _tabOpname, _tabVehicles];
     case AppRole.driver:
-      return const [_tabDriver, _tabHandoverDriver, _tabIncident];
+      return const [
+        _tabDriver,
+        _tabDriverSchedule,
+        _tabDriverExpenses,
+        _tabIncident,
+      ];
     case AppRole.user:
       return const [_tabVehicles, _tabIncident];
   }
@@ -126,6 +143,7 @@ List<RoleTabItem> tabsForSession(UserSession session) {
 
   final hasHandoverTab = visible.any((t) => t.route == '/handover');
   if (!hasHandoverTab &&
+      session.role != AppRole.driver &&
       session.hasAnyPermission(const ['handover:view', 'handover:execute']) &&
       visible.length < 5) {
     visible.insert(visible.isNotEmpty ? 1 : 0, _tabHandover);
@@ -159,9 +177,30 @@ String _initialsOf(String name) {
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
+  final refreshNotifier = ValueNotifier<int>(0);
+  ref.listen<UserSession>(sessionProvider, (_, _) {
+    refreshNotifier.value++;
+  });
+  ref.onDispose(refreshNotifier.dispose);
+
   return GoRouter(
-    initialLocation: '/vehicles',
+    initialLocation: '/login',
+    refreshListenable: refreshNotifier,
+    redirect: (context, state) {
+      final session = ref.read(sessionProvider);
+      final isLoginRoute = state.uri.path == '/login';
+      if (!session.authHydrated) return null;
+      if (!session.isAuthenticated && !isLoginRoute) return '/login';
+      if (session.isAuthenticated && isLoginRoute) {
+        return homeRouteForSession(session);
+      }
+      return null;
+    },
     routes: [
+      GoRoute(
+        path: '/login',
+        builder: (_, _) => const LoginScreen(),
+      ),
       ShellRoute(
         builder: (context, state, child) {
           return RoleShellScaffold(
@@ -206,6 +245,20 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (_, _) => const _PermissionGuard(
               anyPermissions: ['driver:view'],
               child: DriverTasksScreen(),
+            ),
+          ),
+          GoRoute(
+            path: '/driver/schedule',
+            builder: (_, _) => const _PermissionGuard(
+              anyPermissions: ['driver:view'],
+              child: DriverScheduleScreen(),
+            ),
+          ),
+          GoRoute(
+            path: '/driver/expenses',
+            builder: (_, _) => const _PermissionGuard(
+              anyPermissions: ['expense:manage', 'fuel:manage', 'driver:view'],
+              child: DriverExpensesScreen(),
             ),
           ),
           GoRoute(
@@ -339,7 +392,7 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Ganti Role (RBAC 3.5D + EAM)',
+                        'Profil, RBAC & Sesi',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
@@ -360,6 +413,103 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                     ),
                   ],
                 ),
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: AppTokens.s3),
+                  padding: const EdgeInsets.all(AppTokens.s3),
+                  decoration: BoxDecoration(
+                    color: AppTokens.subtle,
+                    borderRadius: BorderRadius.circular(AppTokens.rMd),
+                    border: Border.all(color: AppTokens.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        current.fullName,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: AppTokens.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        '${current.employeeId ?? "-"}'
+                        '${current.email != null && current.email!.isNotEmpty ? " · ${current.email}" : ""}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTokens.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final rc in current.activeRoles)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTokens.primarySoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                rc,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.primary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _showChangePasswordDialog(context);
+                        },
+                        icon: const Icon(Icons.lock_reset_rounded, size: 17),
+                        label: const Text('Ganti Password'),
+                      ),
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTokens.decline,
+                          foregroundColor: AppTokens.surface,
+                        ),
+                        onPressed: () async {
+                          Navigator.of(ctx).pop();
+                          await _confirmLogout(context);
+                        },
+                        icon: const Icon(Icons.logout_rounded, size: 17),
+                        label: const Text('Keluar'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppTokens.s3),
+                const Divider(height: 1),
+                const SizedBox(height: AppTokens.s3),
+                const Text(
+                  'Pratinjau Role (Dev Quick Switch)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppTokens.textMuted,
+                  ),
+                ),
+                const SizedBox(height: AppTokens.s2),
                 Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(bottom: AppTokens.s3),
@@ -463,6 +613,159 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
         );
       },
     );
+  }
+
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'Keluar dari Pool Station?',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        content: const Text(
+          'Sesi login Anda akan diakhiri dan pelacakan GPS perjalanan (jika aktif) akan dihentikan.',
+          style: TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTokens.decline,
+              foregroundColor: AppTokens.surface,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Keluar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref
+          .read(driverGpsTrackerProvider.notifier)
+          .stopTracking(reason: 'Logout — GPS berhenti');
+    } catch (_) {}
+    await ref.read(poolStationApiProvider).logout();
+    await ref.read(sessionProvider.notifier).logout();
+  }
+
+  Future<void> _showChangePasswordDialog(BuildContext context) async {
+    final curCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    String? errMsg;
+    bool saving = false;
+
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text(
+            'Ganti Password',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: curCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Password Saat Ini',
+                ),
+              ),
+              const SizedBox(height: AppTokens.s2),
+              TextField(
+                controller: newCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Password Baru (min. 6 karakter)',
+                ),
+              ),
+              const SizedBox(height: AppTokens.s2),
+              TextField(
+                controller: confirmCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Ulangi Password Baru',
+                ),
+              ),
+              if (errMsg != null) ...[
+                const SizedBox(height: AppTokens.s2),
+                Text(
+                  errMsg!,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTokens.overdue,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (newCtrl.text.length < 6) {
+                        setDlgState(
+                          () => errMsg = 'Password baru minimal 6 karakter.',
+                        );
+                        return;
+                      }
+                      if (newCtrl.text != confirmCtrl.text) {
+                        setDlgState(
+                          () => errMsg = 'Konfirmasi password tidak cocok.',
+                        );
+                        return;
+                      }
+                      setDlgState(() {
+                        saving = true;
+                        errMsg = null;
+                      });
+                      try {
+                        await ref.read(poolStationApiProvider).changePassword(
+                              currentPassword: curCtrl.text,
+                              newPassword: newCtrl.text,
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } on ApiException catch (e) {
+                        setDlgState(() {
+                          saving = false;
+                          errMsg = e.message;
+                        });
+                      } catch (_) {
+                        setDlgState(() {
+                          saving = false;
+                          errMsg = 'Gagal mengganti password.';
+                        });
+                      }
+                    },
+              child: Text(saving ? 'Menyimpan...' : 'Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    curCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
+    if (changed == true && mounted) {
+      ScaffoldMessenger.of(this.context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTokens.available,
+          content: Text('Password berhasil diperbarui.'),
+        ),
+      );
+    }
   }
 
   @override

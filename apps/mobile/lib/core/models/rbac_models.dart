@@ -92,3 +92,63 @@ class AuthMeModel {
     );
   }
 }
+
+class AuthLoginResult {
+  const AuthLoginResult({
+    required this.accessToken,
+    required this.refreshToken,
+    required this.permVersion,
+    required this.userId,
+    required this.employeeId,
+    required this.fullName,
+    required this.email,
+    required this.primaryRole,
+    required this.roles,
+    required this.permissions,
+    required this.scopes,
+    this.department,
+  });
+
+  final String accessToken;
+  final String refreshToken;
+  final int permVersion;
+  final String userId;
+  final String employeeId;
+  final String fullName;
+  final String email;
+  final String? department;
+  final String primaryRole;
+  final List<String> roles;
+  final List<String> permissions;
+  final List<UserScopeModel> scopes;
+
+  factory AuthLoginResult.fromJson(Map<String, dynamic> json) {
+    final userObj = (json['user'] as Map<String, dynamic>?) ?? const {};
+    final rawRoles = (json['roles'] as List<dynamic>?) ?? const [];
+    final rawPerms = (json['permissions'] as List<dynamic>?) ?? const [];
+    final rawScopes = (json['scopes'] as List<dynamic>?) ?? const [];
+    return AuthLoginResult(
+      accessToken: (json['access_token'] as String?) ?? '',
+      refreshToken: (json['refresh_token'] as String?) ?? '',
+      permVersion: (json['perm_version'] as num?)?.toInt() ?? 1,
+      userId: (userObj['id'] as String?) ?? '',
+      employeeId: (userObj['employee_id'] as String?) ?? '',
+      fullName: (userObj['full_name'] as String?) ?? '',
+      email: (userObj['email'] as String?) ?? '',
+      department: userObj['department'] as String?,
+      primaryRole: (userObj['role'] as String?) ?? 'USER',
+      roles: rawRoles
+          .map((e) => e.toString().trim().toUpperCase())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      permissions: rawPerms
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      scopes: rawScopes
+          .whereType<Map<String, dynamic>>()
+          .map(UserScopeModel.fromJson)
+          .toList(),
+    );
+  }
+}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +20,8 @@ import (
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/pkg"
 )
+
+var validHTTPHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // Service implements Integration Hub Connectors, Inbound/Outbound Webhooks, and Delivery Log Replay.
 type Service struct {
@@ -36,6 +40,22 @@ func NewService(pool *pgxpool.Pool, repo *Repository, dispatcher *Dispatcher, ra
 	}
 }
 
+func (s *Service) hydrateConnectorSafeMeta(c *Connector) {
+	if c == nil || c.AuthType != "API_KEY" || c.authConfigEncrypted == "" {
+		return
+	}
+	if dec, err := pkg.DecryptAESGCM(s.encKey, c.authConfigEncrypted); err == nil {
+		var m map[string]any
+		if json.Unmarshal([]byte(dec), &m) == nil {
+			if hn, ok := m["header_name"].(string); ok && strings.TrimSpace(hn) != "" {
+				c.AuthHeaderName = strings.TrimSpace(hn)
+				return
+			}
+		}
+	}
+	c.AuthHeaderName = "X-API-Key"
+}
+
 // ---------- Connectors ----------
 
 func (s *Service) ListConnectors(ctx context.Context, connectorType string, isActive *bool) ([]Connector, error) {
@@ -48,6 +68,9 @@ func (s *Service) ListConnectors(ctx context.Context, connectorType string, isAc
 		rows, err := s.repo.ListConnectors(ctx, tx, meta.TenantID, strings.ToUpper(strings.TrimSpace(connectorType)), isActive)
 		if err != nil {
 			return err
+		}
+		for i := range rows {
+			s.hydrateConnectorSafeMeta(&rows[i])
 		}
 		out = rows
 		return nil
@@ -69,6 +92,7 @@ func (s *Service) GetConnector(ctx context.Context, id uuid.UUID) (*Connector, e
 		if c == nil {
 			return pkg.NewAppError(http.StatusNotFound, "CONNECTOR_NOT_FOUND", "Konektor integrasi tidak ditemukan")
 		}
+		s.hydrateConnectorSafeMeta(c)
 		out = c
 		return nil
 	})
@@ -83,21 +107,28 @@ func (s *Service) CreateConnector(ctx context.Context, req CreateConnectorReques
 	req.Code = strings.ToUpper(strings.TrimSpace(req.Code))
 	req.Name = strings.TrimSpace(req.Name)
 	req.ConnectorType = strings.ToUpper(strings.TrimSpace(req.ConnectorType))
-	req.BaseURL = strings.TrimSpace(req.BaseURL)
 	req.AuthType = strings.ToUpper(strings.TrimSpace(req.AuthType))
-	if req.Code == "" || req.Name == "" || req.BaseURL == "" {
+	if req.Code == "" || req.Name == "" || strings.TrimSpace(req.BaseURL) == "" {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "code, name, dan base_url wajib diisi")
 	}
+	cleanURL, err := normalizeConnectorBaseURL(req.BaseURL)
+	if err != nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_BASE_URL", err.Error())
+	}
+	req.BaseURL = cleanURL
+
 	if !isValidConnectorType(req.ConnectorType) {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_CONNECTOR_TYPE", "connector_type harus HRIS, ERP, WHATSAPP, GPS_TRACKER, atau SSO_OIDC")
 	}
 	if !isValidAuthType(req.AuthType) {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_AUTH_TYPE", "auth_type harus NONE, API_KEY, BEARER, BASIC, atau OAUTH2_CLIENT")
 	}
-	authJSON, _ := json.Marshal(req.AuthConfig)
-	if req.AuthConfig == nil {
-		authJSON = []byte(`{}`)
+
+	cleanAuth, err := validateAndNormalizeAuthConfig(req.AuthType, req.AuthConfig)
+	if err != nil {
+		return nil, err
 	}
+	authJSON, _ := json.Marshal(cleanAuth)
 	authEnc, err := pkg.EncryptAESGCM(s.encKey, string(authJSON))
 	if err != nil {
 		return nil, err
@@ -120,6 +151,7 @@ func (s *Service) CreateConnector(ctx context.Context, req CreateConnectorReques
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "integration", "CONNECTOR_CREATED", "sys_integration_connectors", c.ID.String(), nil, c, req.Name)); err != nil {
 			return err
 		}
+		s.hydrateConnectorSafeMeta(c)
 		created = c
 		return nil
 	})
@@ -141,11 +173,33 @@ func (s *Service) UpdateConnector(ctx context.Context, id uuid.UUID, req UpdateC
 			return pkg.NewAppError(http.StatusNotFound, "CONNECTOR_NOT_FOUND", "Konektor integrasi tidak ditemukan")
 		}
 		next := *before
+		if req.Code != nil {
+			code := strings.ToUpper(strings.TrimSpace(*req.Code))
+			if code == "" {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "code tidak boleh kosong")
+			}
+			next.Code = code
+		}
+		if req.ConnectorType != nil {
+			ct := strings.ToUpper(strings.TrimSpace(*req.ConnectorType))
+			if !isValidConnectorType(ct) {
+				return pkg.NewAppError(http.StatusBadRequest, "INVALID_CONNECTOR_TYPE", "connector_type harus HRIS, ERP, WHATSAPP, GPS_TRACKER, atau SSO_OIDC")
+			}
+			next.ConnectorType = ct
+		}
 		if req.Name != nil {
-			next.Name = strings.TrimSpace(*req.Name)
+			name := strings.TrimSpace(*req.Name)
+			if name == "" {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "name tidak boleh kosong")
+			}
+			next.Name = name
 		}
 		if req.BaseURL != nil {
-			next.BaseURL = strings.TrimSpace(*req.BaseURL)
+			cleanURL, err := normalizeConnectorBaseURL(*req.BaseURL)
+			if err != nil {
+				return pkg.NewAppError(http.StatusBadRequest, "INVALID_BASE_URL", err.Error())
+			}
+			next.BaseURL = cleanURL
 		}
 		if req.AuthType != nil {
 			at := strings.ToUpper(strings.TrimSpace(*req.AuthType))
@@ -153,9 +207,38 @@ func (s *Service) UpdateConnector(ctx context.Context, id uuid.UUID, req UpdateC
 				return pkg.NewAppError(http.StatusBadRequest, "INVALID_AUTH_TYPE", "auth_type tidak valid")
 			}
 			next.AuthType = at
+			if at == "NONE" && req.AuthConfig == nil {
+				enc, err := pkg.EncryptAESGCM(s.encKey, `{}`)
+				if err != nil {
+					return err
+				}
+				next.authConfigEncrypted = enc
+			}
 		}
-		if req.AuthConfig != nil {
-			authJSON, _ := json.Marshal(req.AuthConfig)
+		if hasAnyAuthConfigUpdate(req.AuthConfig) {
+			mergedCfg := map[string]any{}
+			if next.AuthType == before.AuthType && before.authConfigEncrypted != "" {
+				if dec, decErr := pkg.DecryptAESGCM(s.encKey, before.authConfigEncrypted); decErr == nil {
+					_ = json.Unmarshal([]byte(dec), &mergedCfg)
+				}
+			}
+			for k, v := range req.AuthConfig {
+				if str, ok := v.(string); ok {
+					trimmed := strings.TrimSpace(str)
+					// Jangan timpa secret lama bila kolom kosong atau berisi masker.
+					if (k == "api_key" || k == "token" || k == "password" || k == "client_secret") && (trimmed == "" || trimmed == "********") {
+						continue
+					}
+					mergedCfg[k] = trimmed
+				} else if v != nil {
+					mergedCfg[k] = v
+				}
+			}
+			cleanAuth, vErr := validateAndNormalizeAuthConfig(next.AuthType, mergedCfg)
+			if vErr != nil {
+				return vErr
+			}
+			authJSON, _ := json.Marshal(cleanAuth)
 			enc, err := pkg.EncryptAESGCM(s.encKey, string(authJSON))
 			if err != nil {
 				return err
@@ -172,18 +255,36 @@ func (s *Service) UpdateConnector(ctx context.Context, id uuid.UUID, req UpdateC
 			next.SyncEnabled = *req.SyncEnabled
 		}
 		if req.SyncCron != nil {
-			next.SyncCron = req.SyncCron
+			cronVal := strings.TrimSpace(*req.SyncCron)
+			if cronVal == "" {
+				next.SyncCron = nil
+			} else {
+				next.SyncCron = &cronVal
+			}
 		}
 		if req.IsActive != nil {
 			next.IsActive = *req.IsActive
 		}
 		after, err := s.repo.UpdateConnector(ctx, tx, next)
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return pkg.WrapAppError(http.StatusConflict, "CONNECTOR_CODE_EXISTS", "Kode konektor sudah terdaftar pada tenant ini", err)
+			}
 			return err
 		}
-		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "integration", "CONNECTOR_UPDATED", "sys_integration_connectors", id.String(), before, after, "")); err != nil {
+		auditReason := ""
+		if req.IsActive != nil && before.IsActive != after.IsActive {
+			if after.IsActive {
+				auditReason = "Konektor diaktifkan"
+			} else {
+				auditReason = "Konektor dinonaktifkan"
+			}
+		}
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "integration", "CONNECTOR_UPDATED", "sys_integration_connectors", id.String(), before, after, auditReason)); err != nil {
 			return err
 		}
+		s.hydrateConnectorSafeMeta(after)
 		updated = after
 		return nil
 	})
@@ -215,33 +316,89 @@ func (s *Service) TestConnector(ctx context.Context, id uuid.UUID) (*ConnectorTe
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL, nil)
-	if err != nil {
-		return &ConnectorTestResponse{Reachable: false, Message: "URL tidak valid: " + err.Error()}, nil
-	}
-	if dec, decErr := pkg.DecryptAESGCM(s.encKey, c.authConfigEncrypted); decErr == nil {
-		var authMap map[string]any
-		if json.Unmarshal([]byte(dec), &authMap) == nil {
-			applyAuthHeaders(req, c.AuthType, authMap)
+	targetURL := strings.TrimSpace(c.BaseURL)
+	hasCustomHealth := false
+	if len(c.EndpointsJSON) > 0 {
+		var ep map[string]any
+		if json.Unmarshal(c.EndpointsJSON, &ep) == nil {
+			if hp, ok := ep["health"].(string); ok && strings.TrimSpace(hp) != "" {
+				targetURL = joinConnectorURL(targetURL, hp)
+				hasCustomHealth = true
+			}
 		}
 	}
-	start := time.Now()
-	resp, doErr := client.Do(req)
-	latency := time.Since(start).Milliseconds()
-	if doErr != nil {
+
+	var authMap map[string]any
+	if dec, decErr := pkg.DecryptAESGCM(s.encKey, c.authConfigEncrypted); decErr == nil {
+		_ = json.Unmarshal([]byte(dec), &authMap)
+	}
+	if c.AuthType == "API_KEY" && authMap != nil {
+		if rawHdr, _ := authMap["header_name"].(string); strings.TrimSpace(rawHdr) != "" && !isValidHTTPHeaderName(strings.TrimSpace(rawHdr)) {
+			return &ConnectorTestResponse{
+				Reachable: false,
+				TestedURL: targetURL,
+				Message:   fmt.Sprintf("Header Name tersimpan tidak valid (%q). Klik Edit, ubah Header Name menjadi X-API-Key, lalu klik Simpan Perubahan.", rawHdr),
+			}, nil
+		}
+	}
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	doProbe := func(probeURL string) (int, int64, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if reqErr != nil {
+			return 0, 0, reqErr
+		}
+		if authMap != nil {
+			applyAuthHeaders(req, c.AuthType, authMap)
+		}
+		start := time.Now()
+		resp, doErr := client.Do(req)
+		latency := time.Since(start).Milliseconds()
+		if doErr != nil {
+			return 0, latency, doErr
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, latency, nil
+	}
+
+	statusCode, latency, probeErr := doProbe(targetURL)
+	if probeErr != nil {
+		msg := "Gagal menghubungi endpoint: " + probeErr.Error()
+		if strings.Contains(probeErr.Error(), "parse ") {
+			msg = "URL tidak valid: " + probeErr.Error()
+		}
 		return &ConnectorTestResponse{
 			Reachable: false,
 			LatencyMS: latency,
-			Message:   "Gagal menghubungi endpoint: " + doErr.Error(),
+			TestedURL: targetURL,
+			Message:   msg,
 		}, nil
 	}
-	defer resp.Body.Close()
+
+	// Fallback otomatis ke /health jika Base URL HRIS tidak melayani root path (HTTP 404).
+	if statusCode == http.StatusNotFound && !hasCustomHealth && c.ConnectorType == "HRIS" && !strings.HasSuffix(strings.ToLower(targetURL), "/health") {
+		healthURL := joinConnectorURL(targetURL, "/health")
+		if hCode, hLat, hErr := doProbe(healthURL); hErr == nil && hCode >= 200 && hCode < 300 {
+			statusCode = hCode
+			latency = hLat
+			targetURL = healthURL
+		}
+	}
+
+	reachable := statusCode >= 200 && statusCode < 300
+	msg := fmt.Sprintf("Endpoint merespons HTTP %d dalam %d ms (%s)", statusCode, latency, targetURL)
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		msg = fmt.Sprintf("Autentikasi ditolak HTTP %d (%d ms) - periksa API Key/Token", statusCode, latency)
+	case http.StatusNotFound:
+		msg = fmt.Sprintf("Endpoint tidak ditemukan HTTP 404 (%d ms) pada %s - periksa Base URL", latency, targetURL)
+	}
 	return &ConnectorTestResponse{
-		Reachable:  resp.StatusCode < 500,
-		StatusCode: resp.StatusCode,
+		Reachable:  reachable,
+		StatusCode: statusCode,
 		LatencyMS:  latency,
-		Message:    fmt.Sprintf("Endpoint merespons HTTP %d dalam %d ms", resp.StatusCode, latency),
+		TestedURL:  targetURL,
+		Message:    msg,
 	}, nil
 }
 
@@ -277,36 +434,67 @@ func (s *Service) SyncConnector(ctx context.Context, id uuid.UUID, req SyncReque
 	if !ok || meta.TenantID == uuid.Nil {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
 	}
+
+	// Baca konfigurasi konektor lebih dulu di luar transaksi tulis panjang agar panggilan HTTP tidak mengunci DB.
+	c, err := s.GetConnector(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !c.IsActive {
+		return nil, pkg.NewAppError(http.StatusConflict, "CONNECTOR_INACTIVE", "Konektor sedang nonaktif. Aktifkan konektor terlebih dahulu sebelum menjalankan Sync Now.")
+	}
+
+	// Mode 1: Tarik data langsung dari HRIS Bridge (tombol Sync Now di UI mengirim records kosong).
+	if c.ConnectorType == "HRIS" && len(req.Records) == 0 {
+		var authMap map[string]any
+		if dec, decErr := pkg.DecryptAESGCM(s.encKey, c.authConfigEncrypted); decErr == nil {
+			_ = json.Unmarshal([]byte(dec), &authMap)
+		}
+		return s.syncHRISFromBridge(ctx, meta.TenantID, id, c, authMap, req)
+	}
+
+	// Mode 2: Push payload records manual (kompatibilitas mundur).
 	var updated *Connector
-	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-		c, err := s.repo.GetConnectorByID(ctx, tx, meta.TenantID, id, true)
+	err = pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		locked, err := s.repo.GetConnectorByID(ctx, tx, meta.TenantID, id, true)
 		if err != nil {
 			return err
 		}
-		if c == nil {
+		if locked == nil {
 			return pkg.NewAppError(http.StatusNotFound, "CONNECTOR_NOT_FOUND", "Konektor integrasi tidak ditemukan")
 		}
-		if !c.IsActive {
+		if !locked.IsActive {
 			return pkg.NewAppError(http.StatusConflict, "CONNECTOR_INACTIVE", "Konektor sedang nonaktif")
 		}
 
 		mapping := map[string]string{}
-		_ = json.Unmarshal(c.FieldMapping, &mapping)
+		_ = json.Unmarshal(locked.FieldMapping, &mapping)
 		createdCount, updatedCount, failedCount := 0, 0, 0
 
-		if c.ConnectorType == "HRIS" && len(req.Records) > 0 {
+		if locked.ConnectorType == "HRIS" && len(req.Records) > 0 {
 			for _, rec := range req.Records {
 				empID := pickString(rec, mapping, "employee_id")
 				fullName := pickString(rec, mapping, "full_name")
 				email := pickString(rec, mapping, "email")
+				phone := pickString(rec, mapping, "phone")
 				dept := pickString(rec, mapping, "department")
+				jobTitle := pickString(rec, mapping, "job_title")
 				status := strings.ToUpper(pickString(rec, mapping, "status"))
-				if empID == "" || fullName == "" || email == "" {
+				if empID == "" || fullName == "" {
 					failedCount++
 					continue
 				}
-				isNew, err := s.repo.UpsertSyncedEmployee(ctx, tx, meta.TenantID, empID, fullName, email, dept, status)
-				if err != nil {
+				sp, spErr := tx.Begin(ctx)
+				if spErr != nil {
+					return spErr
+				}
+				_, isNew, uErr := s.repo.UpsertSyncedEmployeeFull(ctx, sp, meta.TenantID, empID, fullName, email, phone, dept, jobTitle, status, "")
+				if uErr != nil {
+					_ = sp.Rollback(ctx)
+					failedCount++
+					continue
+				}
+				if cErr := sp.Commit(ctx); cErr != nil {
 					failedCount++
 					continue
 				}
@@ -325,6 +513,7 @@ func (s *Service) SyncConnector(ctx context.Context, id uuid.UUID, req SyncReque
 			syncStatus = "FAILED"
 		}
 		summary := map[string]any{
+			"mode":    "MANUAL_RECORDS",
 			"created": createdCount,
 			"updated": updatedCount,
 			"failed":  failedCount,
@@ -337,6 +526,7 @@ func (s *Service) SyncConnector(ctx context.Context, id uuid.UUID, req SyncReque
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "integration", "CONNECTOR_SYNC_EXECUTED", "sys_integration_connectors", id.String(), nil, summary, syncStatus)); err != nil {
 			return err
 		}
+		s.hydrateConnectorSafeMeta(after)
 		updated = after
 		return nil
 	})
@@ -410,6 +600,11 @@ func (s *Service) CreateWebhook(ctx context.Context, req CreateWebhookRequest) (
 
 	var customHdrEnc *string
 	if len(req.CustomHeaders) > 0 {
+		for k := range req.CustomHeaders {
+			if !isValidHTTPHeaderName(strings.TrimSpace(k)) {
+				return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_HEADER_NAME", fmt.Sprintf("Nama custom header tidak valid: %q", k))
+			}
+		}
 		rawHdr, _ := json.Marshal(req.CustomHeaders)
 		enc, err := pkg.EncryptAESGCM(s.encKey, string(rawHdr))
 		if err != nil {
@@ -487,6 +682,11 @@ func (s *Service) UpdateWebhook(ctx context.Context, id uuid.UUID, req UpdateWeb
 			next.ScopeFilterJSON = req.ScopeFilterJSON
 		}
 		if req.CustomHeaders != nil {
+			for k := range req.CustomHeaders {
+				if !isValidHTTPHeaderName(strings.TrimSpace(k)) {
+					return pkg.NewAppError(http.StatusBadRequest, "INVALID_HEADER_NAME", fmt.Sprintf("Nama custom header tidak valid: %q", k))
+				}
+			}
 			rawHdr, _ := json.Marshal(req.CustomHeaders)
 			enc, err := pkg.EncryptAESGCM(s.encKey, string(rawHdr))
 			if err != nil {
@@ -763,6 +963,143 @@ func (s *Service) ReplayDelivery(ctx context.Context, deliveryID uuid.UUID) (*We
 
 // ---------- Helpers ----------
 
+func isValidHTTPHeaderName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	return validHTTPHeaderNameRe.MatchString(name)
+}
+
+func containsControlChars(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
+func validateAndNormalizeAuthConfig(authType string, cfg map[string]any) (map[string]any, error) {
+	out := map[string]any{}
+	for k, v := range cfg {
+		if str, ok := v.(string); ok {
+			trimmed := strings.TrimSpace(str)
+			if containsControlChars(trimmed) {
+				return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_AUTH_CONFIG", fmt.Sprintf("Nilai %s mengandung karakter baris baru yang tidak diizinkan", k))
+			}
+			out[k] = trimmed
+		} else if v != nil {
+			out[k] = v
+		}
+	}
+
+	switch authType {
+	case "NONE":
+		return map[string]any{}, nil
+	case "API_KEY":
+		hdr, _ := out["header_name"].(string)
+		hdr = strings.TrimSpace(hdr)
+		if hdr == "" {
+			hdr = "X-API-Key"
+		}
+		if !isValidHTTPHeaderName(hdr) {
+			return nil, pkg.NewAppError(
+				http.StatusBadRequest,
+				"INVALID_HEADER_NAME",
+				fmt.Sprintf("Header Name %q tidak valid. Gunakan huruf, angka, dan tanda '-' saja (contoh: X-API-Key).", hdr),
+			)
+		}
+		out["header_name"] = hdr
+	case "BEARER":
+		if tok, ok := out["token"].(string); ok {
+			out["token"] = strings.TrimSpace(tok)
+		}
+	case "BASIC":
+		if u, ok := out["username"].(string); ok {
+			out["username"] = strings.TrimSpace(u)
+		}
+	}
+	return out, nil
+}
+
+func normalizeConnectorBaseURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, `"'`)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		inner := strings.TrimSpace(s[1 : len(s)-1])
+		lowerInner := strings.ToLower(inner)
+		if strings.HasPrefix(lowerInner, "http://") || strings.HasPrefix(lowerInner, "https://") {
+			s = inner
+		}
+	}
+
+	for _, prefix := range []string{"https://", "http://"} {
+		if strings.HasPrefix(strings.ToLower(s), prefix) {
+			rest := strings.TrimSpace(s[len(prefix):])
+			if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+				candidate := strings.TrimSpace(rest[1 : len(rest)-1])
+				lowerCand := strings.ToLower(candidate)
+				if strings.HasPrefix(lowerCand, "http://") || strings.HasPrefix(lowerCand, "https://") {
+					s = candidate
+					break
+				}
+			}
+			lowerRest := strings.ToLower(rest)
+			if strings.HasPrefix(lowerRest, "http://") || strings.HasPrefix(lowerRest, "https://") {
+				s = rest
+				break
+			}
+		}
+	}
+
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("URL tidak valid: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("Base URL wajib diawali http:// atau https://")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("Base URL wajib memiliki host yang valid (contoh: http://127.0.0.1:8081/api/v1/hris)")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func joinConnectorURL(baseURL, suffix string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	p := strings.TrimSpace(suffix)
+	if p == "" {
+		return b
+	}
+	lowerP := strings.ToLower(p)
+	if strings.HasPrefix(lowerP, "http://") || strings.HasPrefix(lowerP, "https://") {
+		return p
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return b + p
+}
+
+func hasAnyAuthConfigUpdate(cfg map[string]any) bool {
+	if len(cfg) == 0 {
+		return false
+	}
+	for k, v := range cfg {
+		if v == nil {
+			continue
+		}
+		if str, ok := v.(string); ok {
+			trimmed := strings.TrimSpace(str)
+			if k == "header_name" && trimmed != "" {
+				return true
+			}
+			if trimmed == "" || trimmed == "********" {
+				continue
+			}
+			return true
+		}
+		return true
+	}
+	return false
+}
+
 func isValidConnectorType(s string) bool {
 	switch s {
 	case "HRIS", "ERP", "WHATSAPP", "GPS_TRACKER", "SSO_OIDC":
@@ -785,21 +1122,22 @@ func applyAuthHeaders(req *http.Request, authType string, cfg map[string]any) {
 	switch authType {
 	case "API_KEY":
 		headerName, _ := cfg["header_name"].(string)
-		if headerName == "" {
+		headerName = strings.TrimSpace(headerName)
+		if !isValidHTTPHeaderName(headerName) {
 			headerName = "X-API-Key"
 		}
-		if key, _ := cfg["api_key"].(string); key != "" {
-			req.Header.Set(headerName, key)
+		if key, _ := cfg["api_key"].(string); strings.TrimSpace(key) != "" {
+			req.Header.Set(headerName, strings.TrimSpace(key))
 		}
 	case "BEARER":
-		if tok, _ := cfg["token"].(string); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		if tok, _ := cfg["token"].(string); strings.TrimSpace(tok) != "" {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
 		}
 	case "BASIC":
 		user, _ := cfg["username"].(string)
 		pass, _ := cfg["password"].(string)
-		if user != "" {
-			req.SetBasicAuth(user, pass)
+		if strings.TrimSpace(user) != "" {
+			req.SetBasicAuth(strings.TrimSpace(user), pass)
 		}
 	}
 }

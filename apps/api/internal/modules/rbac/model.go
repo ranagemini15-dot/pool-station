@@ -29,6 +29,7 @@ type UserAccount struct {
 	AccessStatus string     `json:"access_status"`
 	PermVersion  int        `json:"perm_version"`
 	MFAEnabled   bool       `json:"mfa_enabled"`
+	PasswordHash *string    `json:"-"`
 	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
 }
 
@@ -51,6 +52,7 @@ type Role struct {
 	Description *string   `json:"description,omitempty"`
 	IsSystem    bool      `json:"is_system"`
 	IsActive    bool      `json:"is_active"`
+	UserCount   int       `json:"user_count"`
 	Permissions []string  `json:"permissions"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -78,11 +80,23 @@ type UpdateRolePermissionsRequest struct {
 
 // LoginRequest is the JSON payload for POST /api/v1/auth/login.
 type LoginRequest struct {
-	Email       string `json:"email"`
+	Identifier  string `json:"identifier,omitempty"`
+	Email       string `json:"email,omitempty"`
 	Password    string `json:"password"`
 	TenantCode  string `json:"tenant_code,omitempty"`
 	DeviceName  string `json:"device_name,omitempty"`
 	SessionType string `json:"session_type,omitempty"`
+}
+
+// ChangePasswordRequest is the JSON payload for POST /api/v1/auth/change-password.
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// AdminSetPasswordRequest is the JSON payload for POST /api/v1/users/{id}/set-password.
+type AdminSetPasswordRequest struct {
+	NewPassword string `json:"new_password"`
 }
 
 // RefreshRequest is the JSON payload for POST /api/v1/auth/refresh.
@@ -150,6 +164,7 @@ type CreateUserScopeRequest struct {
 	DeniedPermissionsJSON []string       `json:"denied_permissions_json,omitempty"`
 	ValidFrom             *time.Time     `json:"valid_from,omitempty"`
 	ValidUntil            *time.Time     `json:"valid_until,omitempty"`
+	ClearValidity         bool           `json:"clear_validity,omitempty"`
 	IsActive              *bool          `json:"is_active,omitempty"`
 }
 
@@ -165,6 +180,7 @@ type UpdateUserScopeRequest struct {
 	DeniedPermissionsJSON []string       `json:"denied_permissions_json,omitempty"`
 	ValidFrom             *time.Time     `json:"valid_from,omitempty"`
 	ValidUntil            *time.Time     `json:"valid_until,omitempty"`
+	ClearValidity         bool           `json:"clear_validity,omitempty"`
 	IsActive              *bool          `json:"is_active,omitempty"`
 }
 

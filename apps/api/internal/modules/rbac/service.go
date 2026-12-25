@@ -3,6 +3,7 @@ package rbac
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
@@ -20,9 +21,18 @@ import (
 )
 
 const (
-	accessTokenTTL  = 2 * time.Hour
-	refreshTokenTTL = 7 * 24 * time.Hour
+	accessTokenTTL     = 2 * time.Hour
+	refreshTokenTTL    = 7 * 24 * time.Hour
+	defaultInitialPass = "poolstation123"
 )
+
+func verifyAccountPassword(account *UserAccount, user *AuthUser, plain string) bool {
+	if account.PasswordHash != nil && strings.TrimSpace(*account.PasswordHash) != "" {
+		return pkg.VerifyPassword(*account.PasswordHash, plain)
+	}
+	// Akun HRIS baru yang belum set password: terima NIK karyawan atau password awal default.
+	return plain == user.EmployeeID || plain == defaultInitialPass
+}
 
 var roleCodeRegex = regexp.MustCompile(`^[A-Z0-9_]{2,40}$`)
 
@@ -41,12 +51,15 @@ func NewService(pool *pgxpool.Pool, repo *Repository, jwtSecret string) *Service
 
 // Login issues an HS256 JWT access token (with pv = perm_version) and a refresh session row.
 func (s *Service) Login(ctx context.Context, tenantHint *uuid.UUID, ipAddr, userAgent string, req LoginRequest) (*AuthTokenResponse, error) {
-	req.Email = strings.TrimSpace(req.Email)
-	if req.Email == "" {
-		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "email wajib diisi")
+	identifier := strings.TrimSpace(req.Identifier)
+	if identifier == "" {
+		identifier = strings.TrimSpace(req.Email)
+	}
+	if identifier == "" {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Email atau NIK wajib diisi")
 	}
 	if strings.TrimSpace(req.Password) == "" {
-		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "password wajib diisi")
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password wajib diisi")
 	}
 
 	sessionType := strings.ToUpper(strings.TrimSpace(req.SessionType))
@@ -85,12 +98,12 @@ func (s *Service) Login(ctx context.Context, tenantHint *uuid.UUID, ipAddr, user
 
 	var resp *AuthTokenResponse
 	err := pkg.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
-		user, err := s.repo.GetUserByEmail(ctx, tx, tenantID, req.Email)
+		user, err := s.repo.GetUserByIdentifier(ctx, tx, tenantID, identifier)
 		if err != nil {
 			return err
 		}
 		if user == nil {
-			return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Email tidak ditemukan atau kredensial tidak valid")
+			return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Email/NIK atau password salah")
 		}
 		if user.Status != "ACTIVE" {
 			return pkg.NewAppError(http.StatusForbidden, "USER_NOT_ACTIVE", "Akun tidak aktif dan tidak dapat login")
@@ -102,6 +115,12 @@ func (s *Service) Login(ctx context.Context, tenantHint *uuid.UUID, ipAddr, user
 		}
 		if account.AccessStatus != "ACTIVE" {
 			return pkg.NewAppError(http.StatusForbidden, "ACCOUNT_"+account.AccessStatus, "Status akses akun tidak mengizinkan login")
+		}
+		if !verifyAccountPassword(account, user, req.Password) {
+			if account.PasswordHash == nil || strings.TrimSpace(*account.PasswordHash) == "" {
+				return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Password salah. Untuk login pertama kali gunakan NIK Anda atau password awal poolstation123.")
+			}
+			return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Email/NIK atau password salah")
 		}
 		_ = s.repo.TouchLastLogin(ctx, tx, tenantID, user.ID)
 
@@ -311,6 +330,78 @@ func (s *Service) Logout(ctx context.Context) error {
 			return err
 		}
 		return aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "AUTH_LOGOUT", "sys_user_sessions", meta.SessionID.String(), nil, after, "User logout"))
+	})
+}
+
+// ChangePassword lets the authenticated user update their own password.
+func (s *Service) ChangePassword(ctx context.Context, req ChangePasswordRequest) error {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil || meta.UserID == nil {
+		return pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi diperlukan")
+	}
+	if len(strings.TrimSpace(req.NewPassword)) < 6 {
+		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 6 karakter")
+	}
+
+	return pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		user, err := s.repo.GetUserByID(ctx, tx, meta.TenantID, *meta.UserID)
+		if err != nil {
+			return err
+		}
+		if user == nil {
+			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan")
+		}
+		account, err := s.repo.EnsureUserAccount(ctx, tx, meta.TenantID, user.ID, user.Status)
+		if err != nil {
+			return err
+		}
+		if !verifyAccountPassword(account, user, req.CurrentPassword) {
+			return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Password saat ini salah")
+		}
+
+		hashed, err := pkg.HashPassword(req.NewPassword)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.SetUserPasswordHash(ctx, tx, meta.TenantID, user.ID, hashed); err != nil {
+			return err
+		}
+		return aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+			ctx, "rbac", "AUTH_PASSWORD_CHANGED", "sys_user_accounts", user.ID.String(),
+			nil, map[string]any{"password": "[REDACTED]"}, "Pengguna mengganti password sendiri",
+		))
+	})
+}
+
+// AdminSetUserPassword allows SUPER_ADMIN / ADMIN_GA (users:manage) to set or reset an employee's password.
+func (s *Service) AdminSetUserPassword(ctx context.Context, targetUserID uuid.UUID, req AdminSetPasswordRequest) error {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if len(strings.TrimSpace(req.NewPassword)) < 6 {
+		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 6 karakter")
+	}
+
+	return pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		user, err := s.repo.GetUserByID(ctx, tx, meta.TenantID, targetUserID)
+		if err != nil {
+			return err
+		}
+		if user == nil {
+			return pkg.NewAppError(http.StatusNotFound, "USER_NOT_FOUND", "Karyawan tidak ditemukan pada tenant ini")
+		}
+		hashed, err := pkg.HashPassword(req.NewPassword)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.SetUserPasswordHash(ctx, tx, meta.TenantID, targetUserID, hashed); err != nil {
+			return err
+		}
+		return aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+			ctx, "rbac", "USER_PASSWORD_RESET", "sys_user_accounts", targetUserID.String(),
+			nil, map[string]any{"password": "[REDACTED]", "employee_id": user.EmployeeID}, "Admin mengatur ulang password pengguna",
+		))
 	})
 }
 
@@ -533,6 +624,36 @@ func (s *Service) ReplaceRolePermissions(ctx context.Context, id uuid.UUID, req 
 	return updated, err
 }
 
+func (s *Service) DeleteRole(ctx context.Context, id uuid.UUID) error {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	return pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		before, err := s.repo.GetRoleByID(ctx, tx, meta.TenantID, id, true)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pkg.NewAppError(http.StatusNotFound, "ROLE_NOT_FOUND", "Role tidak ditemukan")
+		}
+		if before.IsSystem {
+			return pkg.NewAppError(http.StatusBadRequest, "SYSTEM_ROLE_LOCKED", "System role inti tidak dapat dihapus")
+		}
+		activeCount, err := s.repo.CountActiveUsersForRole(ctx, tx, meta.TenantID, before.ID, before.Code)
+		if err != nil {
+			return err
+		}
+		if activeCount > 0 {
+			return pkg.NewAppError(http.StatusConflict, "ROLE_IN_USE", fmt.Sprintf("Role masih dipakai oleh %d pengguna; pindahkan atau hapus akses pengguna terlebih dahulu", activeCount))
+		}
+		if err := s.repo.DeleteRole(ctx, tx, meta.TenantID, id); err != nil {
+			return err
+		}
+		return aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "ROLE_DELETED", "sys_roles", id.String(), before, nil, ""))
+	})
+}
+
 // ============================================================================
 // Scopes CRUD (RBAC 3.5D)
 // ============================================================================
@@ -648,11 +769,32 @@ func (s *Service) UpdateScope(ctx context.Context, id uuid.UUID, req UpdateUserS
 		if req.DeniedPermissionsJSON != nil {
 			next.DeniedPermissionsJSON = req.DeniedPermissionsJSON
 		}
-		if req.ValidFrom != nil {
-			next.ValidFrom = req.ValidFrom
+		if req.ClearValidity {
+			next.ValidFrom = nil
+			next.ValidUntil = nil
+		} else {
+			if req.ValidFrom != nil {
+				next.ValidFrom = req.ValidFrom
+			}
+			if req.ValidUntil != nil {
+				next.ValidUntil = req.ValidUntil
+			}
 		}
-		if req.ValidUntil != nil {
-			next.ValidUntil = req.ValidUntil
+		// Bersihkan field scope yang tidak relevan dengan scope_type terbaru.
+		switch next.ScopeType {
+		case "ALL_TENANT":
+			next.PoolID = nil
+			next.DepartmentCode = nil
+			next.OwnershipType = nil
+		case "POOL":
+			next.DepartmentCode = nil
+			next.OwnershipType = nil
+		case "DEPARTMENT":
+			next.PoolID = nil
+			next.OwnershipType = nil
+		case "OWNERSHIP":
+			next.PoolID = nil
+			next.DepartmentCode = nil
 		}
 		if req.IsActive != nil {
 			next.IsActive = *req.IsActive

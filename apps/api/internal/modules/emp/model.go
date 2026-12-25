@@ -33,21 +33,24 @@ type ListEmployeesFilter struct {
 	Status     string
 	Role       string
 	Department string
+	Search     string
 	Page       int
 	Limit      int
 }
 
 // AvailableDriver represents an internal driver ready for assignment.
 type AvailableDriver struct {
-	DriverID    uuid.UUID  `json:"driver_id"`
-	UserID      uuid.UUID  `json:"user_id"`
-	EmployeeID  string     `json:"employee_id"`
-	FullName    string     `json:"full_name"`
-	Phone       *string    `json:"phone,omitempty"`
-	HomePoolID  *uuid.UUID `json:"home_pool_id,omitempty"`
-	SimType     *string    `json:"sim_type,omitempty"`
-	SimNumber   *string    `json:"sim_number,omitempty"`
-	IsAvailable bool       `json:"is_available"`
+	DriverID          uuid.UUID  `json:"driver_id"`
+	UserID            uuid.UUID  `json:"user_id"`
+	EmployeeID        string     `json:"employee_id"`
+	FullName          string     `json:"full_name"`
+	Phone             *string    `json:"phone,omitempty"`
+	HomePoolID        *uuid.UUID `json:"home_pool_id,omitempty"`
+	SimType           *string    `json:"sim_type,omitempty"`
+	SimNumber         *string    `json:"sim_number,omitempty"`
+	IsAvailable       bool       `json:"is_available"`
+	IsHolidayOvertime bool       `json:"is_holiday_overtime,omitempty"`
+	HolidayNote       *string    `json:"holiday_note,omitempty"`
 }
 
 // HrisEmployeeWebhookPayload matches POST /api/v1/webhooks/hris/employees.

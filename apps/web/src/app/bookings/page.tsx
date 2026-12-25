@@ -3,34 +3,36 @@
 import * as React from "react";
 import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Printer, AlertCircle, AlertTriangle, Eye, RefreshCw, XCircle } from "lucide-react";
+import {
+  Printer,
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
 import {
   ApiClientError,
   cancelBooking,
-  createEmergencyBooking,
   getBookingPII,
   getBookings,
   getEmployees,
   getVehicles,
 } from "@/lib/api";
 import type { Booking, BookingPIIRecord, Employee, Vehicle } from "@/lib/types";
-import {
-  formatDateTimeID,
-  formatTimeID,
-  toLocalDateTimeInputValue,
-  toRFC3339WithOffset,
-} from "@/lib/utils";
+import { formatDateTimeID, formatTimeID } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DataTable } from "@/components/ui/DataTable";
 import { DrawerModal } from "@/components/ui/DrawerModal";
 import { FilterToolbar } from "@/components/ui/FilterToolbar";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
+import { EmergencyOverrideDrawer } from "@/components/domain/EmergencyOverrideDrawer";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
 function BookingsContent() {
@@ -43,6 +45,7 @@ function BookingsContent() {
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
 
   const [selected, setSelected] = React.useState<Booking | null>(null);
@@ -51,14 +54,8 @@ function BookingsContent() {
   const [cancelReason, setCancelReason] = React.useState("");
   const [acting, setActing] = React.useState(false);
 
-  // Emergency break-glass modal
+  // Emergency break-glass drawer
   const [emgOpen, setEmgOpen] = React.useState(false);
-  const [emgVehId, setEmgVehId] = React.useState("");
-  const [emgDest, setEmgDest] = React.useState("");
-  const [emgStart, setEmgStart] = React.useState("");
-  const [emgEnd, setEmgEnd] = React.useState("");
-  const [emgReason, setEmgReason] = React.useState("");
-  const [emgError, setEmgError] = React.useState<string | null>(null);
 
   const loadData = React.useCallback(async () => {
     setLoading(true);
@@ -72,22 +69,15 @@ function BookingsContent() {
       setBookings(bkgRes.items);
       setVehicles(vehRes.items);
       setEmployees(empRes.items);
-      if (vehRes.items.length > 0 && !emgVehId) {
-        setEmgVehId(vehRes.items[0].id);
-      }
     } catch (err) {
       setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat data booking.");
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, emgVehId]);
+  }, [statusFilter]);
 
   React.useEffect(() => {
     loadData();
-    const now = new Date();
-    const end = new Date(now.getTime() + 2 * 3600000);
-    setEmgStart(toLocalDateTimeInputValue(now));
-    setEmgEnd(toLocalDateTimeInputValue(end));
   }, [loadData]);
 
   const vehMap = React.useMemo(
@@ -113,40 +103,6 @@ function BookingsContent() {
       );
     });
   }, [bookings, search, vehMap, empMap]);
-
-  const handleEmergencySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!emgReason.trim()) {
-      setEmgError("override_reason wajib diisi untuk break-glass emergency.");
-      return;
-    }
-    setActing(true);
-    setEmgError(null);
-    try {
-      await createEmergencyBooking({
-        vehicle_id: emgVehId,
-        trip_purpose: "OPERASIONAL",
-        driver_mode: "SELF",
-        destination: emgDest.trim(),
-        passenger_count: 1,
-        start_time: toRFC3339WithOffset(emgStart),
-        end_time: toRFC3339WithOffset(emgEnd),
-        override_reason: emgReason.trim(),
-      });
-      setEmgOpen(false);
-      setEmgDest("");
-      setEmgReason("");
-      await loadData();
-    } catch (err) {
-      setEmgError(
-        err instanceof ApiClientError
-          ? `[${err.code}] ${err.message}`
-          : "Gagal membuat booking darurat."
-      );
-    } finally {
-      setActing(false);
-    }
-  };
 
   const handleCancel = async () => {
     if (!cancelTarget || !cancelReason.trim()) return;
@@ -328,6 +284,13 @@ function BookingsContent() {
           </div>
         )}
       </FilterToolbar>
+
+      {infoMsg && (
+        <div className="flex items-start gap-2 rounded-xl border border-status-available/30 bg-status-available-soft px-4 py-3 text-sm text-status-available">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{infoMsg}</span>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
@@ -517,82 +480,28 @@ function BookingsContent() {
         )}
       </DrawerModal>
 
-      <DrawerModal
+      <EmergencyOverrideDrawer
         open={emgOpen}
         onClose={() => setEmgOpen(false)}
-        title="Emergency Override Booking (Break-Glass)"
-        description="Langsung berstatus APPROVED tanpa menunggu approval berjenjang. Wajib menyertakan alasan dan tercatat di audit log."
-        size="md"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setEmgOpen(false)}>
-              Batal
-            </Button>
-            <Button variant="destructive" form="emg-form" type="submit" disabled={acting}>
-              {acting ? "Memproses..." : "Terbitkan Override"}
-            </Button>
-          </>
-        }
-      >
-        <form id="emg-form" onSubmit={handleEmergencySubmit} className="space-y-4">
-          {emgError && (
-            <div className="rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
-              {emgError}
-            </div>
-          )}
-          <div className="space-y-1.5">
-            <Label htmlFor="emg-veh">Kendaraan</Label>
-            <Select id="emg-veh" value={emgVehId} onChange={(e) => setEmgVehId(e.target.value)}>
-              {vehicles.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.plate_number} — {v.brand} {v.model} ({v.status})
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="emg-dest">Destinasi</Label>
-            <Input
-              id="emg-dest"
-              value={emgDest}
-              onChange={(e) => setEmgDest(e.target.value)}
-              required
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="emg-start">Mulai</Label>
-              <Input
-                id="emg-start"
-                type="datetime-local"
-                value={emgStart}
-                onChange={(e) => setEmgStart(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="emg-end">Selesai</Label>
-              <Input
-                id="emg-end"
-                type="datetime-local"
-                value={emgEnd}
-                onChange={(e) => setEmgEnd(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="emg-reason">Alasan Override (Wajib)</Label>
-            <Textarea
-              id="emg-reason"
-              placeholder="Contoh: Kebutuhan darurat direksi / kondisi medis..."
-              value={emgReason}
-              onChange={(e) => setEmgReason(e.target.value)}
-              required
-            />
-          </div>
-        </form>
-      </DrawerModal>
+        onSuccess={(created) => {
+          const bList = created.preempted_bookings ?? [];
+          const aList = created.preempted_driver_assignments ?? [];
+          const preemptCodes = [
+            ...bList.map((b) => b.booking_code),
+            ...aList.map((a) => a.assignment_code),
+          ];
+          setInfoMsg(
+            `Emergency Override ${created.booking_code} aktif (QR: ${
+              created.gate_pass_qr || "-"
+            }). ${
+              preemptCodes.length > 0
+                ? `${bList.length} booking & ${aList.length} penugasan supir dibatalkan otomatis (${preemptCodes.join(", ")}).`
+                : "Tidak ada jadwal bentrok yang perlu dibatalkan."
+            }`
+          );
+          loadData();
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}

@@ -21,6 +21,11 @@ export const metadata: Metadata = {
   title: "Pool Station — Command Center Armada",
   description:
     "Pusat kendali pengelolaan aset kendaraan milik & rental, penjadwalan anti-bentrok, perawatan, dan audit log.",
+  icons: {
+    icon: "/icon.png",
+    shortcut: "/favicon.ico",
+    apple: "/apple-icon.png",
+  },
 };
 
 export default function RootLayout({

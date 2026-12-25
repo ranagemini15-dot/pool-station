@@ -82,14 +82,15 @@ func (s *Service) ListEmployees(ctx context.Context, filter ListEmployeesFilter)
 		}
 	}
 	filter.Department = strings.TrimSpace(filter.Department)
+	filter.Search = strings.TrimSpace(filter.Search)
 
 	if filter.Page <= 0 {
 		filter.Page = 1
 	}
 	if filter.Limit <= 0 {
 		filter.Limit = 20
-	} else if filter.Limit > 200 {
-		filter.Limit = 200
+	} else if filter.Limit > 1000 {
+		filter.Limit = 1000
 	}
 
 	var (
@@ -112,7 +113,29 @@ func (s *Service) ListEmployees(ctx context.Context, filter ListEmployeesFilter)
 	return items, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: total}, nil
 }
 
-// ListAvailableDrivers returns internal drivers available in [start, end] with HRIS shift coverage.
+// ListDrivers returns all active internal drivers registered for the active tenant.
+func (s *Service) ListDrivers(ctx context.Context) ([]AvailableDriver, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+
+	var drivers []AvailableDriver
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		items, err := s.repo.ListDrivers(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+		drivers = items
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return drivers, nil
+}
+
+// ListAvailableDrivers returns internal drivers available in [start, end] (ignoring regular SHIFT).
 func (s *Service) ListAvailableDrivers(ctx context.Context, start, end time.Time) ([]AvailableDriver, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {

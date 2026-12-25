@@ -25,6 +25,7 @@ import {
   toRFC3339WithOffset,
 } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
 import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -146,7 +147,15 @@ export function BookingCreateDialog({
       .finally(() => setLoadingRefs(false));
   }, [open, defaultVehicleId, isGA, persona.id]);
 
-  // Fetch HRIS-available drivers whenever INTERNAL_DRIVER mode and valid time range are set
+  // Auto-switch off INTERNAL_DRIVER when tripPurpose becomes PRIBADI
+  React.useEffect(() => {
+    if (tripPurpose === "PRIBADI" && driverMode === "INTERNAL_DRIVER") {
+      setDriverMode("SELF");
+      setInternalDriverId("");
+    }
+  }, [tripPurpose, driverMode]);
+
+  // Fetch available drivers whenever INTERNAL_DRIVER mode and valid time range are set
   React.useEffect(() => {
     if (!open || driverMode !== "INTERNAL_DRIVER" || !startTime || !endTime) {
       return;
@@ -451,27 +460,20 @@ export function BookingCreateDialog({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="bkg-start">Waktu Mulai</Label>
-            <Input
-              id="bkg-start"
-              type="datetime-local"
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              required
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="bkg-end">Waktu Selesai</Label>
-            <Input
-              id="bkg-end"
-              type="datetime-local"
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              required
-            />
-          </div>
+        <div className="space-y-1.5">
+          <Label>Periode Peminjaman (Tanggal &amp; Jam)</Label>
+          <DateTimeRangePicker
+            startValue={startTime}
+            endValue={endTime}
+            onChange={(s, e) => {
+              setStartTime(s);
+              setEndTime(e);
+            }}
+            startLabel="Mulai / Berangkat"
+            endLabel="Estimasi Kembali"
+            disablePast
+            compact
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -494,15 +496,30 @@ export function BookingCreateDialog({
               onChange={(e) => setDriverMode(e.target.value as DriverMode)}
             >
               <option value="SELF">SELF — Lepas Kunci (Setir Sendiri)</option>
-              <option value="INTERNAL_DRIVER">
-                INTERNAL_DRIVER — Supir Kantor (HRIS)
+              <option
+                value="INTERNAL_DRIVER"
+                disabled={tripPurpose === "PRIBADI"}
+              >
+                {tripPurpose === "PRIBADI"
+                  ? "INTERNAL_DRIVER — Hanya untuk Perjalanan Dinas (OPERASIONAL)"
+                  : "INTERNAL_DRIVER — Supir Kantor (Tersedia 24 Jam, Cek Absensi)"}
               </option>
               <option value="EXTERNAL_DRIVER">
-                EXTERNAL_DRIVER — Pihak Ketiga / Keluarga (Wajib KTP/SIM)
+                EXTERNAL_DRIVER — Pihak Ketiga / Keluarga / Supir Pribadi (Wajib KTP/SIM)
               </option>
             </Select>
           </div>
         </div>
+
+        {tripPurpose === "PRIBADI" && (
+          <div className="flex items-start gap-2 rounded-lg border border-status-due-soon/30 bg-status-due-soon-soft px-3.5 py-2.5 text-xs text-foreground">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-due-soon" />
+            <span>
+              Untuk perjalanan <strong>PRIBADI</strong>, supir dinas kantor tidak dapat dipilih. Jika Anda meminta bantuan supir secara pribadi (non-dinas), pilih mode{" "}
+              <strong>EXTERNAL_DRIVER</strong> dan lengkapi data + Digital Waiver.
+            </span>
+          </div>
+        )}
 
         {driverMode === "SELF" && (
           <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
@@ -515,7 +532,9 @@ export function BookingCreateDialog({
         {driverMode === "INTERNAL_DRIVER" && (
           <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label>Pilih Supir Internal Tersedia (Opsional saat Pengajuan Awal)</Label>
+              <Label>
+                Pilih Supir Internal Tersedia (Bebas Absensi &amp; Bentrok — Opsional)
+              </Label>
               <div className="flex items-center gap-2">
                 {internalDriverId && (
                   <button
@@ -535,14 +554,12 @@ export function BookingCreateDialog({
             </div>
             {!directApprove && (
               <p className="text-xs text-muted-foreground">
-                Boleh dikosongkan pada pengajuan awal; Admin GA akan menetapkan supir
-                internal saat tahap <strong>Dispatch GA</strong>.
+                Jam shift &amp; libur akhir pekan diabaikan (tetap bisa ditugaskan lembur; hanya CUTI/SAKIT/IZIN/ALPA dan jadwal bentrok yang memblokir). Boleh dikosongkan pada pengajuan awal agar ditetapkan Admin GA saat tahap <strong>Dispatch GA</strong>.
               </p>
             )}
             {drivers.length === 0 ? (
               <p className="text-xs text-status-due-soon">
-                Tidak ada supir internal yang memenuhi SHIFT dan bebas bentrok
-                pada rentang waktu ini.
+                Tidak ada supir internal yang bebas absensi (CUTI/SAKIT/IZIN/ALPA) dan bebas bentrok pada rentang waktu ini.
               </p>
             ) : (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

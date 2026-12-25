@@ -1,20 +1,47 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../core/models/models.dart';
 import '../../core/models/sop_workflow_models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
 import '../../core/services/driver_gps_tracker_service.dart';
+import '../../core/services/driver_notification_provider.dart';
 import '../../core/state/session_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_status_chip.dart';
+import 'driver_appeal_sheet.dart';
+
+const List<(String, String)> _kIssueCategories = [
+  ('MECHANICAL', 'Mesin / Rem / Kaki-kaki'),
+  ('TIRE', 'Ban / Velg'),
+  ('BODY', 'Bodi / Kaca / Lampu'),
+  ('ELECTRICAL', 'Kelistrikan / AC / Aki'),
+  ('INTERIOR', 'Interior / Kebersihan'),
+  ('OTHER', 'Lainnya'),
+];
+
+const List<(String, String)> _kIssuePriorities = [
+  ('LOW', 'Rendah'),
+  ('MEDIUM', 'Sedang'),
+  ('HIGH', 'Tinggi'),
+  ('CRITICAL', 'Kritis'),
+];
+
+const List<(String, String)> _kExpenseTypes = [
+  ('FUEL', 'BBM'),
+  ('ETOLL', 'E-Toll'),
+  ('PARKING', 'Parkir'),
+  ('WASH', 'Cuci Unit'),
+  ('OTHER', 'Lainnya'),
+];
 
 class DriverTasksScreen extends ConsumerStatefulWidget {
   const DriverTasksScreen({super.key});
@@ -27,13 +54,37 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   bool _loading = true;
   String? _error;
   List<SopWorkflowModel> _workflows = const [];
+  List<DriverAssignmentModel> _assignments = const [];
   SopComplianceSummaryModel? _compliance;
   final ImagePicker _picker = ImagePicker();
+  Timer? _countdownTimer;
+  String? _updatingAssignmentId;
+  String? _ackingTaskId;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncCountdownTimer(List<SopWorkflowModel> workflows) {
+    final hasPendingKey = workflows.any(
+      (w) => w.gateReturnedAt != null && w.keysReturnedAt == null,
+    );
+    if (hasPendingKey && _countdownTimer == null) {
+      _countdownTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!hasPendingKey && _countdownTimer != null) {
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+    }
   }
 
   Future<void> _load() async {
@@ -44,49 +95,56 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     try {
       final api = ref.read(poolStationApiProvider);
       final session = ref.read(sessionProvider);
+      final isAdminViewer = session.role == AppRole.adminGa;
 
-      final bookings = await api.getBookings();
-      final activeBookings = bookings
-          .where((b) => b.status == 'APPROVED' || b.status == 'CHECKED_OUT')
-          .toList();
+      // Parallel fetch tanpa N+1: tugas supir (1 query), penugasan non-pool, & kepatuhan GPS.
+      final tasksFuture =
+          api.getSopDriverTasks(includeAllForAdmin: isAdminViewer);
+      final assignmentsFuture = api
+          .getDriverAssignments(mine: !isAdminViewer)
+          .catchError((_) => <DriverAssignmentModel>[]);
+      final complianceFuture = api
+          .getSopUserCompliance(session.userId)
+          .then<SopComplianceSummaryModel?>((v) => v)
+          .catchError((_) => null);
 
-      final loaded = <SopWorkflowModel>[];
-      for (final b in activeBookings) {
-        try {
-          final wf = await api.getSopBookingWorkflow(b.id);
-          loaded.add(wf);
-        } catch (_) {
-          // skip jika booking tidak punya workflow
+      final results = await Future.wait<dynamic>([
+        tasksFuture,
+        assignmentsFuture,
+        complianceFuture,
+      ]);
+
+      final loaded = results[0] as List<SopWorkflowModel>;
+      final allAssignments = results[1] as List<DriverAssignmentModel>;
+      final activeAssignments =
+          allAssignments.where((a) => a.isActive).toList();
+      final comp = results[2] as SopComplianceSummaryModel?;
+
+      // Sinkronisasi Auto-Start / Auto-Stop GPS Foreground Service (hanya untuk supir aktual, bukan Admin GA)
+      if (!isAdminViewer) {
+        final onTripGps = loaded
+            .where((w) => w.isOnTrip && w.requiresGpsTracking)
+            .firstOrNull;
+        final tracker = ref.read(driverGpsTrackerProvider.notifier);
+        if (onTripGps != null) {
+          await tracker.startForTrip(
+            bookingId: onTripGps.bookingId,
+            bookingCode: onTripGps.bookingCode,
+            plateNumber: onTripGps.plateNumber,
+          );
+        } else if (ref.read(driverGpsTrackerProvider).isTracking) {
+          await tracker.stopTracking(
+            reason: 'Mobil sudah masuk gerbang · GPS otomatis berhenti',
+          );
         }
       }
 
-      SopComplianceSummaryModel? comp;
-      try {
-        comp = await api.getSopUserCompliance(session.userId);
-      } catch (_) {
-        comp = null;
-      }
-
-      // Sinkronisasi Auto-Start / Auto-Stop GPS Foreground Service (SOP Poin 3 & 6)
-      final onTripGps = loaded
-          .where((w) => w.isOnTrip && w.requiresGpsTracking)
-          .firstOrNull;
-      final tracker = ref.read(driverGpsTrackerProvider.notifier);
-      if (onTripGps != null) {
-        await tracker.startForTrip(
-          bookingId: onTripGps.bookingId,
-          bookingCode: onTripGps.bookingCode,
-          plateNumber: onTripGps.plateNumber,
-        );
-      } else if (ref.read(driverGpsTrackerProvider).isTracking) {
-        await tracker.stopTracking(
-          reason: 'Mobil sudah masuk gerbang · GPS otomatis berhenti',
-        );
-      }
-
       if (!mounted) return;
+      _syncCountdownTimer(loaded);
+      ref.read(driverNotificationProvider.notifier).refreshNow();
       setState(() {
         _workflows = loaded;
+        _assignments = activeAssignments;
         _compliance = comp;
       });
     } on ApiException catch (e) {
@@ -117,9 +175,316 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     return 'data:image/jpeg;base64,${base64Encode(bytes)}';
   }
 
+  Widget _buildPhotoStrip({
+    required List<String> photos,
+    required bool disabled,
+    required void Function(int index) onRemove,
+  }) {
+    return SizedBox(
+      height: 72,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: photos.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, idx) {
+          final raw = photos[idx];
+          final comma = raw.indexOf(',');
+          final bytes = base64Decode(
+            comma >= 0 ? raw.substring(comma + 1) : raw,
+          );
+          return Stack(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppTokens.rSm),
+                child: Image.memory(
+                  bytes,
+                  width: 72,
+                  height: 72,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              Positioned(
+                top: 2,
+                right: 2,
+                child: Material(
+                  color: AppTokens.tooltipDark,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: disabled ? null : () => onRemove(idx),
+                    child: const Padding(
+                      padding: EdgeInsets.all(3),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: AppTokens.surface,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _updateAssignmentStatus(
+    DriverAssignmentModel assignment,
+    String nextStatus,
+  ) async {
+    if (nextStatus == 'COMPLETED') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text(
+            'Selesaikan Penugasan?',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+          content: Text(
+            'Konfirmasi penugasan ${assignment.assignmentCode} bersama ${assignment.requesterName} (${assignment.vehicleNote}) telah selesai?',
+            style: const TextStyle(fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Ya, Selesai'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+
+    setState(() => _updatingAssignmentId = assignment.id);
+    try {
+      await ref.read(poolStationApiProvider).updateDriverAssignmentStatus(
+            assignmentId: assignment.id,
+            status: nextStatus,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTokens.available,
+          content: Text(
+            nextStatus == 'IN_PROGRESS'
+                ? 'Penugasan ${assignment.assignmentCode} dimulai.'
+                : 'Penugasan ${assignment.assignmentCode} selesai.',
+          ),
+        ),
+      );
+      await _load();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: AppTokens.overdue, content: Text(e.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _updatingAssignmentId = null);
+    }
+  }
+
+  Future<void> _acknowledgeTask(
+    String kind,
+    String taskId,
+    String label,
+  ) async {
+    setState(() => _ackingTaskId = taskId);
+    try {
+      await ref.read(poolStationApiProvider).acknowledgeDriverTask(
+            kind: kind,
+            taskId: taskId,
+          );
+      await HapticFeedback.mediumImpact();
+      await ref.read(driverNotificationProvider.notifier).refreshNow();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTokens.available,
+          content: Text('Penugasan $label dikonfirmasi. Selamat bertugas!'),
+        ),
+      );
+      await _load();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: AppTokens.overdue, content: Text(e.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _ackingTaskId = null);
+    }
+  }
+
+  Future<void> _openExpenseSheet(SopWorkflowModel wf) async {
+    String expenseType = 'FUEL';
+    final amountCtrl = TextEditingController();
+    final litersCtrl = TextEditingController();
+    bool submitting = false;
+    String? sheetErr;
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTokens.rLg)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppTokens.s4,
+                AppTokens.s4,
+                AppTokens.s4,
+                MediaQuery.of(ctx).viewInsets.bottom + AppTokens.s4,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Catat BBM / Biaya Perjalanan',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppTokens.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '${wf.plateNumber} · ${wf.bookingCode}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTokens.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final opt in _kExpenseTypes)
+                          ChoiceChip(
+                            label: Text(opt.$2),
+                            selected: expenseType == opt.$1,
+                            selectedColor: AppTokens.primarySoft,
+                            onSelected: submitting
+                                ? null
+                                : (_) =>
+                                    setSheetState(() => expenseType = opt.$1),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    TextField(
+                      controller: amountCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Nominal Biaya (Rp)',
+                        hintText: 'Contoh: 150000',
+                      ),
+                    ),
+                    if (expenseType == 'FUEL') ...[
+                      const SizedBox(height: AppTokens.s2),
+                      TextField(
+                        controller: litersCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Jumlah Liter BBM (Opsional)',
+                          hintText: 'Contoh: 15.5',
+                        ),
+                      ),
+                    ],
+                    if (sheetErr != null) ...[
+                      const SizedBox(height: AppTokens.s2),
+                      Text(
+                        sheetErr!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTokens.overdue,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: AppTokens.s4),
+                    FilledButton.icon(
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              final amount =
+                                  double.tryParse(amountCtrl.text.trim()) ?? 0;
+                              if (amount <= 0) {
+                                setSheetState(
+                                  () => sheetErr = 'Nominal biaya wajib > 0.',
+                                );
+                                return;
+                              }
+                              final liters =
+                                  double.tryParse(litersCtrl.text.trim());
+                              setSheetState(() {
+                                submitting = true;
+                                sheetErr = null;
+                              });
+                              try {
+                                await ref
+                                    .read(poolStationApiProvider)
+                                    .createTripExpense(
+                                      bookingId: wf.bookingId,
+                                      expenseType: expenseType,
+                                      amount: amount,
+                                      liters:
+                                          expenseType == 'FUEL' ? liters : null,
+                                    );
+                                if (ctx.mounted) Navigator.of(ctx).pop(true);
+                              } on ApiException catch (e) {
+                                setSheetState(() {
+                                  submitting = false;
+                                  sheetErr = e.message;
+                                });
+                              } catch (e) {
+                                setSheetState(() {
+                                  submitting = false;
+                                  sheetErr = 'Gagal menyimpan biaya: $e';
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                      label: Text(
+                        submitting ? 'Menyimpan...' : 'Simpan Biaya',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    amountCtrl.dispose();
+    litersCtrl.dispose();
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTokens.available,
+          content: Text('Biaya perjalanan tercatat untuk Admin GA.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _openPreCheckoutSheet(SopWorkflowModel wf) async {
     final odoCtrl = TextEditingController(text: '${wf.lastOdometerKm}');
-    final etollCtrl = TextEditingController(text: '250000');
+    final etollCtrl = TextEditingController(text: '0');
     double fuelPct = 85;
     final checklist = <String, bool>{};
     for (final ci in wf.checklistItems) {
@@ -139,6 +504,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            final uncheckedRequiredCount = wf.checklistItems
+                .where((ci) => ci.isRequired && checklist[ci.code] == false)
+                .length;
+
             return SafeArea(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
@@ -152,9 +521,9 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      const Text(
                         'Cek Kondisi Awal (Pre-Check-Out)',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
                           color: AppTokens.textPrimary,
@@ -187,6 +556,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
                                 labelText: 'Saldo E-Toll (Rp)',
+                                helperText: 'Isi saldo kartu saat ini',
                               ),
                             ),
                           ),
@@ -247,6 +617,25 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               () => checklist[ci.code] = v ?? false,
                             ),
                           ),
+                        if (uncheckedRequiredCount > 0) ...[
+                          const SizedBox(height: AppTokens.s1),
+                          Container(
+                            padding: const EdgeInsets.all(AppTokens.s2),
+                            decoration: BoxDecoration(
+                              color: AppTokens.dueSoonSoft,
+                              borderRadius:
+                                  BorderRadius.circular(AppTokens.rSm),
+                            ),
+                            child: Text(
+                              'Ada $uncheckedRequiredCount item checklist wajib tidak normal — pastikan aman atau laporkan ke Admin GA.',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppTokens.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                       const SizedBox(height: AppTokens.s2),
                       Row(
@@ -280,38 +669,19 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                       );
                                     }
                                   },
-                            icon: const Icon(Icons.camera_alt_rounded, size: 16),
+                            icon:
+                                const Icon(Icons.camera_alt_rounded, size: 16),
                             label: const Text('Ambil Foto'),
                           ),
                         ],
                       ),
                       if (photos.isNotEmpty) ...[
                         const SizedBox(height: AppTokens.s2),
-                        SizedBox(
-                          height: 64,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: photos.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(width: 8),
-                            itemBuilder: (_, idx) {
-                              final raw = photos[idx];
-                              final comma = raw.indexOf(',');
-                              final bytes = base64Decode(
-                                comma >= 0 ? raw.substring(comma + 1) : raw,
-                              );
-                              return ClipRRect(
-                                borderRadius:
-                                    BorderRadius.circular(AppTokens.rSm),
-                                child: Image.memory(
-                                  bytes,
-                                  width: 64,
-                                  height: 64,
-                                  fit: BoxFit.cover,
-                                ),
-                              );
-                            },
-                          ),
+                        _buildPhotoStrip(
+                          photos: photos,
+                          disabled: submitting,
+                          onRemove: (idx) =>
+                              setSheetState(() => photos.removeAt(idx)),
                         ),
                       ],
                       if (sheetErr != null) ...[
@@ -329,10 +699,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         onPressed: submitting
                             ? null
                             : () async {
-                                final odo = int.tryParse(odoCtrl.text.trim()) ?? 0;
+                                final odo =
+                                    int.tryParse(odoCtrl.text.trim()) ?? 0;
                                 if (odo <= 0) {
                                   setSheetState(
-                                    () => sheetErr = 'Odometer awal wajib diisi.',
+                                    () =>
+                                        sheetErr = 'Odometer awal wajib diisi.',
                                   );
                                   return;
                                 }
@@ -411,15 +783,23 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
 
   Future<void> _openPostCheckinSheet(SopWorkflowModel wf) async {
     final startOdo = wf.preCheckoutOdometerKm ?? wf.lastOdometerKm;
-    final odoCtrl = TextEditingController(text: '${startOdo + 10}');
-    final etollCtrl = TextEditingController(text: '200000');
+    final initialEtoll = wf.preCheckoutEtollBalance != null
+        ? wf.preCheckoutEtollBalance!.round().toString()
+        : '0';
+    final odoCtrl = TextEditingController(text: '$startOdo');
+    final etollCtrl = TextEditingController(text: initialEtoll);
     final notesCtrl = TextEditingController();
-    double fuelPct = 70;
+    final issueTitleCtrl = TextEditingController();
+    double fuelPct = (wf.preCheckoutFuelPct ?? 70).toDouble().clamp(0, 100);
     final photos = <String>[];
+    bool reportIssue = false;
+    String issueCategory = 'BODY';
+    String issuePriority = 'MEDIUM';
+    bool isUnsafeToDrive = false;
     bool submitting = false;
     String? sheetErr;
 
-    final saved = await showModalBottomSheet<bool>(
+    final resultMsg = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppTokens.surface,
@@ -475,7 +855,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               controller: etollCtrl,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
-                                labelText: 'Saldo Akhir E-Toll',
+                                labelText: 'Saldo Akhir E-Toll (Rp)',
                               ),
                             ),
                           ),
@@ -499,6 +879,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
                               color: AppTokens.primary,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
                         ],
@@ -515,10 +896,11 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              'Foto Kondisi Akhir (${photos.length} foto)',
+                              'Foto Kondisi Akhir Wajib (${photos.length} foto)',
                               style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
+                                color: AppTokens.textPrimary,
                               ),
                             ),
                           ),
@@ -541,17 +923,155 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                       );
                                     }
                                   },
-                            icon: const Icon(Icons.camera_alt_rounded, size: 16),
+                            icon:
+                                const Icon(Icons.camera_alt_rounded, size: 16),
                             label: const Text('Foto Kamera'),
                           ),
                         ],
                       ),
+                      if (photos.isNotEmpty) ...[
+                        const SizedBox(height: AppTokens.s2),
+                        _buildPhotoStrip(
+                          photos: photos,
+                          disabled: submitting,
+                          onRemove: (idx) =>
+                              setSheetState(() => photos.removeAt(idx)),
+                        ),
+                      ],
                       const SizedBox(height: AppTokens.s2),
                       TextField(
                         controller: notesCtrl,
                         maxLines: 2,
                         decoration: const InputDecoration(
                           labelText: 'Catatan Kondisi / Baret Baru (Opsional)',
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      // Opsi Lapor Issue / Kerusakan Unit (SOP Poin 6)
+                      Container(
+                        padding: const EdgeInsets.all(AppTokens.s3),
+                        decoration: BoxDecoration(
+                          color: reportIssue
+                              ? AppTokens.maintenanceSoft
+                              : AppTokens.subtle,
+                          borderRadius: BorderRadius.circular(AppTokens.rMd),
+                          border: Border.all(
+                            color: reportIssue
+                                ? AppTokens.maintenance
+                                : AppTokens.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SwitchListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              activeThumbColor: AppTokens.maintenance,
+                              title: const Text(
+                                'Laporkan Kerusakan / Issue Unit',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.textPrimary,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'Masuk otomatis ke antrean Issue Triage bengkel/GA',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                              value: reportIssue,
+                              onChanged: submitting
+                                  ? null
+                                  : (v) =>
+                                      setSheetState(() => reportIssue = v),
+                            ),
+                            if (reportIssue) ...[
+                              const SizedBox(height: AppTokens.s2),
+                              TextField(
+                                controller: issueTitleCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Judul Kerusakan / Keluhan *',
+                                  hintText:
+                                      'Contoh: Lampu rem belakang kiri mati',
+                                ),
+                              ),
+                              const SizedBox(height: AppTokens.s2),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: DropdownButtonFormField<String>(
+                                      initialValue: issueCategory,
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Kategori',
+                                      ),
+                                      items: _kIssueCategories
+                                          .map(
+                                            (c) => DropdownMenuItem(
+                                              value: c.$1,
+                                              child: Text(
+                                                c.$2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          )
+                                          .toList(),
+                                      onChanged: submitting
+                                          ? null
+                                          : (v) => setSheetState(
+                                                () => issueCategory =
+                                                    v ?? 'BODY',
+                                              ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppTokens.s2),
+                                  Expanded(
+                                    child: DropdownButtonFormField<String>(
+                                      initialValue: issuePriority,
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Prioritas',
+                                      ),
+                                      items: _kIssuePriorities
+                                          .map(
+                                            (p) => DropdownMenuItem(
+                                              value: p.$1,
+                                              child: Text(p.$2),
+                                            ),
+                                          )
+                                          .toList(),
+                                      onChanged: submitting
+                                          ? null
+                                          : (v) => setSheetState(
+                                                () => issuePriority =
+                                                    v ?? 'MEDIUM',
+                                              ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SwitchListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                activeThumbColor: AppTokens.overdue,
+                                title: const Text(
+                                  'Unit Tidak Layak Jalan (Unsafe to Drive)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTokens.overdue,
+                                  ),
+                                ),
+                                value: isUnsafeToDrive,
+                                onChanged: submitting
+                                    ? null
+                                    : (v) => setSheetState(
+                                          () => isUnsafeToDrive = v,
+                                        ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       if (sheetErr != null) ...[
@@ -569,11 +1089,27 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         onPressed: submitting
                             ? null
                             : () async {
-                                final odo = int.tryParse(odoCtrl.text.trim()) ?? 0;
+                                final odo =
+                                    int.tryParse(odoCtrl.text.trim()) ?? 0;
                                 if (odo < startOdo) {
                                   setSheetState(
                                     () => sheetErr =
                                         'KM akhir tidak boleh kurang dari KM awal ($startOdo km).',
+                                  );
+                                  return;
+                                }
+                                if (photos.isEmpty) {
+                                  setSheetState(
+                                    () => sheetErr =
+                                        'Wajib ambil minimal 1 foto kondisi akhir kendaraan di parkiran.',
+                                  );
+                                  return;
+                                }
+                                if (reportIssue &&
+                                    issueTitleCtrl.text.trim().isEmpty) {
+                                  setSheetState(
+                                    () => sheetErr =
+                                        'Judul kerusakan / keluhan wajib diisi bila opsi Lapor Issue aktif.',
                                   );
                                   return;
                                 }
@@ -582,19 +1118,42 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   sheetErr = null;
                                 });
                                 try {
-                                  await ref
-                                      .read(poolStationApiProvider)
-                                      .submitSopPostCheckin(
+                                  final api = ref.read(poolStationApiProvider);
+                                  await api.submitSopPostCheckin(
+                                    bookingId: wf.bookingId,
+                                    odometerKm: odo,
+                                    fuelLevelPct: fuelPct.round(),
+                                    etollBalance: double.tryParse(
+                                            etollCtrl.text.trim()) ??
+                                        0,
+                                    photoUrls: photos,
+                                    notes: notesCtrl.text.trim(),
+                                  );
+
+                                  var msg =
+                                      'Inspeksi akhir tersimpan. Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
+                                  if (reportIssue && wf.vehicleId.isNotEmpty) {
+                                    try {
+                                      await api.createVehicleIssue(
+                                        vehicleId: wf.vehicleId,
                                         bookingId: wf.bookingId,
+                                        category: issueCategory,
+                                        title: issueTitleCtrl.text.trim(),
+                                        description: notesCtrl.text.trim(),
+                                        priority: issuePriority,
+                                        isUnsafeToDrive: isUnsafeToDrive,
                                         odometerKm: odo,
-                                        fuelLevelPct: fuelPct.round(),
-                                        etollBalance: double.tryParse(
-                                                etollCtrl.text.trim()) ??
-                                            0,
                                         photoUrls: photos,
-                                        notes: notesCtrl.text.trim(),
                                       );
-                                  if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                      msg =
+                                          'Inspeksi akhir & laporan issue terkirim! Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
+                                    } catch (_) {
+                                      msg =
+                                          'Inspeksi akhir tersimpan, tetapi laporan issue gagal dikirim. Laporkan manual via tab Insiden.';
+                                    }
+                                  }
+
+                                  if (ctx.mounted) Navigator.of(ctx).pop(msg);
                                 } on ApiException catch (e) {
                                   setSheetState(() {
                                     submitting = false;
@@ -627,14 +1186,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     odoCtrl.dispose();
     etollCtrl.dispose();
     notesCtrl.dispose();
+    issueTitleCtrl.dispose();
 
-    if (saved == true && mounted) {
+    if (resultMsg != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: AppTokens.primary,
-          content: Text(
-            'Inspeksi akhir tersimpan. Segera serahkan Kunci, STNK & E-Toll ke Pos Security.',
-          ),
+          content: Text(resultMsg),
         ),
       );
       await _load();
@@ -754,11 +1312,55 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Auto-refresh ke tahap Parkiran segera setelah backend mengembalikan should_stop_gps=true.
+    ref.listen<int>(
+      driverGpsTrackerProvider.select((s) => s.autoStopSignal),
+      (prev, next) {
+        if (next > (prev ?? 0)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppTokens.primary,
+              content: Text(
+                'Mobil tercatat masuk gerbang! GPS berhenti otomatis — silakan isi Inspeksi Akhir.',
+              ),
+            ),
+          );
+          _load();
+        }
+      },
+    );
+
+    // Auto-refresh saat ada notifikasi penugasan baru masuk (ala Ojol).
+    ref.listen<int>(
+      driverNotificationProvider.select((s) => s.newAlertPulse),
+      (prev, next) {
+        if (next > (prev ?? 0)) {
+          final nState = ref.read(driverNotificationProvider);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: AppTokens.primary,
+              content: Text(
+                nState.latestAlertTitle ??
+                    'Penugasan baru masuk — segera konfirmasi!',
+              ),
+            ),
+          );
+          _load();
+        }
+      },
+    );
+
     final gps = ref.watch(driverGpsTrackerProvider);
+    final notif = ref.watch(driverNotificationProvider);
+    final session = ref.watch(sessionProvider);
     final comp = _compliance;
     final openIncidents = (comp?.recentIncidents ?? const [])
         .where((e) => e.auditStatus == 'OPEN')
         .toList();
+    final pendingPool = _workflows.where((w) => w.needsDriverAck).toList();
+    final pendingAssignments =
+        _assignments.where((a) => a.needsDriverAck).toList();
+    final pendingAckTotal = pendingPool.length + pendingAssignments.length;
 
     return RefreshIndicator(
       color: AppTokens.primary,
@@ -767,18 +1369,126 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
         children: [
-          // MedServ Teal Strip + Overlapping GPS Foreground Tracker Card
+          // MedServ Deep Teal Hero Header + Notification Bell + GPS Tracker Card
           Stack(
             children: [
               Container(
-                height: 46,
+                height: 112,
                 width: double.infinity,
                 color: AppTokens.primary,
+                padding: const EdgeInsets.fromLTRB(
+                  AppTokens.s4,
+                  AppTokens.s2,
+                  AppTokens.s3,
+                  0,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Halo, ${session.fullName.split(' ').first}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTokens.surface,
+                                ),
+                              ),
+                              Text(
+                                gps.isTracking
+                                    ? 'Status: Sedang Dalam Perjalanan'
+                                    : pendingAckTotal > 0
+                                        ? 'Ada $pendingAckTotal penugasan perlu konfirmasi'
+                                        : 'Status: Siap Menerima Penugasan',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTokens.primarySoft,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Notifikasi Penugasan',
+                          onPressed: () => showDriverNotificationSheet(
+                            context: context,
+                            ref: ref,
+                          ),
+                          icon: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              const Icon(
+                                Icons.notifications_rounded,
+                                color: AppTokens.surface,
+                                size: 24,
+                              ),
+                              if (notif.unreadCount > 0 || pendingAckTotal > 0)
+                                Positioned(
+                                  right: -4,
+                                  top: -4,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTokens.decline,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: AppTokens.primary,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${notif.unreadCount > 0 ? notif.unreadCount : pendingAckTotal}',
+                                      style: const TextStyle(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppTokens.surface,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        _HeaderStatChip(
+                          label: 'Konfirmasi',
+                          value: '$pendingAckTotal',
+                          urgent: pendingAckTotal > 0,
+                        ),
+                        const SizedBox(width: 8),
+                        _HeaderStatChip(
+                          label: 'Pool Aktif',
+                          value: '${_workflows.length}',
+                        ),
+                        const SizedBox(width: 8),
+                        _HeaderStatChip(
+                          label: 'Direksi',
+                          value: '${_assignments.length}',
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppTokens.s4,
-                  AppTokens.s2,
+                  92,
                   AppTokens.s4,
                   0,
                 ),
@@ -872,13 +1582,52 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                             color: AppTokens.overdueSoft,
                             borderRadius: BorderRadius.circular(AppTokens.rSm),
                           ),
-                          child: Text(
-                            gps.warningMessage!,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppTokens.overdue,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                gps.warningMessage!,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.overdue,
+                                ),
+                              ),
+                              if (gps.isServiceDisabled ||
+                                  gps.isPermissionDeniedForever) ...[
+                                const SizedBox(height: AppTokens.s1),
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    minimumSize: const Size(0, 30),
+                                    foregroundColor: AppTokens.overdue,
+                                  ),
+                                  onPressed: () {
+                                    final notifier = ref.read(
+                                      driverGpsTrackerProvider.notifier,
+                                    );
+                                    if (gps.isPermissionDeniedForever) {
+                                      notifier.openAppSettings();
+                                    } else {
+                                      notifier.openLocationSettings();
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.settings_rounded,
+                                    size: 14,
+                                  ),
+                                  label: Text(
+                                    gps.isPermissionDeniedForever
+                                        ? 'Buka Pengaturan Izin Aplikasi'
+                                        : 'Buka Pengaturan GPS',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
@@ -972,11 +1721,149 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     ),
                   ),
 
+                // Hero Cards: Konfirmasi Penugasan Baru ala Ojol
+                if (!_loading && pendingAckTotal > 0) ...[
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.notifications_active_rounded,
+                        size: 18,
+                        color: AppTokens.decline,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Menunggu Konfirmasi Anda ($pendingAckTotal)',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: AppTokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.s2),
+                  for (final wf in pendingPool) ...[
+                    _PendingAckHeroCard(
+                      isEmergency: wf.isEmergency,
+                      badgeText: wf.isEmergency
+                          ? 'DARURAT · BREAK-GLASS'
+                          : 'MOBIL POOL',
+                      title: '${wf.plateNumber} — ${wf.vehicleName}',
+                      subtitle: '${wf.bookingCode} · ${wf.requesterName}',
+                      destination: wf.destination,
+                      scheduleText:
+                          '${_fmtDateTime(wf.startTime)} s/d ${_fmtDateTime(wf.endTime)}',
+                      busy: _ackingTaskId == wf.bookingId,
+                      canAppeal: wf.canAppeal,
+                      onConfirm: () => _acknowledgeTask(
+                        'pool',
+                        wf.bookingId,
+                        wf.bookingCode,
+                      ),
+                      onAppeal: () async {
+                        final ok = await showDriverAppealSheet(
+                          context: context,
+                          ref: ref,
+                          taskKind: 'pool',
+                          taskId: wf.bookingId,
+                          taskTitle: wf.bookingCode,
+                          taskSubtitle: wf.destination,
+                        );
+                        if (ok && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              backgroundColor: AppTokens.maintenance,
+                              content: Text(
+                                'Banding penugasan dikirim ke Admin GA.',
+                              ),
+                            ),
+                          );
+                          await _load();
+                        }
+                      },
+                    ),
+                    const SizedBox(height: AppTokens.s2),
+                  ],
+                  for (final da in pendingAssignments) ...[
+                    _PendingAckHeroCard(
+                      isEmergency: false,
+                      badgeText: 'NON-POOL DIREKSI',
+                      title: '${da.requesterName} · ${da.vehicleNote}',
+                      subtitle: da.assignmentCode,
+                      destination: da.destination,
+                      scheduleText:
+                          '${_fmtDateTime(da.startTime)} s/d ${_fmtDateTime(da.endTime)}',
+                      busy: _ackingTaskId == da.id,
+                      canAppeal: da.canAppeal,
+                      onConfirm: () => _acknowledgeTask(
+                        'assignment',
+                        da.id,
+                        da.assignmentCode,
+                      ),
+                      onAppeal: () async {
+                        final ok = await showDriverAppealSheet(
+                          context: context,
+                          ref: ref,
+                          taskKind: 'assignment',
+                          taskId: da.id,
+                          taskTitle: da.assignmentCode,
+                          taskSubtitle:
+                              '${da.requesterName} · ${da.destination}',
+                        );
+                        if (ok && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              backgroundColor: AppTokens.maintenance,
+                              content: Text(
+                                'Banding penugasan direksi dikirim ke Admin GA.',
+                              ),
+                            ),
+                          );
+                          await _load();
+                        }
+                      },
+                    ),
+                    const SizedBox(height: AppTokens.s2),
+                  ],
+                  const SizedBox(height: AppTokens.s2),
+                ],
+
+                // Quick Shortcut Strip: Jadwal & Biaya Nota
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => context.go('/driver/schedule'),
+                        icon: const Icon(Icons.calendar_month_rounded, size: 16),
+                        label: const Text(
+                          'Jadwal & Banding',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => context.go('/driver/expenses'),
+                        icon: const Icon(Icons.add_a_photo_outlined, size: 16),
+                        label: const Text(
+                          'Biaya & Foto Nota',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppTokens.s3),
+
+                // Section 1: Tugas Perjalanan Kendaraan Pool (SOP v2.7)
                 Row(
                   children: [
                     const Expanded(
                       child: Text(
-                        'Tugas Perjalanan (SOP v2.7)',
+                        'Tugas Perjalanan Pool (SOP v2.7)',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
@@ -999,13 +1886,14 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 48),
                     child: Center(
-                      child: CircularProgressIndicator(color: AppTokens.primary),
+                      child:
+                          CircularProgressIndicator(color: AppTokens.primary),
                     ),
                   )
                 else if (_workflows.isEmpty)
                   const AppCard(
                     child: Text(
-                      'Belum ada penugasan APPROVED atau CHECKED_OUT saat ini. Tarik ke bawah untuk menyegarkan.',
+                      'Belum ada tugas kendaraan pool APPROVED atau CHECKED_OUT untuk Anda saat ini. Tarik ke bawah untuk menyegarkan.',
                       style: TextStyle(
                         fontSize: 12,
                         color: AppTokens.textSecondary,
@@ -1020,12 +1908,53 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       onPreCheckout: () => _openPreCheckoutSheet(wf),
                       onShowLargeQr: () => _showLargeQrDialog(wf),
                       onPostCheckin: () => _openPostCheckinSheet(wf),
+                      onAddExpense: () => _openExpenseSheet(wf),
+                      onOpenExpensesPage: () => context.go('/driver/expenses'),
                       onOpenPdf: () => context.push(
                         '/bookings/${wf.bookingId}/document?type=SURAT_JALAN',
                       ),
                     ),
                     const SizedBox(height: AppTokens.s3),
                   ],
+
+                // Section 2: Penugasan Non-Pool (Mobil Pribadi Direksi)
+                if (!_loading && _assignments.isNotEmpty) ...[
+                  const SizedBox(height: AppTokens.s2),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Penugasan Non-Pool (Mobil Pribadi Direksi)',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${_assignments.length} aktif',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.s3),
+                  for (final da in _assignments) ...[
+                    _DriverAssignmentCard(
+                      assignment: da,
+                      fmtDateTime: _fmtDateTime,
+                      updating: _updatingAssignmentId == da.id,
+                      onStart: () =>
+                          _updateAssignmentStatus(da, 'IN_PROGRESS'),
+                      onComplete: () =>
+                          _updateAssignmentStatus(da, 'COMPLETED'),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                  ],
+                ],
               ],
             ),
           ),
@@ -1042,6 +1971,8 @@ class _DriverWorkflowCard extends StatelessWidget {
     required this.onPreCheckout,
     required this.onShowLargeQr,
     required this.onPostCheckin,
+    required this.onAddExpense,
+    required this.onOpenExpensesPage,
     required this.onOpenPdf,
   });
 
@@ -1050,7 +1981,75 @@ class _DriverWorkflowCard extends StatelessWidget {
   final VoidCallback onPreCheckout;
   final VoidCallback onShowLargeQr;
   final VoidCallback onPostCheckin;
+  final VoidCallback onAddExpense;
+  final VoidCallback onOpenExpensesPage;
   final VoidCallback onOpenPdf;
+
+  Widget _buildKeyReturnCountdown(SopWorkflowModel wf) {
+    final returnedAt = wf.gateReturnedAt;
+    if (returnedAt == null || wf.keysReturnedAt != null) {
+      return const SizedBox.shrink();
+    }
+    final elapsedMin = DateTime.now().difference(returnedAt).inMinutes;
+    final timeoutMin = wf.keyReturnTimeoutMinutes;
+    final remainingMin = timeoutMin - elapsedMin;
+
+    final Color bg;
+    final Color fg;
+    final IconData icon;
+    final String text;
+
+    if (remainingMin <= 0) {
+      bg = AppTokens.overdueSoft;
+      fg = AppTokens.overdue;
+      icon = Icons.alarm_off_rounded;
+      text =
+          'TERLAMBAT +${elapsedMin - timeoutMin} menit! Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
+    } else if (remainingMin <= 5) {
+      bg = AppTokens.dueSoonSoft;
+      fg = AppTokens.maintenance;
+      icon = Icons.alarm_rounded;
+      text =
+          'Segera serahkan kunci! Sisa $remainingMin / $timeoutMin menit sebelum alarm Pos Security.';
+    } else {
+      bg = AppTokens.primarySoft;
+      fg = AppTokens.primary;
+      icon = Icons.timer_outlined;
+      text =
+          'Batas serah kunci ke Pos Security: sisa $remainingMin / $timeoutMin menit.';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppTokens.s2),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppTokens.s3,
+          vertical: AppTokens.s2,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(AppTokens.rSm),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: fg),
+            const SizedBox(width: AppTokens.s2),
+            Expanded(
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1085,6 +2084,47 @@ class _DriverWorkflowCard extends StatelessWidget {
                 ),
               ),
               AppStatusChip(status: wf.bookingStatus),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              if (wf.isEmergency)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTokens.overdueSoft,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    'DARURAT BREAK-GLASS',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: AppTokens.overdue,
+                    ),
+                  ),
+                ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: driverAckBackground(wf.driverAckStatus),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  driverAckLabel(wf.driverAckStatus),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: driverAckForeground(wf.driverAckStatus),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: AppTokens.s2),
@@ -1212,23 +2252,55 @@ class _DriverWorkflowCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: AppTokens.s2),
-            OutlinedButton.icon(
-              onPressed: onOpenPdf,
-              icon: const Icon(Icons.description_outlined, size: 16),
-              label: const Text('Lihat Surat Jalan PDF'),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onOpenExpensesPage,
+                    icon: const Icon(Icons.add_a_photo_outlined, size: 16),
+                    label: const Text('Foto Nota'),
+                  ),
+                ),
+                const SizedBox(width: AppTokens.s2),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onOpenPdf,
+                    icon: const Icon(Icons.description_outlined, size: 16),
+                    label: const Text('Surat Jalan'),
+                  ),
+                ),
+              ],
             ),
           ],
 
           // Tahap 4: Mobil sudah masuk gerbang -> isi inspeksi akhir di parkiran
-          if (wf.needsPostCheckin)
-            FilledButton.icon(
-              onPressed: onPostCheckin,
-              icon: const Icon(Icons.fact_check_rounded, size: 18),
-              label: const Text('Isi Inspeksi Akhir Parkiran'),
+          if (wf.needsPostCheckin) ...[
+            _buildKeyReturnCountdown(wf),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: onPostCheckin,
+                    icon: const Icon(Icons.fact_check_rounded, size: 18),
+                    label: const Text('Isi Inspeksi Akhir'),
+                  ),
+                ),
+                const SizedBox(width: AppTokens.s2),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onAddExpense,
+                    icon: const Icon(Icons.local_gas_station_rounded, size: 16),
+                    label: const Text('BBM/Tol'),
+                  ),
+                ),
+              ],
             ),
+          ],
 
           // Tahap 5: Inspeksi selesai -> serahkan kunci fisik ke Pos Security
-          if (wf.awaitingKeyHandover)
+          if (wf.awaitingKeyHandover) ...[
+            _buildKeyReturnCountdown(wf),
             Container(
               padding: const EdgeInsets.all(AppTokens.s3),
               decoration: BoxDecoration(
@@ -1244,6 +2316,310 @@ class _DriverWorkflowCard extends StatelessWidget {
                 ),
               ),
             ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DriverAssignmentCard extends StatelessWidget {
+  const _DriverAssignmentCard({
+    required this.assignment,
+    required this.fmtDateTime,
+    required this.updating,
+    required this.onStart,
+    required this.onComplete,
+  });
+
+  final DriverAssignmentModel assignment;
+  final String Function(DateTime?) fmtDateTime;
+  final bool updating;
+  final VoidCallback onStart;
+  final VoidCallback onComplete;
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: const BoxDecoration(
+                  color: AppTokens.bookedSoft,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.person_pin_circle_outlined,
+                  size: 18,
+                  color: AppTokens.booked,
+                ),
+              ),
+              const SizedBox(width: AppTokens.s2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      assignment.requesterName,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: AppTokens.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '${assignment.assignmentCode}'
+                      '${assignment.requesterDepartment != null ? " · ${assignment.requesterDepartment}" : ""}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppTokens.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              AppStatusChip(
+                status: assignment.isInProgress ? 'IN_USE' : 'BOOKED',
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.s2),
+          Text(
+            'Kendaraan: ${assignment.vehicleNote}',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppTokens.textPrimary,
+            ),
+          ),
+          Text(
+            'Tujuan: ${assignment.destination}',
+            style: const TextStyle(
+              fontSize: 12,
+              color: AppTokens.textSecondary,
+            ),
+          ),
+          Text(
+            'Jadwal: ${fmtDateTime(assignment.startTime)} s/d ${fmtDateTime(assignment.endTime)}',
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppTokens.textMuted,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (assignment.notes != null && assignment.notes!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Catatan: ${assignment.notes}',
+              style: const TextStyle(
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+                color: AppTokens.textSecondary,
+              ),
+            ),
+          ],
+          const SizedBox(height: AppTokens.s3),
+          if (assignment.isScheduled)
+            FilledButton.icon(
+              onPressed: updating ? null : onStart,
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: Text(updating ? 'Memproses...' : 'Mulai Tugas'),
+            )
+          else if (assignment.isInProgress)
+            FilledButton.icon(
+              onPressed: updating ? null : onComplete,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTokens.available,
+                foregroundColor: AppTokens.surface,
+              ),
+              icon: const Icon(Icons.check_circle_rounded, size: 18),
+              label: Text(updating ? 'Memproses...' : 'Selesai Tugas'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeaderStatChip extends StatelessWidget {
+  const _HeaderStatChip({
+    required this.label,
+    required this.value,
+    this.urgent = false,
+  });
+
+  final String label;
+  final String value;
+  final bool urgent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: urgent ? AppTokens.decline : AppTokens.primaryHover,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: AppTokens.surface,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: AppTokens.surface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PendingAckHeroCard extends StatelessWidget {
+  const _PendingAckHeroCard({
+    required this.isEmergency,
+    required this.badgeText,
+    required this.title,
+    required this.subtitle,
+    required this.destination,
+    required this.scheduleText,
+    required this.busy,
+    required this.canAppeal,
+    required this.onConfirm,
+    required this.onAppeal,
+  });
+
+  final bool isEmergency;
+  final String badgeText;
+  final String title;
+  final String subtitle;
+  final String destination;
+  final String scheduleText;
+  final bool busy;
+  final bool canAppeal;
+  final VoidCallback onConfirm;
+  final VoidCallback onAppeal;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = isEmergency ? AppTokens.overdue : AppTokens.primary;
+    final softBg = isEmergency ? AppTokens.overdueSoft : AppTokens.primarySoft;
+
+    return Container(
+      padding: const EdgeInsets.all(AppTokens.s3),
+      decoration: BoxDecoration(
+        color: softBg,
+        borderRadius: BorderRadius.circular(AppTokens.rLg),
+        border: Border.all(color: accent, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: accent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  badgeText,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: AppTokens.surface,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                scheduleText,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: AppTokens.textSecondary,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.s2),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: AppTokens.textPrimary,
+            ),
+          ),
+          Text(
+            subtitle,
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppTokens.textSecondary,
+            ),
+          ),
+          Text(
+            'Tujuan: $destination',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppTokens.textPrimary,
+            ),
+          ),
+          const SizedBox(height: AppTokens.s3),
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: AppTokens.surface,
+                  ),
+                  onPressed: busy ? null : onConfirm,
+                  icon: const Icon(Icons.check_circle_rounded, size: 17),
+                  label: Text(
+                    busy ? 'Mengonfirmasi...' : 'Konfirmasi Terima',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              if (canAppeal) ...[
+                const SizedBox(width: AppTokens.s2),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTokens.decline,
+                      side: const BorderSide(color: AppTokens.decline),
+                      backgroundColor: AppTokens.surface,
+                    ),
+                    onPressed: busy ? null : onAppeal,
+                    icon: const Icon(Icons.gavel_rounded, size: 15),
+                    label: const Text('Banding'),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ],
       ),
     );

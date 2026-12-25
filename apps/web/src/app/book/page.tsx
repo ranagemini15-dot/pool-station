@@ -31,6 +31,7 @@ import {
   type PublicBootstrapData,
   type SOPWorkflowItem,
 } from "@/lib/sopBookingApi";
+import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
 
 function toLocalInputValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -657,29 +658,20 @@ function PublicBookingLandingInner() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                      Waktu Mulai
+                      Periode Peminjaman (Tanggal &amp; Jam)
                     </label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={startLocal}
-                      onChange={(e) => setStartLocal(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                      Estimasi Kembali ke Pool
-                    </label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={endLocal}
-                      onChange={(e) => setEndLocal(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
+                    <DateTimeRangePicker
+                      startValue={startLocal}
+                      endValue={endLocal}
+                      onChange={(s, e) => {
+                        setStartLocal(s);
+                        setEndLocal(e);
+                      }}
+                      startLabel="Waktu Mulai"
+                      endLabel="Estimasi Kembali ke Pool"
+                      disablePast
                     />
                   </div>
                 </div>

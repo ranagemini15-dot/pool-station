@@ -36,7 +36,7 @@ func scanConnector(row pgx.Row) (*Connector, error) {
 	); err != nil {
 		return nil, err
 	}
-	c.AuthConfigMask = "••••••••"
+	c.AuthConfigMask = "********"
 	if len(c.EndpointsJSON) == 0 {
 		c.EndpointsJSON = json.RawMessage(`{}`)
 	}
@@ -123,13 +123,14 @@ func (r *Repository) CreateConnector(ctx context.Context, tx pgx.Tx, tenantID uu
 func (r *Repository) UpdateConnector(ctx context.Context, tx pgx.Tx, c Connector) (*Connector, error) {
 	q := fmt.Sprintf(`
 		UPDATE sys_integration_connectors
-		SET name = $3, base_url = $4, auth_type = $5, auth_config_encrypted = $6,
-		    endpoints_json = $7::jsonb, field_mapping_json = $8::jsonb,
-		    sync_enabled = $9, sync_cron = $10, is_active = $11, updated_at = NOW()
+		SET code = $3, connector_type = $4, name = $5, base_url = $6,
+		    auth_type = $7, auth_config_encrypted = $8,
+		    endpoints_json = $9::jsonb, field_mapping_json = $10::jsonb,
+		    sync_enabled = $11, sync_cron = $12, is_active = $13, updated_at = NOW()
 		WHERE tenant_id = $1 AND id = $2
 		RETURNING %s
 	`, connectorCols)
-	return scanConnector(tx.QueryRow(ctx, q, c.TenantID, c.ID, c.Name, c.BaseURL, c.AuthType, c.authConfigEncrypted, []byte(c.EndpointsJSON), []byte(c.FieldMapping), c.SyncEnabled, c.SyncCron, c.IsActive))
+	return scanConnector(tx.QueryRow(ctx, q, c.TenantID, c.ID, c.Code, c.ConnectorType, c.Name, c.BaseURL, c.AuthType, c.authConfigEncrypted, []byte(c.EndpointsJSON), []byte(c.FieldMapping), c.SyncEnabled, c.SyncCron, c.IsActive))
 }
 
 func (r *Repository) UpdateConnectorSyncResult(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, status string, summary map[string]any) (*Connector, error) {
@@ -149,24 +150,210 @@ func (r *Repository) DeleteConnector(ctx context.Context, tx pgx.Tx, tenantID, i
 }
 
 func (r *Repository) UpsertSyncedEmployee(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, employeeID, fullName, email, department, status string) (bool, error) {
-	if status == "" {
-		status = "ACTIVE"
+	_, created, err := r.UpsertSyncedEmployeeFull(ctx, tx, tenantID, employeeID, fullName, email, "", department, "", status, "")
+	return created, err
+}
+
+// UpsertSyncedEmployeeFull melakukan upsert karyawan ke emp_user tanpa menimpa sim_number, sim_expiry_date, cost_center_code, maupun role manual.
+func (r *Repository) UpsertSyncedEmployeeFull(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID uuid.UUID,
+	employeeID, fullName, email, phone, department, jobTitle, status, fallbackEmail string,
+) (uuid.UUID, bool, error) {
+	status = normalizeEmployeeStatus(status)
+	email = strings.TrimSpace(email)
+	if email == "" {
+		email = strings.TrimSpace(fallbackEmail)
 	}
-	var existed bool
-	_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM emp_user WHERE tenant_id = $1 AND employee_id = $2)`, tenantID, employeeID).Scan(&existed)
+	if email == "" {
+		email = "hris-" + sanitizeEmailLocal(employeeID) + "@hris.local"
+	}
+
+	var existingID uuid.UUID
+	existed := false
+	if err := tx.QueryRow(ctx, `SELECT id FROM emp_user WHERE tenant_id = $1 AND employee_id = $2`, tenantID, employeeID).Scan(&existingID); err == nil {
+		existed = true
+	}
+
+	// Hindari bentrok UNIQUE(tenant_id, email) dengan karyawan berbeda (mis. data seed atau duplikat HRIS).
+	var emailConflict bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM emp_user
+			WHERE tenant_id = $1 AND LOWER(email) = LOWER($2) AND employee_id <> $3
+		)
+	`, tenantID, email, employeeID).Scan(&emailConflict); err == nil && emailConflict {
+		if fallbackEmail != "" && !strings.EqualFold(fallbackEmail, email) {
+			email = fallbackEmail
+		} else {
+			email = "hris-" + sanitizeEmailLocal(employeeID) + "@hris.local"
+		}
+	}
+
 	const q = `
-		INSERT INTO emp_user (tenant_id, employee_id, full_name, email, department, status, hris_synced_at)
-		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6::public.employee_status, NOW())
+		INSERT INTO emp_user (
+			tenant_id, employee_id, full_name, email, phone, department, job_title, status, hris_synced_at
+		) VALUES (
+			$1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), $8::public.employee_status, NOW()
+		)
 		ON CONFLICT (tenant_id, employee_id)
 		DO UPDATE SET
 			full_name = EXCLUDED.full_name,
 			email = EXCLUDED.email,
+			phone = COALESCE(EXCLUDED.phone, emp_user.phone),
 			department = COALESCE(EXCLUDED.department, emp_user.department),
+			job_title = COALESCE(EXCLUDED.job_title, emp_user.job_title),
 			status = EXCLUDED.status,
-			hris_synced_at = NOW()
+			hris_synced_at = NOW(),
+			updated_at = NOW()
+		RETURNING id
 	`
-	_, err := tx.Exec(ctx, q, tenantID, employeeID, fullName, email, department, status)
-	return !existed, err
+	var outID uuid.UUID
+	if err := tx.QueryRow(ctx, q, tenantID, employeeID, fullName, email, phone, department, jobTitle, status).Scan(&outID); err != nil {
+		return uuid.Nil, false, err
+	}
+	return outID, !existed, nil
+}
+
+func (r *Repository) GetEmployeeIDMap(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[string]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `SELECT id, employee_id FROM emp_user WHERE tenant_id = $1`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]uuid.UUID)
+	for rows.Next() {
+		var (
+			id    uuid.UUID
+			empNo string
+		)
+		if err := rows.Scan(&id, &empNo); err != nil {
+			return nil, err
+		}
+		out[strings.TrimSpace(empNo)] = id
+	}
+	return out, rows.Err()
+}
+
+// PromoteUserRoleIfDefault menaikkan role ke DRIVER atau APPROVER hanya bila role saat ini masih 'USER'
+// (melindungi SUPER_ADMIN, ADMIN_GA, SECURITY, dan penyesuaian manual lainnya).
+func (r *Repository) PromoteUserRoleIfDefault(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, targetRole string) (bool, error) {
+	var q string
+	switch strings.ToUpper(strings.TrimSpace(targetRole)) {
+	case "DRIVER":
+		q = `UPDATE emp_user SET role = 'DRIVER', updated_at = NOW() WHERE tenant_id = $1 AND id = $2 AND role::text = 'USER'`
+	case "APPROVER":
+		q = `UPDATE emp_user SET role = 'APPROVER', updated_at = NOW() WHERE tenant_id = $1 AND id = $2 AND role::text = 'USER'`
+	default:
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, q, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+func (r *Repository) UpdateEmployeeSupervisor(ctx context.Context, tx pgx.Tx, tenantID, userID, supervisorID uuid.UUID) (bool, error) {
+	if userID == supervisorID {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE emp_user
+		SET supervisor_id = $3, updated_at = NOW()
+		WHERE tenant_id = $1 AND id = $2 AND supervisor_id IS DISTINCT FROM $3
+	`, tenantID, userID, supervisorID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// UpsertSyncedDriver menyinkronkan master supir ke emp_driver tanpa menimpa sim_type (input manual admin GA).
+func (r *Repository) UpsertSyncedDriver(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, isAvailable bool) (uuid.UUID, bool, error) {
+	var existingID uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM emp_driver WHERE tenant_id = $1 AND user_id = $2 LIMIT 1`, tenantID, userID).Scan(&existingID)
+	if err == nil {
+		_, updErr := tx.Exec(ctx, `UPDATE emp_driver SET is_available = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, existingID, isAvailable)
+		return existingID, false, updErr
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, err
+	}
+	var createdID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO emp_driver (tenant_id, user_id, is_available)
+		VALUES ($1, $2, $3)
+		RETURNING id
+	`, tenantID, userID, isAvailable).Scan(&createdID); err != nil {
+		return uuid.Nil, false, err
+	}
+	return createdID, true, nil
+}
+
+// UpsertSyncedDriverSchedule melakukan upsert idempoten ke emp_driver_schedules berdasarkan hris_ref_id.
+func (r *Repository) UpsertSyncedDriverSchedule(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, driverID uuid.UUID,
+	scheduleType string,
+	startTime, endTime time.Time,
+	hrisRefID, notes string,
+) (bool, error) {
+	var existingID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM emp_driver_schedules
+		WHERE tenant_id = $1 AND hris_ref_id = $2
+		LIMIT 1
+	`, tenantID, hrisRefID).Scan(&existingID)
+	if err == nil {
+		_, updErr := tx.Exec(ctx, `
+			UPDATE emp_driver_schedules
+			SET driver_id = $3,
+			    schedule_type = $4,
+			    time_range = tstzrange($5::timestamptz, $6::timestamptz, '[)'),
+			    notes = NULLIF($7, ''),
+			    synced_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, tenantID, existingID, driverID, scheduleType, startTime, endTime, notes)
+		return false, updErr
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	_, insErr := tx.Exec(ctx, `
+		INSERT INTO emp_driver_schedules (
+			tenant_id, driver_id, schedule_type, time_range, hris_ref_id, notes, synced_at
+		) VALUES (
+			$1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, NULLIF($7, ''), NOW()
+		)
+	`, tenantID, driverID, scheduleType, startTime, endTime, hrisRefID, notes)
+	return true, insErr
+}
+
+func normalizeEmployeeStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "ACTIVE", "RESIGNED", "INACTIVE", "SUSPENDED":
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		return "ACTIVE"
+	}
+}
+
+func sanitizeEmailLocal(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	out := strings.Trim(b.String(), ".-_")
+	if out == "" {
+		return "user"
+	}
+	return out
 }
 
 const webhookCols = `
@@ -192,7 +379,7 @@ func scanWebhook(row pgx.Row) (*Webhook, error) {
 	if len(w.ScopeFilterJSON) == 0 {
 		w.ScopeFilterJSON = json.RawMessage(`{}`)
 	}
-	w.SigningSecretMask = "whsec_••••••••"
+	w.SigningSecretMask = "whsec_********"
 	w.HasPreviousSecret = w.previousSecretEncrypted != nil && *w.previousSecretEncrypted != ""
 	return &w, nil
 }
@@ -374,7 +561,7 @@ func (r *Repository) CreateDelivery(ctx context.Context, tx pgx.Tx, tenantID, we
 	d, err := scanDelivery(tx.QueryRow(ctx, q, tenantID, webhookID, direction, eventName, idempotencyKey, []byte(reqHeaders), []byte(reqPayload), status))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, true, nil // duplicate idempotency key
+			return nil, true, nil
 		}
 		return nil, false, err
 	}

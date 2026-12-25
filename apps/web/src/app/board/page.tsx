@@ -4,8 +4,14 @@ import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeftRight,
+  CalendarClock,
   Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Eye,
   Maximize2,
   Minimize2,
@@ -19,8 +25,10 @@ import {
   cancelBooking,
   getBookingPII,
   getBookings,
+  getDriverSchedules,
   getEmployees,
   getPools,
+  getTenantPolicies,
   getVehicles,
   getWorkOrders,
 } from "@/lib/api";
@@ -33,8 +41,23 @@ import type {
   WorkOrder,
 } from "@/lib/types";
 import {
+  type BoardViewMode,
+  type VehicleReturnStatus,
+  computeDurationLabel,
+  computeVehicleReturnStatus,
+  formatReturnETA,
+  formatShortDay2ID,
+  formatShortDayID,
+  getBoardWindow,
+  isSameLocalDay,
+  isWeekendDay,
+  projectBookingsToLanes,
+  projectWorkOrders,
+  shiftAnchorDate,
+} from "@/lib/board-timeline";
+import {
+  cn,
   formatDateTimeID,
-  formatTimeID,
   toLocalDateInputValue,
 } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -48,31 +71,65 @@ import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
+import { DispatchBookingDrawer } from "@/components/domain/DispatchBookingDrawer";
+import { EmergencyOverrideDrawer } from "@/components/domain/EmergencyOverrideDrawer";
 import { useRole } from "@/components/domain/RoleContext";
 import { SwapVehicleModal } from "@/components/domain/SwapVehicleModal";
 import {
+  TimelineHoverCard,
+  type TimelineHoverState,
   TimelineSlotBlock,
   WorkOrderTimelineBlock,
 } from "@/components/domain/TimelineSlotBlock";
 
-const HOUR_START = 6;
-const HOUR_END = 22;
-const TOTAL_MINUTES = (HOUR_END - HOUR_START) * 60;
-const HOURS = Array.from(
-  { length: HOUR_END - HOUR_START + 1 },
-  (_, i) => HOUR_START + i
-);
+const DAY_HOURS = Array.from({ length: 24 }, (_, i) => i);
+const LANE_HEIGHT_PX = 44;
+const LANE_GAP_PX = 6;
+const TRACK_PAD_Y_PX = 10;
+
+const TONE_TEXT_CLASS: Record<VehicleReturnStatus["tone"], string> = {
+  available: "text-status-available",
+  booked: "text-status-booked",
+  "due-soon": "text-status-due-soon",
+  maintenance: "text-status-maintenance",
+  overdue: "text-status-overdue",
+  "out-of-service": "text-status-out-of-service",
+};
+
+const TONE_DOT_CLASS: Record<VehicleReturnStatus["tone"], string> = {
+  available: "bg-status-available",
+  booked: "bg-status-booked",
+  "due-soon": "bg-status-due-soon",
+  maintenance: "bg-status-maintenance",
+  overdue: "bg-status-overdue",
+  "out-of-service": "bg-status-out-of-service",
+};
+
+type LiveStateFilter = "" | VehicleReturnStatus["state"];
 
 function BoardContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isKiosk = searchParams.get("kiosk") === "true";
-  const { can, activePoolId } = useRole();
+  const { can, activePoolId, role, persona, activeDelegations } = useRole();
 
-  const [selectedDate, setSelectedDate] = React.useState(toLocalDateInputValue());
+  const initialViewParam = searchParams.get("view");
+  const initialView: BoardViewMode =
+    initialViewParam === "week" || initialViewParam === "month"
+      ? initialViewParam
+      : "day";
+  const initialDateParam = searchParams.get("date");
+  const validInitialDate =
+    initialDateParam && /^\d{4}-\d{2}-\d{2}$/.test(initialDateParam)
+      ? initialDateParam
+      : toLocalDateInputValue();
+
+  const [viewMode, setViewMode] = React.useState<BoardViewMode>(initialView);
+  const [selectedDate, setSelectedDate] = React.useState(validInitialDate);
   const [poolFilter, setPoolFilter] = React.useState(activePoolId);
   const [ownershipFilter, setOwnershipFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [liveFilter, setLiveFilter] = React.useState<LiveStateFilter>("");
   const [filtersOpen, setFiltersOpen] = React.useState(true);
 
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
@@ -80,14 +137,26 @@ function BoardContent() {
   const [bookings, setBookings] = React.useState<Booking[]>([]);
   const [workOrders, setWorkOrders] = React.useState<WorkOrder[]>([]);
   const [employees, setEmployees] = React.useState<Employee[]>([]);
+  const [driverNameMap, setDriverNameMap] = React.useState<Map<string, string>>(
+    () => new Map()
+  );
+  const [bufferMinutes, setBufferMinutes] = React.useState(30);
   const [loading, setLoading] = React.useState(true);
   const [lastSyncedAt, setLastSyncedAt] = React.useState<string>("-");
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [nowTick, setNowTick] = React.useState<Date>(() => new Date());
 
-  const [selectedBooking, setSelectedBooking] = React.useState<Booking | null>(null);
+  const [hoverState, setHoverState] = React.useState<TimelineHoverState | null>(
+    null
+  );
+
+  const [selectedBooking, setSelectedBooking] = React.useState<Booking | null>(
+    null
+  );
   const [piiData, setPiiData] = React.useState<BookingPIIRecord | null>(null);
   const [piiError, setPiiError] = React.useState<string | null>(null);
   const [swapOpen, setSwapOpen] = React.useState(false);
+  const [dispatchOpen, setDispatchOpen] = React.useState(false);
 
   const [actionLoading, setActionLoading] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -96,30 +165,90 @@ function BoardContent() {
     booking: Booking;
   } | null>(null);
   const [actionReason, setActionReason] = React.useState("");
+  const [overrideReason, setOverrideReason] = React.useState("");
 
   const [createOpen, setCreateOpen] = React.useState(false);
-  const [createVehicleId, setCreateVehicleId] = React.useState<string | undefined>();
+  const [createVehicleId, setCreateVehicleId] = React.useState<
+    string | undefined
+  >();
+  const [emgOpen, setEmgOpen] = React.useState(false);
+  const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setPoolFilter(activePoolId);
   }, [activePoolId]);
 
+  // Keep "now" line fresh every 60s
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNowTick(new Date()), 60000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Dismiss floating hover card on scroll so it never gets detached
+  React.useEffect(() => {
+    if (!hoverState) return;
+    const hide = () => setHoverState(null);
+    window.addEventListener("scroll", hide, true);
+    return () => window.removeEventListener("scroll", hide, true);
+  }, [hoverState]);
+
+  const boardWindow = React.useMemo(
+    () => getBoardWindow(viewMode, selectedDate),
+    [viewMode, selectedDate]
+  );
+
   const loadBoard = React.useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [vehRes, poolList, bkgRes, woRes, empRes] = await Promise.all([
+      const [
+        vehRes,
+        poolList,
+        windowBkgRes,
+        outBkgRes,
+        woRes,
+        empRes,
+        schedRes,
+        policy,
+      ] = await Promise.all([
         getVehicles({ limit: 100 }),
         getPools(),
-        getBookings({ limit: 200 }),
+        getBookings({
+          from: boardWindow.start.toISOString(),
+          to: boardWindow.end.toISOString(),
+          limit: 200,
+        }),
+        getBookings({ status: "CHECKED_OUT", limit: 100 }).catch(() => ({
+          items: [] as Booking[],
+        })),
         getWorkOrders({ limit: 100 }),
         getEmployees({ limit: 100 }).catch(() => ({ items: [] as Employee[] })),
+        getDriverSchedules({ limit: 100 }).catch(() => ({ items: [] })),
+        getTenantPolicies().catch(() => null),
       ]);
+
+      // Merge bookings from active window + all CHECKED_OUT so live return ETA is always accurate
+      const mergedMap = new Map<string, Booking>();
+      for (const b of windowBkgRes.items) mergedMap.set(b.id, b);
+      for (const b of outBkgRes.items) mergedMap.set(b.id, b);
+
+      const drvMap = new Map<string, string>();
+      for (const s of schedRes.items) {
+        if (s.driver_id && s.driver_name) {
+          drvMap.set(s.driver_id, s.driver_name);
+        }
+      }
+
       setVehicles(vehRes.items);
       setPools(poolList);
-      setBookings(bkgRes.items);
+      setBookings(Array.from(mergedMap.values()));
       setWorkOrders(woRes.items);
       setEmployees(empRes.items);
+      setDriverNameMap(drvMap);
+      if (policy?.default_buffer_minutes != null) {
+        setBufferMinutes(policy.default_buffer_minutes);
+      }
+      setNowTick(new Date());
       setLastSyncedAt(
         new Intl.DateTimeFormat("id-ID", {
           hour: "2-digit",
@@ -136,13 +265,14 @@ function BoardContent() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [boardWindow.start, boardWindow.end]);
 
   React.useEffect(() => {
     loadBoard();
     const onRefresh = () => loadBoard();
     window.addEventListener("pool-station:data-refresh", onRefresh);
-    return () => window.removeEventListener("pool-station:data-refresh", onRefresh);
+    return () =>
+      window.removeEventListener("pool-station:data-refresh", onRefresh);
   }, [loadBoard]);
 
   React.useEffect(() => {
@@ -158,7 +288,12 @@ function BoardContent() {
     [employees]
   );
 
-  const filteredVehicles = React.useMemo(() => {
+  const poolMap = React.useMemo(
+    () => new Map(pools.map((p) => [p.id, p])),
+    [pools]
+  );
+
+  const baseVehicles = React.useMemo(() => {
     return vehicles.filter((v) => {
       if (poolFilter && v.current_pool_id !== poolFilter) return false;
       if (ownershipFilter && v.ownership_type !== ownershipFilter) return false;
@@ -167,85 +302,116 @@ function BoardContent() {
     });
   }, [vehicles, poolFilter, ownershipFilter, statusFilter]);
 
-  const activeFilterCount =
-    (poolFilter ? 1 : 0) + (ownershipFilter ? 1 : 0) + (statusFilter ? 1 : 0);
+  const bookingsByVehicle = React.useMemo(() => {
+    const map = new Map<string, Booking[]>();
+    for (const b of bookings) {
+      const list = map.get(b.vehicle_id);
+      if (list) list.push(b);
+      else map.set(b.vehicle_id, [b]);
+    }
+    return map;
+  }, [bookings]);
 
-  const dayRange = React.useMemo(() => {
-    const start = new Date(`${selectedDate}T00:00:00`);
-    const axisStart = new Date(start);
-    axisStart.setHours(HOUR_START, 0, 0, 0);
-    const axisEnd = new Date(start);
-    axisEnd.setHours(HOUR_END, 0, 0, 0);
-    return { axisStart, axisEnd };
-  }, [selectedDate]);
+  const workOrdersByVehicle = React.useMemo(() => {
+    const map = new Map<string, WorkOrder[]>();
+    for (const w of workOrders) {
+      const list = map.get(w.vehicle_id);
+      if (list) list.push(w);
+      else map.set(w.vehicle_id, [w]);
+    }
+    return map;
+  }, [workOrders]);
+
+  const vehicleReturnMap = React.useMemo(() => {
+    const map = new Map<string, VehicleReturnStatus>();
+    for (const v of baseVehicles) {
+      map.set(
+        v.id,
+        computeVehicleReturnStatus(
+          v,
+          bookingsByVehicle.get(v.id) ?? [],
+          workOrdersByVehicle.get(v.id) ?? [],
+          nowTick
+        )
+      );
+    }
+    return map;
+  }, [baseVehicles, bookingsByVehicle, workOrdersByVehicle, nowTick]);
+
+  const summaryCounts = React.useMemo(() => {
+    const counts = {
+      inPool: 0,
+      inUse: 0,
+      overdue: 0,
+      workshop: 0,
+    };
+    for (const v of baseVehicles) {
+      const rs = vehicleReturnMap.get(v.id);
+      if (!rs) continue;
+      if (rs.state === "IN_POOL") counts.inPool += 1;
+      else if (rs.state === "IN_USE") counts.inUse += 1;
+      else if (rs.state === "OVERDUE") counts.overdue += 1;
+      else counts.workshop += 1;
+    }
+    return counts;
+  }, [baseVehicles, vehicleReturnMap]);
+
+  const filteredVehicles = React.useMemo(() => {
+    if (!liveFilter) return baseVehicles;
+    return baseVehicles.filter((v) => {
+      const rs = vehicleReturnMap.get(v.id);
+      if (!rs) return false;
+      if (liveFilter === "MAINTENANCE") {
+        return rs.state === "MAINTENANCE" || rs.state === "OUT_OF_SERVICE";
+      }
+      return rs.state === liveFilter;
+    });
+  }, [baseVehicles, vehicleReturnMap, liveFilter]);
+
+  const activeFilterCount =
+    (poolFilter ? 1 : 0) +
+    (ownershipFilter ? 1 : 0) +
+    (statusFilter ? 1 : 0) +
+    (liveFilter ? 1 : 0);
 
   const nowPercent = React.useMemo(() => {
-    const now = new Date();
-    if (toLocalDateInputValue(now) !== selectedDate) return null;
-    if (now < dayRange.axisStart || now > dayRange.axisEnd) return null;
-    return ((now.getTime() - dayRange.axisStart.getTime()) / 60000 / TOTAL_MINUTES) * 100;
-  }, [selectedDate, dayRange]);
+    if (nowTick < boardWindow.start || nowTick > boardWindow.end) return null;
+    return (
+      ((nowTick.getTime() - boardWindow.start.getTime()) /
+        boardWindow.totalMs) *
+      100
+    );
+  }, [nowTick, boardWindow]);
 
-  const getBookingsForVehicle = (vehicleId: string) =>
-    bookings
-      .filter((b) => b.vehicle_id === vehicleId && b.status !== "CANCELLED")
-      .map((b) => {
-        const s = new Date(b.start_time);
-        const e = new Date(b.end_time);
-        if (e <= dayRange.axisStart || s >= dayRange.axisEnd) return null;
-        const clampedStart = s < dayRange.axisStart ? dayRange.axisStart : s;
-        const clampedEnd = e > dayRange.axisEnd ? dayRange.axisEnd : e;
-        const startMin =
-          (clampedStart.getTime() - dayRange.axisStart.getTime()) / 60000;
-        const durMin = Math.max(
-          (clampedEnd.getTime() - clampedStart.getTime()) / 60000,
-          20
-        );
-        return {
-          booking: b,
-          leftPercent: (startMin / TOTAL_MINUTES) * 100,
-          widthPercent: Math.min(
-            (durMin / TOTAL_MINUTES) * 100,
-            100 - (startMin / TOTAL_MINUTES) * 100
-          ),
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+  const handleDrillToWeek = (weekStart: Date) => {
+    setHoverState(null);
+    setSelectedDate(toLocalDateInputValue(weekStart));
+    setViewMode("week");
+  };
 
-  const getWorkOrdersForVehicle = (vehicleId: string) =>
-    workOrders
-      .filter(
-        (w) =>
-          w.vehicle_id === vehicleId &&
-          ["OPEN", "IN_PROGRESS", "WAITING_PARTS"].includes(w.status)
+  const handleDrillToDay = (day: Date) => {
+    setHoverState(null);
+    setSelectedDate(toLocalDateInputValue(day));
+    setViewMode("day");
+  };
+
+  const needsOverrideFor = (b: Booking) => {
+    const ps = b.pending_step;
+    if (!ps) return false;
+    if (role !== "SUPER_ADMIN" && role !== "ADMIN_GA") return false;
+    if (ps.stage_type === "GA_DISPATCH") return false;
+    if (ps.approver_id === persona.id) return false;
+    if (
+      activeDelegations.some(
+        (d) =>
+          d.delegate_user_id === persona.id &&
+          d.delegator_user_id === ps.approver_id
       )
-      .map((w) => {
-        if (!w.blocked_range) {
-          return { workOrder: w, leftPercent: 0, widthPercent: 100 };
-        }
-        const match = w.blocked_range.match(/"([^"]+)","([^"]+)"/);
-        if (!match) return { workOrder: w, leftPercent: 0, widthPercent: 100 };
-        const s = new Date(match[1]);
-        const e = new Date(match[2]);
-        if (e <= dayRange.axisStart || s >= dayRange.axisEnd) return null;
-        const clampedStart = s < dayRange.axisStart ? dayRange.axisStart : s;
-        const clampedEnd = e > dayRange.axisEnd ? dayRange.axisEnd : e;
-        const startMin =
-          (clampedStart.getTime() - dayRange.axisStart.getTime()) / 60000;
-        const durMin = Math.max(
-          (clampedEnd.getTime() - clampedStart.getTime()) / 60000,
-          30
-        );
-        return {
-          workOrder: w,
-          leftPercent: (startMin / TOTAL_MINUTES) * 100,
-          widthPercent: Math.min(
-            (durMin / TOTAL_MINUTES) * 100,
-            100 - (startMin / TOTAL_MINUTES) * 100
-          ),
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   const handleConfirmAction = async () => {
     if (!confirmState) return;
@@ -253,6 +419,14 @@ function BoardContent() {
       setActionError("Alasan pembatalan wajib diisi.");
       return;
     }
+    const requireOvr =
+      confirmState.type !== "CANCELLED" &&
+      needsOverrideFor(confirmState.booking);
+    if (requireOvr && !overrideReason.trim()) {
+      setActionError("Alasan override GA wajib diisi untuk tahap milik user lain.");
+      return;
+    }
+
     setActionLoading(true);
     setActionError(null);
     try {
@@ -262,12 +436,14 @@ function BoardContent() {
         await approveBooking(
           confirmState.booking.id,
           confirmState.type,
-          actionReason.trim()
+          actionReason.trim(),
+          requireOvr ? overrideReason.trim() : undefined
         );
       }
       setConfirmState(null);
       setSelectedBooking(null);
       setActionReason("");
+      setOverrideReason("");
       await loadBoard();
     } catch (err) {
       setActionError(
@@ -284,7 +460,10 @@ function BoardContent() {
     setPiiError(null);
     setPiiData(null);
     try {
-      const data = await getBookingPII(bookingId, "Verifikasi dokumen via Pool Board");
+      const data = await getBookingPII(
+        bookingId,
+        "Verifikasi dokumen via Pool Board"
+      );
       setPiiData(data);
     } catch (err) {
       setPiiError(
@@ -321,7 +500,6 @@ function BoardContent() {
 
     return (
       <div className="flex min-h-screen flex-col bg-background">
-        {/* Solid Deep Teal Kiosk Top Bar */}
         <header className="flex flex-wrap items-center justify-between gap-4 bg-primary px-6 py-4 text-primary-foreground shadow-sm">
           <div>
             <h1 className="font-heading text-2xl font-bold tracking-tight">
@@ -359,24 +537,34 @@ function BoardContent() {
               </span>
             </div>
             <div className="space-y-3">
-              {inPool.map((v) => (
-                <div
-                  key={v.id}
-                  className="rounded-xl border border-border bg-muted p-4 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
-                      {v.plate_number}
-                    </span>
-                    <StatusBadge status={v.status} />
+              {inPool.map((v) => {
+                const rs = vehicleReturnMap.get(v.id);
+                return (
+                  <div
+                    key={v.id}
+                    className="rounded-xl border border-border bg-muted p-4 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
+                        {v.plate_number}
+                      </span>
+                      <StatusBadge status={v.status} />
+                    </div>
+                    <p className="text-base text-muted-foreground">
+                      {v.brand} {v.model} · {v.ownership_type}
+                    </p>
+                    {rs?.sublabel && (
+                      <p className="text-sm font-medium text-status-available tabular-nums">
+                        {rs.sublabel}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-base text-muted-foreground">
-                    {v.brand} {v.model} · {v.ownership_type}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
               {inPool.length === 0 && (
-                <p className="text-base text-muted-foreground">Tidak ada unit di pool.</p>
+                <p className="text-base text-muted-foreground">
+                  Tidak ada unit di pool.
+                </p>
               )}
             </div>
           </Card>
@@ -410,7 +598,8 @@ function BoardContent() {
                     </p>
                     {active && (
                       <p className="text-base font-medium text-foreground tabular-nums">
-                        {active.destination} · Kembali {formatTimeID(active.end_time)}
+                        {active.destination} · Balik{" "}
+                        {formatReturnETA(active.end_time, nowTick)}
                       </p>
                     )}
                   </div>
@@ -435,22 +624,30 @@ function BoardContent() {
               </span>
             </div>
             <div className="space-y-3">
-              {inWorkshop.map((v) => (
-                <div
-                  key={v.id}
-                  className="rounded-xl border border-border bg-muted p-4 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
-                      {v.plate_number}
-                    </span>
-                    <StatusBadge status={v.status} />
+              {inWorkshop.map((v) => {
+                const rs = vehicleReturnMap.get(v.id);
+                return (
+                  <div
+                    key={v.id}
+                    className="rounded-xl border border-border bg-muted p-4 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-heading text-2xl font-bold text-foreground tabular-nums">
+                        {v.plate_number}
+                      </span>
+                      <StatusBadge status={v.status} />
+                    </div>
+                    <p className="text-base text-muted-foreground">
+                      {v.brand} {v.model} · {v.ownership_type}
+                    </p>
+                    {rs?.sublabel && (
+                      <p className="text-sm font-medium text-status-maintenance tabular-nums">
+                        {rs.sublabel}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-base text-muted-foreground">
-                    {v.brand} {v.model} · {v.ownership_type}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
               {inWorkshop.length === 0 && (
                 <p className="text-base text-muted-foreground">
                   Tidak ada unit di bengkel.
@@ -464,15 +661,31 @@ function BoardContent() {
   }
 
   // =========================================================================
-  // STANDARD GANTT TIMELINE VIEW (/board)
+  // STANDARD GANTT TIMELINE VIEW (/board — 24h Day / Week / Month Drill-down)
   // =========================================================================
+  const timelineMinWidth =
+    viewMode === "day"
+      ? "min-w-[1160px]"
+      : viewMode === "week"
+        ? "min-w-[1060px]"
+        : "min-w-[1260px]";
+
+  const selectedVehicle = selectedBooking
+    ? vehicles.find((v) => v.id === selectedBooking.vehicle_id)
+    : undefined;
+  const selectedReadyAt = selectedBooking
+    ? new Date(
+        new Date(selectedBooking.end_time).getTime() + bufferMinutes * 60000
+      )
+    : null;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <FilterToolbar
         title="Pool Station Board"
         count={filteredVehicles.length}
         countLabel="unit"
-        subtitle="Timeline jadwal 06:00–22:00 dengan indikator buffer 30 menit dan blok Work Order."
+        subtitle="Timeline 24 jam lintas hari (Harian, Pekanan & Bulanan) dengan status pemakaian, estimasi balik ke pool, dan hover detail."
         onFiltersClick={() => setFiltersOpen((o) => !o)}
         activeFilterCount={activeFilterCount}
         extraActions={
@@ -486,6 +699,16 @@ function BoardContent() {
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               Muat Ulang
             </Button>
+            {can("action:emergency_override") && (
+              <Button
+                variant="destructive"
+                className="h-10"
+                onClick={() => setEmgOpen(true)}
+              >
+                <AlertTriangle className="h-4 w-4" />
+                Emergency Override
+              </Button>
+            )}
             {can("view:kiosk") && (
               <Button
                 variant="outline-teal"
@@ -513,13 +736,30 @@ function BoardContent() {
         {filtersOpen && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="space-y-1">
-              <Label htmlFor="board-date">Tanggal</Label>
-              <Input
-                id="board-date"
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-              />
+              <Label htmlFor="board-date">
+                {viewMode === "month" ? "Bulan" : "Tanggal Acuan"}
+              </Label>
+              {viewMode === "month" ? (
+                <Input
+                  id="board-date"
+                  type="month"
+                  value={selectedDate.slice(0, 7)}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setSelectedDate(`${e.target.value}-01`);
+                    }
+                  }}
+                />
+              ) : (
+                <Input
+                  id="board-date"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
+                  }}
+                />
+              )}
             </div>
             <div className="space-y-1">
               <Label htmlFor="board-pool">Pool</Label>
@@ -549,7 +789,7 @@ function BoardContent() {
               </Select>
             </div>
             <div className="space-y-1">
-              <Label htmlFor="board-status">Status Unit</Label>
+              <Label htmlFor="board-status">Status Master Unit</Label>
               <Select
                 id="board-status"
                 value={statusFilter}
@@ -569,6 +809,156 @@ function BoardContent() {
         )}
       </FilterToolbar>
 
+      {/* Schedule Control Bar + Live Return-to-Pool Summary Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Segmented View Mode */}
+          <div className="inline-flex rounded-lg border border-border bg-muted p-0.5">
+            {(
+              [
+                { id: "day", label: "Harian (24 Jam)" },
+                { id: "week", label: "Pekanan (7 Hari)" },
+                { id: "month", label: "Bulanan" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setHoverState(null);
+                  setViewMode(opt.id);
+                }}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                  viewMode === opt.id
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Period Navigator */}
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 w-8 p-0"
+              aria-label="Periode sebelumnya"
+              onClick={() =>
+                setSelectedDate((d) => shiftAnchorDate(viewMode, d, -1))
+              }
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              onClick={() => setSelectedDate(toLocalDateInputValue())}
+            >
+              Hari Ini
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 w-8 p-0"
+              aria-label="Periode berikutnya"
+              onClick={() =>
+                setSelectedDate((d) => shiftAnchorDate(viewMode, d, 1))
+              }
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <div className="ml-1.5">
+              <p className="font-heading text-sm font-bold text-foreground capitalize">
+                {boardWindow.label}
+              </p>
+              {viewMode !== "day" && (
+                <p className="text-[11px] text-muted-foreground">
+                  {viewMode === "month"
+                    ? "Klik pekan untuk Pekanan, atau klik tanggal untuk detail 24 jam."
+                    : "Klik header tanggal untuk drill-down ke jadwal Harian (24 jam)."}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Pool Summary Quick Filters */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {
+                key: "IN_POOL",
+                label: "Di Pool",
+                count: summaryCounts.inPool,
+                activeCls:
+                  "border-status-available bg-status-available text-primary-foreground",
+                idleCls:
+                  "border-status-available/30 bg-status-available-soft text-status-available",
+              },
+              {
+                key: "IN_USE",
+                label: "Sedang Dipakai",
+                count: summaryCounts.inUse,
+                activeCls:
+                  "border-status-booked bg-status-booked text-primary-foreground",
+                idleCls:
+                  "border-status-booked/30 bg-status-booked-soft text-status-booked",
+              },
+              {
+                key: "OVERDUE",
+                label: "Terlambat",
+                count: summaryCounts.overdue,
+                activeCls:
+                  "border-status-overdue bg-status-overdue text-destructive-foreground",
+                idleCls:
+                  "border-status-overdue/30 bg-status-overdue-soft text-status-overdue",
+              },
+              {
+                key: "MAINTENANCE",
+                label: "Bengkel / Off",
+                count: summaryCounts.workshop,
+                activeCls:
+                  "border-status-maintenance bg-status-maintenance text-primary-foreground",
+                idleCls:
+                  "border-status-maintenance/30 bg-status-maintenance-soft text-status-maintenance",
+              },
+            ] as const
+          ).map((item) => {
+            const isActive = liveFilter === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() =>
+                  setLiveFilter((prev) => (prev === item.key ? "" : item.key))
+                }
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors tabular-nums",
+                  isActive ? item.activeCls : item.idleCls
+                )}
+              >
+                <span>{item.label}</span>
+                <span className="rounded-full bg-card/25 px-1.5 text-[11px] font-bold">
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {infoMsg && (
+        <div className="flex items-start gap-2 rounded-xl border border-status-available/30 bg-status-available-soft px-4 py-3 text-sm text-status-available">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{infoMsg}</span>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -579,31 +969,148 @@ function BoardContent() {
       {/* Timeline Gantt */}
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
-          <div className="min-w-[980px]">
-            {/* X-Axis */}
-            <div className="grid grid-cols-[152px_1fr] sm:grid-cols-[224px_1fr] border-b border-border bg-muted text-xs font-semibold text-muted-foreground">
-              <div className="sticky left-0 z-20 border-r border-border bg-muted px-3 py-3 sm:px-4">
-                Kendaraan ({filteredVehicles.length})
+          <div className={timelineMinWidth}>
+            {/* X-Axis Header */}
+            <div className="grid grid-cols-[180px_1fr] sm:grid-cols-[252px_1fr] border-b border-border bg-muted text-xs font-semibold text-muted-foreground">
+              <div className="sticky left-0 z-20 flex flex-col justify-center border-r border-border bg-muted px-3 py-2.5 sm:px-4">
+                <span className="text-foreground">
+                  Kendaraan ({filteredVehicles.length})
+                </span>
+                <span className="text-[10px] font-normal text-muted-foreground">
+                  Status & estimasi balik ke pool
+                </span>
               </div>
-              <div className="relative flex items-center justify-between px-3 py-3">
-                {HOURS.filter((_, idx) => idx % 2 === 0).map((hour) => (
-                  <span key={hour} className="font-mono text-[11px] tabular-nums">
-                    {String(hour).padStart(2, "0")}:00
-                  </span>
-                ))}
-              </div>
+
+              {viewMode === "day" && (
+                <div className="grid grid-cols-24" style={{ gridTemplateColumns: "repeat(24, minmax(0, 1fr))" }}>
+                  {DAY_HOURS.map((hour) => {
+                    const isOffHours = hour < 6 || hour >= 20;
+                    return (
+                      <div
+                        key={hour}
+                        className={cn(
+                          "flex items-center justify-center border-r border-border/60 py-3 font-mono text-[10px] tabular-nums last:border-r-0",
+                          isOffHours && "bg-secondary/70 text-muted-subtle"
+                        )}
+                      >
+                        {String(hour).padStart(2, "0")}:00
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {viewMode === "week" && (
+                <div className="grid grid-cols-7">
+                  {boardWindow.days.map((day) => {
+                    const isToday = isSameLocalDay(day, nowTick);
+                    const weekend = isWeekendDay(day);
+                    return (
+                      <button
+                        key={toLocalDateInputValue(day)}
+                        type="button"
+                        onClick={() => handleDrillToDay(day)}
+                        title="Klik untuk melihat detail jam (24 jam)"
+                        className={cn(
+                          "flex flex-col items-center justify-center border-r border-border/70 py-2 transition-colors last:border-r-0 hover:bg-accent hover:text-primary",
+                          isToday
+                            ? "bg-accent text-primary font-bold"
+                            : weekend
+                              ? "bg-secondary/70"
+                              : ""
+                        )}
+                      >
+                        <span className="text-[10px] uppercase tracking-wide">
+                          {formatShortDayID(day)}
+                        </span>
+                        <span className="font-heading text-xs font-bold tabular-nums">
+                          {day.getDate()}{" "}
+                          {new Intl.DateTimeFormat("id-ID", {
+                            month: "short",
+                          }).format(day)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {viewMode === "month" && (
+                <div className="flex flex-col">
+                  {/* Week drill-down tier */}
+                  <div
+                    className="grid border-b border-border/70"
+                    style={{
+                      gridTemplateColumns: `repeat(${boardWindow.days.length}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {boardWindow.weekGroups?.map((wg) => (
+                      <button
+                        key={wg.label}
+                        type="button"
+                        onClick={() => handleDrillToWeek(wg.weekStart)}
+                        style={{ gridColumn: `span ${wg.spanDays} / span ${wg.spanDays}` }}
+                        title="Klik untuk drill-down ke tampilan Pekanan"
+                        className="truncate border-r border-border/70 py-1 text-[10px] font-semibold text-primary transition-colors last:border-r-0 hover:bg-accent"
+                      >
+                        {wg.label}
+                      </button>
+                    ))}
+                  </div>
+                  {/* Day drill-down tier */}
+                  <div
+                    className="grid"
+                    style={{
+                      gridTemplateColumns: `repeat(${boardWindow.days.length}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {boardWindow.days.map((day) => {
+                      const isToday = isSameLocalDay(day, nowTick);
+                      const weekend = isWeekendDay(day);
+                      return (
+                        <button
+                          key={toLocalDateInputValue(day)}
+                          type="button"
+                          onClick={() => handleDrillToDay(day)}
+                          title={`Drill-down ke Harian ${toLocalDateInputValue(day)}`}
+                          className={cn(
+                            "flex flex-col items-center justify-center border-r border-border/60 py-1 transition-colors last:border-r-0 hover:bg-accent hover:text-primary",
+                            isToday
+                              ? "bg-accent text-primary font-bold"
+                              : weekend
+                                ? "bg-secondary/70"
+                                : ""
+                          )}
+                        >
+                          <span className="text-[9px] leading-tight">
+                            {formatShortDay2ID(day)}
+                          </span>
+                          <span className="font-mono text-[10px] font-bold leading-tight tabular-nums">
+                            {day.getDate()}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
+            {/* Body Rows */}
             {loading ? (
               <div className="divide-y divide-border">
                 {[1, 2, 3].map((i) => (
-                  <div key={i} className="grid grid-cols-[224px_1fr] h-16">
-                    <div className="border-r border-border px-4 py-3 space-y-1.5">
+                  <div
+                    key={i}
+                    className="grid h-20 grid-cols-[180px_1fr] sm:grid-cols-[252px_1fr]"
+                  >
+                    <div className="space-y-1.5 border-r border-border px-4 py-3">
                       <div className="h-4 w-24 animate-pulse rounded bg-secondary" />
-                      <div className="h-3 w-32 animate-pulse rounded bg-secondary" />
+                      <div className="h-3 w-36 animate-pulse rounded bg-secondary" />
+                      <div className="h-3 w-28 animate-pulse rounded bg-secondary" />
                     </div>
-                    <div className="px-4 py-4">
-                      <div className="h-8 w-1/3 animate-pulse rounded bg-secondary" />
+                    <div className="px-4 py-5">
+                      <div className="h-9 w-2/5 animate-pulse rounded bg-secondary" />
                     </div>
                   </div>
                 ))}
@@ -615,93 +1122,204 @@ function BoardContent() {
             ) : (
               <div className="divide-y divide-border">
                 {filteredVehicles.map((v) => {
-                  const slots = getBookingsForVehicle(v.id);
-                  const woSlots = getWorkOrdersForVehicle(v.id);
+                  const vehBookings = bookingsByVehicle.get(v.id) ?? [];
+                  const vehWOs = workOrdersByVehicle.get(v.id) ?? [];
+                  const returnStatus = vehicleReturnMap.get(v.id);
+
+                  const { slots, laneCount } = projectBookingsToLanes(
+                    vehBookings,
+                    boardWindow,
+                    bufferMinutes
+                  );
+                  const woSlots = projectWorkOrders(vehWOs, boardWindow);
+                  const rowHeightPx = Math.max(
+                    72,
+                    laneCount * LANE_HEIGHT_PX +
+                      (laneCount - 1) * LANE_GAP_PX +
+                      TRACK_PAD_Y_PX * 2
+                  );
+
                   return (
                     <div
                       key={v.id}
-                      className="grid grid-cols-[152px_1fr] sm:grid-cols-[224px_1fr] items-stretch"
+                      style={{ minHeight: `${rowHeightPx}px` }}
+                      className="grid grid-cols-[180px_1fr] sm:grid-cols-[252px_1fr] items-stretch"
                     >
-                      {/* Sticky Y-Axis */}
-                      <div className="sticky left-0 z-10 flex flex-col justify-center gap-1 border-r border-border bg-card px-3 py-2.5 sm:px-4">
+                      {/* Sticky Y-Axis with Return-to-Pool Status */}
+                      <div className="sticky left-0 z-10 flex flex-col justify-center gap-0.5 border-r border-border bg-card px-3 py-2 sm:px-4">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-sm font-bold text-primary tabular-nums">
                             {v.plate_number}
                           </span>
                           <span
-                            title={v.status}
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              v.status === "AVAILABLE"
-                                ? "bg-status-available"
-                                : v.status === "MAINTENANCE"
-                                  ? "bg-status-maintenance"
-                                  : v.status === "OVERDUE"
-                                    ? "bg-status-overdue"
-                                    : v.status === "DUE_SOON"
-                                      ? "bg-status-due-soon"
-                                      : v.status === "OUT_OF_SERVICE"
-                                        ? "bg-status-out-of-service"
-                                        : "bg-status-booked"
-                            }`}
+                            title={returnStatus?.label || v.status}
+                            className={cn(
+                              "h-2.5 w-2.5 rounded-full shrink-0",
+                              returnStatus
+                                ? TONE_DOT_CLASS[returnStatus.tone]
+                                : "bg-status-out-of-service"
+                            )}
                           />
                         </div>
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="truncate text-xs text-muted-foreground">
-                            {v.model}
+                          <span className="truncate text-[11px] text-muted-foreground">
+                            {v.brand} {v.model}
                           </span>
                           <StatusBadge
                             status={v.ownership_type}
                             showDot={false}
-                            className="px-1.5 py-0 text-[10px]"
+                            className="px-1.5 py-0 text-[9px]"
                           />
                         </div>
+                        {returnStatus && (
+                          <div className="mt-0.5 flex flex-col leading-tight">
+                            <span
+                              className={cn(
+                                "text-[10px] font-semibold",
+                                TONE_TEXT_CLASS[returnStatus.tone]
+                              )}
+                            >
+                              {returnStatus.label}
+                            </span>
+                            {returnStatus.sublabel && (
+                              <span className="truncate text-[10px] text-muted-foreground tabular-nums">
+                                {returnStatus.sublabel}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Timeline Track */}
-                      <div className="relative min-h-[66px] bg-card">
-                        <div
-                          style={{ gridTemplateColumns: "repeat(16, minmax(0, 1fr))" }}
-                          className="pointer-events-none absolute inset-0 grid"
-                        >
-                          {Array.from({ length: 16 }).map((_, i) => (
-                            <div
-                              key={i}
-                              className="border-r border-border/50 last:border-r-0"
-                            />
-                          ))}
-                        </div>
+                      <div
+                        style={{ minHeight: `${rowHeightPx}px` }}
+                        className="relative bg-card"
+                      >
+                        {/* Background vertical grid */}
+                        {viewMode === "day" && (
+                          <div
+                            style={{
+                              gridTemplateColumns: "repeat(24, minmax(0, 1fr))",
+                            }}
+                            className="pointer-events-none absolute inset-0 grid"
+                          >
+                            {DAY_HOURS.map((hour) => (
+                              <div
+                                key={hour}
+                                className={cn(
+                                  "border-r border-border/50 last:border-r-0",
+                                  (hour < 6 || hour >= 20) && "bg-muted/45"
+                                )}
+                              />
+                            ))}
+                          </div>
+                        )}
 
+                        {viewMode === "week" && (
+                          <div className="pointer-events-none absolute inset-0 grid grid-cols-7">
+                            {boardWindow.days.map((day) => (
+                              <div
+                                key={toLocalDateInputValue(day)}
+                                className={cn(
+                                  "relative border-r border-border/60 last:border-r-0",
+                                  isSameLocalDay(day, nowTick)
+                                    ? "bg-accent/35"
+                                    : isWeekendDay(day)
+                                      ? "bg-muted/55"
+                                      : ""
+                                )}
+                              >
+                                {/* Faint 12:00 noon divider */}
+                                <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-border/50" />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {viewMode === "month" && (
+                          <div
+                            style={{
+                              gridTemplateColumns: `repeat(${boardWindow.days.length}, minmax(0, 1fr))`,
+                            }}
+                            className="pointer-events-none absolute inset-0 grid"
+                          >
+                            {boardWindow.days.map((day) => (
+                              <div
+                                key={toLocalDateInputValue(day)}
+                                className={cn(
+                                  "border-r border-border/50 last:border-r-0",
+                                  isSameLocalDay(day, nowTick)
+                                    ? "bg-accent/35"
+                                    : isWeekendDay(day)
+                                      ? "bg-muted/55"
+                                      : ""
+                                )}
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Current Time Line */}
                         {nowPercent !== null && (
                           <div
                             style={{ left: `${nowPercent}%` }}
-                            className="pointer-events-none absolute top-0 bottom-0 z-20 w-[2px] bg-status-overdue"
-                          />
+                            title={`Waktu sekarang: ${formatDateTimeID(nowTick.toISOString())}`}
+                            className="pointer-events-none absolute inset-y-0 z-20 w-[2px] bg-status-overdue"
+                          >
+                            <span className="absolute -top-1 -left-[3px] h-2 w-2 rounded-full bg-status-overdue" />
+                          </div>
                         )}
 
-                        {woSlots.map(({ workOrder, leftPercent, widthPercent }) => (
+                        {/* Work Order Blocks */}
+                        {woSlots.map((slot) => (
                           <WorkOrderTimelineBlock
-                            key={workOrder.id}
-                            workOrder={workOrder}
-                            leftPercent={leftPercent}
-                            widthPercent={widthPercent}
+                            key={slot.item.id}
+                            slot={slot}
+                            vehicle={v}
+                            onHoverStart={setHoverState}
+                            onHoverEnd={() => setHoverState(null)}
                           />
                         ))}
 
-                        {slots.map(({ booking, leftPercent, widthPercent }) => (
-                          <TimelineSlotBlock
-                            key={booking.id}
-                            booking={booking}
-                            leftPercent={leftPercent}
-                            widthPercent={widthPercent}
-                            requesterName={employeeMap.get(booking.requester_id)}
-                            onClick={(b) => {
-                              setActionError(null);
-                              setPiiData(null);
-                              setPiiError(null);
-                              setSelectedBooking(b);
-                            }}
-                          />
-                        ))}
+                        {/* Booking & Active Usage Blocks */}
+                        {slots.map((slot) => {
+                          const returnPool = slot.item.return_pool_id
+                            ? poolMap.get(slot.item.return_pool_id)
+                            : undefined;
+                          const drvName = slot.item.internal_driver_id
+                            ? driverNameMap.get(slot.item.internal_driver_id)
+                            : undefined;
+                          const laneTopPx =
+                            TRACK_PAD_Y_PX +
+                            slot.lane * (LANE_HEIGHT_PX + LANE_GAP_PX);
+
+                          return (
+                            <TimelineSlotBlock
+                              key={slot.item.id}
+                              slot={slot}
+                              viewMode={viewMode}
+                              laneTopPx={laneTopPx}
+                              laneHeightPx={LANE_HEIGHT_PX}
+                              requesterName={employeeMap.get(
+                                slot.item.requester_id
+                              )}
+                              driverName={drvName}
+                              vehicle={v}
+                              returnPoolName={returnPool?.name}
+                              bufferMinutes={bufferMinutes}
+                              now={nowTick}
+                              onHoverStart={setHoverState}
+                              onHoverEnd={() => setHoverState(null)}
+                              onClick={(b) => {
+                                setHoverState(null);
+                                setActionError(null);
+                                setPiiData(null);
+                                setPiiError(null);
+                                setSelectedBooking(b);
+                              }}
+                            />
+                          );
+                        })}
 
                         {slots.length === 0 && woSlots.length === 0 && (
                           <div className="flex h-full items-center justify-center">
@@ -714,7 +1332,7 @@ function BoardContent() {
                                 }}
                                 className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-subtle transition-colors hover:bg-accent hover:text-primary"
                               >
-                                Belum ada jadwal — Buat Booking
+                                Bebas jadwal — Buat Booking
                               </button>
                             )}
                           </div>
@@ -730,24 +1348,50 @@ function BoardContent() {
       </Card>
 
       {/* Legend */}
-      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-5 rounded border border-status-booked/40 bg-status-booked-soft" />
-          Jadwal Booking
+          <span className="h-3 w-5 rounded border border-status-booked bg-status-booked" />
+          Sedang Dipakai (Di Luar)
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3 w-5 rounded border border-status-booked/60 bg-status-booked-soft" />
+          Booking Disetujui
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3 w-5 rounded border border-dashed border-status-due-soon bg-status-due-soon-soft" />
+          Menunggu Approval
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3 w-5 rounded border border-status-available/40 bg-status-available-soft" />
+          Selesai / Kembali
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3 w-5 rounded border border-status-overdue bg-status-overdue" />
+          Terlambat Kembali
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="bg-buffer-hatch h-3 w-5 rounded border border-dashed border-status-booked/50" />
-          Buffer 30 Menit
+          Buffer +{bufferMinutes} mnt
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-5 rounded border border-status-maintenance/40 bg-status-maintenance-soft" />
+          <span className="h-3 w-5 rounded border border-status-maintenance/45 bg-status-maintenance-soft" />
           Work Order Bengkel
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center text-[10px] font-bold text-foreground">
+            <ChevronLeft className="h-3 w-3" />
+            <ChevronRight className="h-3 w-3" />
+          </span>
+          Lintas Hari / Periode
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-3 w-0.5 bg-status-overdue" />
           Waktu Sekarang
         </span>
       </div>
+
+      {/* Floating Hover Detail Card */}
+      <TimelineHoverCard state={hoverState} />
 
       {/* Right Slide-Over Booking Detail Drawer */}
       <DrawerModal
@@ -759,11 +1403,27 @@ function BoardContent() {
         footer={
           selectedBooking && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {can("action:swap_vehicle") &&
-                  !["COMPLETED", "CANCELLED", "REJECTED", "AUTO_RELEASED"].includes(
+                  ["PENDING_APPROVAL", "APPROVED"].includes(
                     selectedBooking.status
                   ) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDispatchOpen(true)}
+                    >
+                      <CalendarClock className="h-3.5 w-3.5" />
+                      Atur Unit & Supir
+                    </Button>
+                  )}
+                {can("action:swap_vehicle") &&
+                  ![
+                    "COMPLETED",
+                    "CANCELLED",
+                    "REJECTED",
+                    "AUTO_RELEASED",
+                  ].includes(selectedBooking.status) && (
                     <Button
                       variant="outline-teal"
                       size="sm"
@@ -803,6 +1463,7 @@ function BoardContent() {
                       size="sm"
                       onClick={() => {
                         setActionReason("");
+                        setOverrideReason("");
                         setActionError(null);
                         setConfirmState({
                           type: "REJECTED",
@@ -817,6 +1478,7 @@ function BoardContent() {
                       size="sm"
                       onClick={() => {
                         setActionReason("");
+                        setOverrideReason("");
                         setActionError(null);
                         setConfirmState({
                           type: "APPROVED",
@@ -835,7 +1497,7 @@ function BoardContent() {
       >
         {selectedBooking && (
           <div className="space-y-4 text-xs">
-            <div className="rounded-xl bg-primary p-4 text-primary-foreground space-y-1.5">
+            <div className="space-y-1.5 rounded-xl bg-primary p-4 text-primary-foreground">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono font-bold tabular-nums">
                   {selectedBooking.booking_code}
@@ -846,6 +1508,16 @@ function BoardContent() {
               </div>
               <p className="font-heading text-sm font-bold">
                 {selectedBooking.destination}
+              </p>
+              <p className="text-[11px] text-primary-foreground/85 tabular-nums">
+                {selectedVehicle
+                  ? `${selectedVehicle.plate_number} — ${selectedVehicle.brand} ${selectedVehicle.model}`
+                  : "-"}
+                {" · "}Durasi{" "}
+                {computeDurationLabel(
+                  new Date(selectedBooking.start_time),
+                  new Date(selectedBooking.end_time)
+                )}
               </p>
             </div>
 
@@ -861,24 +1533,33 @@ function BoardContent() {
                 <p className="text-muted-foreground">Mode Supir</p>
                 <p className="font-semibold text-foreground">
                   {selectedBooking.driver_mode}
+                  {selectedBooking.internal_driver_id &&
+                  driverNameMap.get(selectedBooking.internal_driver_id)
+                    ? ` · ${driverNameMap.get(selectedBooking.internal_driver_id)}`
+                    : ""}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Mulai</p>
+                <p className="text-muted-foreground">Mulai / Keluar</p>
                 <p className="font-semibold text-foreground tabular-nums">
                   {formatDateTimeID(selectedBooking.start_time)}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Selesai</p>
-                <p className="font-semibold text-foreground tabular-nums">
+                <p className="text-muted-foreground">Est. Balik ke Pool</p>
+                <p className="font-semibold text-primary tabular-nums">
+                  {formatReturnETA(selectedBooking.end_time, nowTick)}
+                </p>
+                <p className="text-[10px] text-muted-foreground tabular-nums">
                   {formatDateTimeID(selectedBooking.end_time)}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Keperluan</p>
+                <p className="text-muted-foreground">Pool Kembali</p>
                 <p className="font-semibold text-foreground">
-                  {selectedBooking.trip_purpose}
+                  {selectedBooking.return_pool_id
+                    ? poolMap.get(selectedBooking.return_pool_id)?.name ?? "-"
+                    : "-"}
                 </p>
               </div>
               <div>
@@ -887,10 +1568,58 @@ function BoardContent() {
                   {selectedBooking.gate_pass_qr || "-"}
                 </p>
               </div>
+              {selectedReadyAt && (
+                <div className="col-span-2 flex items-center gap-1.5 border-t border-border pt-2 text-[11px] text-muted-foreground tabular-nums">
+                  <Clock className="h-3.5 w-3.5 text-status-booked shrink-0" />
+                  <span>
+                    Unit siap dibooking lagi (+buffer {bufferMinutes} mnt):{" "}
+                    <strong className="text-foreground">
+                      {formatDateTimeID(selectedReadyAt.toISOString())}
+                    </strong>
+                  </span>
+                </div>
+              )}
             </div>
 
+            {selectedBooking.approvals &&
+              selectedBooking.approvals.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-border p-3.5">
+                  <p className="font-semibold text-foreground">
+                    Alur Persetujuan
+                  </p>
+                  <div className="space-y-1.5">
+                    {selectedBooking.approvals.map((st) => (
+                      <div
+                        key={st.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-foreground">
+                            Tahap {st.step_order}:{" "}
+                            {st.step_label || st.stage_type}
+                          </p>
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            {st.approver_name || st.approver_id}
+                          </p>
+                        </div>
+                        <StatusBadge
+                          status={
+                            st.decision === "APPROVED"
+                              ? "AVAILABLE"
+                              : st.decision === "REJECTED"
+                                ? "OVERDUE"
+                                : "DUE_SOON"
+                          }
+                          label={st.decision}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
             {selectedBooking.driver_mode === "EXTERNAL_DRIVER" && (
-              <div className="rounded-xl border border-status-due-soon/30 bg-status-due-soon-soft p-3.5 space-y-2">
+              <div className="space-y-2 rounded-xl border border-status-due-soon/30 bg-status-due-soon-soft p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                     <ShieldAlert className="h-4 w-4 text-status-due-soon" />
@@ -907,24 +1636,24 @@ function BoardContent() {
                     </Button>
                   )}
                 </div>
-                {piiError && (
-                  <p className="text-status-overdue">{piiError}</p>
-                )}
+                {piiError && <p className="text-status-overdue">{piiError}</p>}
                 {piiData && (
                   <div className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-[11px]">
                     <p>
                       <strong>{piiData.external_driver_name}</strong> (
                       {piiData.external_driver_relation}) ·{" "}
-                      <span className="tabular-nums">{piiData.external_driver_phone}</span>
+                      <span className="tabular-nums">
+                        {piiData.external_driver_phone}
+                      </span>
                     </p>
                     <p className="font-mono">
                       SIM: {piiData.external_driver_license_no} (exp:{" "}
                       {piiData.external_driver_license_expiry || "-"})
                     </p>
-                    <p className="font-mono text-muted-foreground truncate">
+                    <p className="truncate font-mono text-muted-foreground">
                       KTP: {piiData.external_driver_ktp_url}
                     </p>
-                    <p className="font-mono text-muted-foreground truncate">
+                    <p className="truncate font-mono text-muted-foreground">
                       SIM URL: {piiData.external_driver_sim_url}
                     </p>
                   </div>
@@ -938,6 +1667,17 @@ function BoardContent() {
       <SwapVehicleModal
         open={swapOpen}
         onClose={() => setSwapOpen(false)}
+        booking={selectedBooking}
+        vehicles={vehicles}
+        onSuccess={() => {
+          setSelectedBooking(null);
+          loadBoard();
+        }}
+      />
+
+      <DispatchBookingDrawer
+        open={dispatchOpen}
+        onClose={() => setDispatchOpen(false)}
         booking={selectedBooking}
         vehicles={vehicles}
         onSuccess={() => {
@@ -972,19 +1712,38 @@ function BoardContent() {
               : "Ya, Batalkan"
         }
       >
-        <div className="space-y-1.5">
-          <Label htmlFor="board-action-reason">
-            Alasan {confirmState?.type === "CANCELLED" ? "(Wajib)" : "(Opsional)"}
-          </Label>
-          <Textarea
-            id="board-action-reason"
-            placeholder="Tuliskan alasan keputusan ini..."
-            value={actionReason}
-            onChange={(e) => setActionReason(e.target.value)}
-          />
-          {actionError && (
-            <p className="text-xs text-status-overdue">{actionError}</p>
-          )}
+        <div className="space-y-3">
+          {confirmState &&
+            confirmState.type !== "CANCELLED" &&
+            needsOverrideFor(confirmState.booking) && (
+              <div className="space-y-1.5 rounded-md border border-status-due-soon/40 bg-status-due-soon-soft p-3 text-xs">
+                <Label htmlFor="board-override-reason">
+                  Alasan Override GA (Wajib)
+                </Label>
+                <Textarea
+                  id="board-override-reason"
+                  placeholder="Contoh: Disetujui lisan/WA oleh atasan atau Direktur..."
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+          <div className="space-y-1.5">
+            <Label htmlFor="board-action-reason">
+              Alasan{" "}
+              {confirmState?.type === "CANCELLED" ? "(Wajib)" : "(Opsional)"}
+            </Label>
+            <Textarea
+              id="board-action-reason"
+              placeholder="Tuliskan alasan keputusan ini..."
+              value={actionReason}
+              onChange={(e) => setActionReason(e.target.value)}
+            />
+            {actionError && (
+              <p className="text-xs text-status-overdue">{actionError}</p>
+            )}
+          </div>
         </div>
       </ConfirmDialog>
 
@@ -993,6 +1752,25 @@ function BoardContent() {
         onClose={() => setCreateOpen(false)}
         defaultVehicleId={createVehicleId}
         onSuccess={loadBoard}
+      />
+
+      <EmergencyOverrideDrawer
+        open={emgOpen}
+        onClose={() => setEmgOpen(false)}
+        onSuccess={(created) => {
+          const bCount = created.preempted_bookings?.length ?? 0;
+          const aCount = created.preempted_driver_assignments?.length ?? 0;
+          setInfoMsg(
+            `Emergency Override ${created.booking_code} aktif (QR: ${
+              created.gate_pass_qr || "-"
+            }). ${
+              bCount + aCount > 0
+                ? `${bCount} booking & ${aCount} penugasan supir bentrok dibatalkan otomatis.`
+                : "Tidak ada jadwal bentrok yang perlu dibatalkan."
+            }`
+          );
+          loadBoard();
+        }}
       />
     </div>
   );

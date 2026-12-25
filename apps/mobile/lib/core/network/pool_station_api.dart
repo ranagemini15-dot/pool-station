@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../config/app_config.dart';
 import '../models/asset_models.dart';
 import '../models/document_verify_model.dart';
 import '../models/booking_print_payload_model.dart';
@@ -44,6 +45,53 @@ class PoolStationApi {
       }
     }
     return out;
+  }
+
+  Future<AuthLoginResult> login({
+    required String identifier,
+    required String password,
+    String deviceName = 'Pool Station Flutter Mobile',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/auth/login',
+        data: <String, dynamic>{
+          'identifier': identifier.trim(),
+          'email': identifier.trim(),
+          'password': password,
+          'device_name': deviceName,
+          'session_type': 'MOBILE',
+        },
+      );
+      return AuthLoginResult.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> logout() async {
+    try {
+      await _dio.post<dynamic>('/auth/logout');
+    } catch (_) {
+      // tetap bersihkan sesi lokal
+    }
+  }
+
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      await _dio.post<dynamic>(
+        '/auth/change-password',
+        data: <String, dynamic>{
+          'current_password': currentPassword,
+          'new_password': newPassword,
+        },
+      );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
   }
 
   Future<AuthMeModel> getAuthMe() async {
@@ -338,6 +386,326 @@ class PoolStationApi {
   }
 
   // ---- SOP Final v2.7 (Driver Pre/Post Inspection, Pos Security Gate & GPS Heartbeat) ----
+
+  String resolveServerMediaUrl(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    final base = AppConfig.apiBaseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+    return trimmed.startsWith('/') ? '$base$trimmed' : '$base/$trimmed';
+  }
+
+  Future<DriverNotificationFeed> getDriverNotifications({
+    bool unreadOnly = false,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/driver/notifications',
+        queryParameters: {
+          if (unreadOnly) 'unread_only': 'true',
+        },
+      );
+      return DriverNotificationFeed.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> markDriverNotificationRead(String notificationId) async {
+    try {
+      await _dio.post<dynamic>('/driver/notifications/$notificationId/read');
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> markAllDriverNotificationsRead() async {
+    try {
+      await _dio.post<dynamic>('/driver/notifications/read-all');
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<JsonMap> acknowledgeDriverTask({
+    required String kind, // 'pool' | 'assignment'
+    required String taskId,
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/driver/tasks/$kind/$taskId/acknowledge',
+      );
+      return _dataMap(res.data);
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<JsonMap> appealDriverTask({
+    required String kind, // 'pool' | 'assignment'
+    required String taskId,
+    required String category,
+    required String reason,
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/driver/tasks/$kind/$taskId/appeal',
+        data: <String, dynamic>{
+          'category': category.trim().toUpperCase(),
+          'reason': reason.trim(),
+        },
+      );
+      return _dataMap(res.data);
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<DriverUnifiedScheduleModel> getDriverUnifiedSchedule({
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/driver/schedule',
+        queryParameters: {
+          if (from != null) 'from': from.toUtc().toIso8601String(),
+          if (to != null) 'to': to.toUtc().toIso8601String(),
+        },
+      );
+      return DriverUnifiedScheduleModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<String> uploadExpenseReceipt({
+    required List<int> bytes,
+    required String filename,
+  }) async {
+    try {
+      final form = FormData.fromMap({
+        'file': MultipartFile.fromBytes(bytes, filename: filename),
+      });
+      final res = await _dio.post<dynamic>(
+        '/driver/expenses/upload-receipt',
+        data: form,
+      );
+      final url = (_dataMap(res.data)['receipt_image_url'] ?? '').toString();
+      if (url.isEmpty) {
+        throw const ApiException(
+          statusCode: 500,
+          code: 'UPLOAD_FAILED',
+          message: 'Server tidak mengembalikan URL foto nota.',
+        );
+      }
+      return url;
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<DriverExpenseListResponse> getDriverExpenses({
+    String? category,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/driver/expenses',
+        queryParameters: {
+          if (category != null && category.trim().isNotEmpty)
+            'category': category.trim().toUpperCase(),
+        },
+      );
+      return DriverExpenseListResponse.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<DriverExpenseReportModel> createDriverExpense({
+    required String taskKind, // 'POOL_BOOKING' | 'DRIVER_ASSIGNMENT'
+    String? bookingId,
+    String? driverAssignmentId,
+    required String expenseCategory,
+    required double amount,
+    double? liters,
+    String? merchantName,
+    String? description,
+    required String receiptImageUrl,
+    String billedTo = 'COMPANY',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/driver/expenses',
+        data: <String, dynamic>{
+          'task_kind': taskKind,
+          if (bookingId != null && bookingId.isNotEmpty)
+            'booking_id': bookingId,
+          if (driverAssignmentId != null && driverAssignmentId.isNotEmpty)
+            'driver_assignment_id': driverAssignmentId,
+          'expense_category': expenseCategory.trim().toUpperCase(),
+          'amount': amount,
+          if (liters != null && liters > 0) 'liters': liters,
+          if (merchantName != null && merchantName.trim().isNotEmpty)
+            'merchant_name': merchantName.trim(),
+          if (description != null && description.trim().isNotEmpty)
+            'description': description.trim(),
+          'receipt_image_url': receiptImageUrl.trim(),
+          'billed_to': billedTo.trim().toUpperCase(),
+        },
+      );
+      return DriverExpenseReportModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<DriverExpenseReportModel> updateDriverExpense({
+    required String expenseId,
+    String? expenseCategory,
+    double? amount,
+    double? liters,
+    String? merchantName,
+    String? description,
+    String? receiptImageUrl,
+    String? billedTo,
+  }) async {
+    try {
+      final res = await _dio.patch<dynamic>(
+        '/driver/expenses/$expenseId',
+        data: <String, dynamic>{
+          if (expenseCategory != null)
+            'expense_category': expenseCategory.trim().toUpperCase(),
+          if (amount != null) 'amount': amount,
+          if (liters != null) 'liters': liters,
+          if (merchantName != null) 'merchant_name': merchantName.trim(),
+          if (description != null) 'description': description.trim(),
+          if (receiptImageUrl != null && receiptImageUrl.trim().isNotEmpty)
+            'receipt_image_url': receiptImageUrl.trim(),
+          if (billedTo != null) 'billed_to': billedTo.trim().toUpperCase(),
+        },
+      );
+      return DriverExpenseReportModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<List<SopWorkflowModel>> getSopDriverTasks({
+    bool includeAllForAdmin = false,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/sop/driver/tasks',
+        queryParameters: {
+          if (includeAllForAdmin) 'scope': 'all',
+        },
+      );
+      return _dataList(res.data).map(SopWorkflowModel.fromJson).toList();
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<List<DriverAssignmentModel>> getDriverAssignments({
+    bool mine = true,
+    String? status,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/driver-assignments',
+        queryParameters: {
+          if (mine) 'mine': 'true',
+          if (status != null && status.trim().isNotEmpty)
+            'status': status.trim(),
+          'limit': 50,
+        },
+      );
+      return _dataList(res.data).map(DriverAssignmentModel.fromJson).toList();
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<DriverAssignmentModel> updateDriverAssignmentStatus({
+    required String assignmentId,
+    required String status,
+    String? reason,
+  }) async {
+    try {
+      final res = await _dio.patch<dynamic>(
+        '/driver-assignments/$assignmentId/status',
+        data: <String, dynamic>{
+          'status': status,
+          if (reason != null && reason.trim().isNotEmpty)
+            'reason': reason.trim(),
+        },
+      );
+      return DriverAssignmentModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<JsonMap> createVehicleIssue({
+    required String vehicleId,
+    String? bookingId,
+    required String category,
+    required String title,
+    String? description,
+    String priority = 'MEDIUM',
+    bool isUnsafeToDrive = false,
+    int? odometerKm,
+    List<String> photoUrls = const [],
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/issues',
+        data: <String, dynamic>{
+          'vehicle_id': vehicleId,
+          if (bookingId != null && bookingId.trim().isNotEmpty)
+            'booking_id': bookingId.trim(),
+          'source': 'DRIVER_REPORT',
+          'category': category.trim().toUpperCase(),
+          'title': title.trim(),
+          if (description != null && description.trim().isNotEmpty)
+            'description': description.trim(),
+          'priority': priority.trim().toUpperCase(),
+          'is_unsafe_to_drive': isUnsafeToDrive,
+          if (odometerKm != null && odometerKm > 0) 'odometer_km': odometerKm,
+          'photo_urls': photoUrls,
+        },
+      );
+      return _dataMap(res.data);
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<JsonMap> createTripExpense({
+    required String bookingId,
+    required String expenseType,
+    required double amount,
+    double? liters,
+    String billedTo = 'COMPANY',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/bookings/$bookingId/expenses',
+        data: <String, dynamic>{
+          'expense_type': expenseType.trim().toUpperCase(),
+          'amount': amount,
+          if (liters != null && liters > 0) 'liters': liters,
+          'billed_to': billedTo.trim().toUpperCase(),
+        },
+      );
+      return _dataMap(res.data);
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
 
   Future<SopWorkflowModel> getSopBookingWorkflow(String bookingId) async {
     try {

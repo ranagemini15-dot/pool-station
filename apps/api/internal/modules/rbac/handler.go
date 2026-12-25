@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 
@@ -37,7 +38,11 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		tenantHint = &parsed
 	}
-	resp, err := h.svc.Login(r.Context(), tenantHint, r.RemoteAddr, r.UserAgent(), req)
+	ipAddr := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(ipAddr); err == nil {
+		ipAddr = host
+	}
+	resp, err := h.svc.Login(r.Context(), tenantHint, ipAddr, r.UserAgent(), req)
 	if err != nil {
 		pkg.HandleError(w, err)
 		return
@@ -74,6 +79,37 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkg.RespondOK(w, http.StatusOK, "Logout berhasil", nil, nil)
+}
+
+func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	var req ChangePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+	if err := h.svc.ChangePassword(r.Context(), req); err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Password berhasil diperbarui", nil, nil)
+}
+
+func (h *Handler) AdminSetUserPassword(w http.ResponseWriter, r *http.Request) {
+	targetID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_USER_ID", "Parameter id user harus berupa UUID valid")
+		return
+	}
+	var req AdminSetPasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+	if err := h.svc.AdminSetUserPassword(r.Context(), targetID, req); err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Password pengguna berhasil diatur ulang", nil, nil)
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +189,19 @@ func (h *Handler) ReplaceRolePermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	pkg.RespondOK(w, http.StatusOK, "Permission role berhasil diperbarui", item, nil)
+}
+
+func (h *Handler) DeleteRole(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ID", "Parameter id harus berupa UUID valid")
+		return
+	}
+	if err := h.svc.DeleteRole(r.Context(), id); err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Custom role berhasil dihapus", nil, nil)
 }
 
 func (h *Handler) ListScopes(w http.ResponseWriter, r *http.Request) {

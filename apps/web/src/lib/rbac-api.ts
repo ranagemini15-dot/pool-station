@@ -1,4 +1,10 @@
 import { getActivePersona, getActiveTenantId } from "./api";
+import {
+  clearAuthSession,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  saveAuthSession,
+} from "./auth";
 import type { UserRole } from "./types";
 
 const DEFAULT_API_BASE = "http://localhost:8080/api/v1";
@@ -53,6 +59,7 @@ export interface RbacRole {
   description?: string | null;
   is_system: boolean;
   is_active: boolean;
+  user_count?: number;
   permissions: string[];
   created_at: string;
   updated_at: string;
@@ -107,6 +114,7 @@ export interface SaveRbacUserScopeInput {
   denied_permissions_json?: string[];
   valid_from?: string | null;
   valid_until?: string | null;
+  clear_validity?: boolean;
   is_active?: boolean;
 }
 
@@ -177,35 +185,42 @@ export interface RbacAuthMeResponse {
   menus: string[];
 }
 
+export interface RbacAuthLoginResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in_sec: number;
+  perm_version: number;
+  session_id: string;
+  user: RbacAuthUser;
+  roles: string[];
+  permissions: string[];
+  scopes: RbacUserScopeV2[];
+}
+
 function buildHeaders(): Record<string, string> {
-  const persona = getActivePersona();
   const headers: Record<string, string> = {
     Accept: "application/json",
     "Content-Type": "application/json",
     "X-Tenant-ID": getActiveTenantId(),
-    "X-User-ID": persona.id,
-    "X-User-Role": persona.role,
     "X-Platform": "WEB",
   };
 
-  if (typeof window !== "undefined") {
-    try {
-      const token =
-        window.localStorage.getItem("pool_station_access_token") ||
-        window.localStorage.getItem("access_token");
-      if (token && token.trim()) {
-        headers.Authorization = `Bearer ${token.trim()}`;
-      }
-    } catch {
-      // ignore storage errors
-    }
+  const token = getStoredAccessToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  } else {
+    const persona = getActivePersona();
+    headers["X-User-ID"] = persona.id;
+    headers["X-User-Role"] = persona.role;
   }
   return headers;
 }
 
 async function rbacRequest<T>(
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  isRetry = false
 ): Promise<T> {
   const res = await fetch(`${resolveApiBase()}${path}`, {
     ...init,
@@ -215,6 +230,47 @@ async function rbacRequest<T>(
     },
     cache: "no-store",
   });
+
+  if (
+    res.status === 401 &&
+    !isRetry &&
+    getStoredAccessToken() &&
+    !path.startsWith("/auth/login") &&
+    !path.startsWith("/auth/refresh")
+  ) {
+    const rt = getStoredRefreshToken();
+    if (rt) {
+      try {
+        const refRes = await fetch(`${resolveApiBase()}/auth/refresh`, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-Tenant-ID": getActiveTenantId(),
+            "X-Platform": "WEB",
+          },
+          body: JSON.stringify({ refresh_token: rt }),
+          cache: "no-store",
+        });
+        if (refRes.ok) {
+          const refJson = (await refRes.json()) as {
+            data?: RbacAuthLoginResponse;
+          };
+          if (refJson.data?.access_token && refJson.data?.refresh_token) {
+            saveAuthSession({
+              accessToken: refJson.data.access_token,
+              refreshToken: refJson.data.refresh_token,
+              user: refJson.data.user ?? null,
+            });
+            return rbacRequest<T>(path, init, true);
+          }
+        }
+      } catch {
+        // jatuh ke clearAuthSession
+      }
+    }
+    clearAuthSession();
+  }
 
   let payload: {
     data?: T;
@@ -272,7 +328,89 @@ function normalizeSession(s: RbacSessionV2): RbacSessionV2 {
   };
 }
 
-// Auth / Me
+// Auth: Login, Refresh, Logout, Password Management & /me
+export async function loginWithPassword(input: {
+  identifier: string;
+  password: string;
+  device_name?: string;
+  session_type?: "WEB" | "MOBILE";
+}): Promise<RbacAuthLoginResponse> {
+  const res = await fetch(`${resolveApiBase()}/auth/login`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Tenant-ID": getActiveTenantId(),
+      "X-Platform": "WEB",
+    },
+    body: JSON.stringify({
+      identifier: input.identifier.trim(),
+      email: input.identifier.trim(),
+      password: input.password,
+      device_name: input.device_name ?? "Pool Station Web",
+      session_type: input.session_type ?? "WEB",
+    }),
+    cache: "no-store",
+  });
+
+  let payload: {
+    data?: RbacAuthLoginResponse;
+    error?: { code?: string; message?: string };
+    message?: string;
+  } | null = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!res.ok || !payload?.data) {
+    throw new RbacApiError(
+      res.status,
+      payload?.error?.code || `HTTP_${res.status}`,
+      payload?.error?.message || payload?.message || "Gagal login."
+    );
+  }
+  return {
+    ...payload.data,
+    roles: Array.isArray(payload.data.roles) ? payload.data.roles : [],
+    permissions: Array.isArray(payload.data.permissions)
+      ? payload.data.permissions
+      : [],
+    scopes: Array.isArray(payload.data.scopes)
+      ? payload.data.scopes.map(normalizeScope)
+      : [],
+  };
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    await rbacRequest<null>("/auth/logout", { method: "POST" });
+  } catch {
+    // tetap lanjut bersihkan sesi lokal
+  }
+}
+
+export async function changeOwnPassword(input: {
+  current_password: string;
+  new_password: string;
+}): Promise<void> {
+  await rbacRequest<null>("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function adminSetUserPassword(
+  userId: string,
+  newPassword: string
+): Promise<void> {
+  await rbacRequest<null>(`/users/${encodeURIComponent(userId)}/set-password`, {
+    method: "POST",
+    body: JSON.stringify({ new_password: newPassword }),
+  });
+}
+
 export async function fetchAuthMe(): Promise<RbacAuthMeResponse> {
   const data = await rbacRequest<RbacAuthMeResponse>("/auth/me");
   return {
@@ -336,6 +474,12 @@ export async function replaceRbacRolePermissions(
   return rbacRequest<RbacRole>(`/roles/${encodeURIComponent(id)}/permissions`, {
     method: "PUT",
     body: JSON.stringify({ permissions }),
+  });
+}
+
+export async function deleteRbacRole(id: string): Promise<void> {
+  await rbacRequest<null>(`/roles/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
 }
 

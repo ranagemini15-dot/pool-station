@@ -19,7 +19,6 @@ import (
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/modules/bkg"
 	"pool-station/api/internal/modules/bkgdoc"
-	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/dynmaster"
 	"pool-station/api/internal/modules/emp"
 	"pool-station/api/internal/modules/flt"
@@ -27,6 +26,7 @@ import (
 	"pool-station/api/internal/modules/integration"
 	"pool-station/api/internal/modules/ops"
 	"pool-station/api/internal/modules/rbac"
+	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/sys"
 	"pool-station/api/internal/pkg"
 )
@@ -51,7 +51,10 @@ func main() {
 	fltHandler := flt.NewHandler(flt.NewService(pool, flt.NewRepository()))
 	bkgHandler := bkg.NewHandler(bkg.NewService(pool, bkg.NewRepository()))
 	bkgDocHandler := bkgdoc.NewHandler(pool)
-	sopHandler := sopflow.NewHandler(pool)
+	if err := os.MkdirAll(cfg.ReportImageDir, 0o755); err != nil {
+		log.Fatalf("init report image dir: %v", err)
+	}
+	sopHandler := sopflow.NewHandlerWithStorage(pool, cfg.ReportImageDir)
 	opsHandler := ops.NewHandler(ops.NewService(pool, ops.NewRepository()))
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
 	audHandler := aud.NewHandler(aud.NewService(pool, aud.NewRepository()))
@@ -79,10 +82,14 @@ func main() {
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.Timeout(30 * time.Second))
 
+	// Static secure serving for uploaded driver expense receipt images (/pool/report/image/<YYYYMM>/<file>)
+	r.Get("/pool/report/image/*", sopHandler.ServeReportImage)
+
 	r.Route("/api/v1", func(api chi.Router) {
+		api.Get("/pool/report/image/*", sopHandler.ServeReportImage)
 		// Public health check
 		api.Get("/health", func(w http.ResponseWriter, req *http.Request) {
-		sopHandler.RegisterPublicRoutes(api, "")
+			sopHandler.RegisterPublicRoutes(api, "")
 			pingCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
 			defer cancel()
 
@@ -122,7 +129,9 @@ func main() {
 
 			// Auth session endpoints
 			protected.Post("/auth/logout", rbacHandler.Logout)
+			protected.Post("/auth/change-password", rbacHandler.ChangePassword)
 			protected.Get("/auth/me", rbacHandler.Me)
+			protected.With(appmw.RequirePermission("users:manage")).Post("/users/{id}/set-password", rbacHandler.AdminSetUserPassword)
 
 			// 1. sys: Tenant policies & Pools
 			protected.Get("/tenants/policies", sysHandler.GetPolicy)
@@ -137,6 +146,7 @@ func main() {
 			protected.With(appmw.RequirePermission("rbac:manage")).Post("/roles", rbacHandler.CreateRole)
 			protected.With(appmw.RequirePermission("rbac:manage")).Patch("/roles/{id}", rbacHandler.UpdateRole)
 			protected.With(appmw.RequirePermission("rbac:manage")).Put("/roles/{id}/permissions", rbacHandler.ReplaceRolePermissions)
+			protected.With(appmw.RequirePermission("rbac:manage")).Delete("/roles/{id}", rbacHandler.DeleteRole)
 
 			protected.Get("/users/scopes", rbacHandler.ListScopes)
 			protected.With(appmw.RequirePermission("users:manage")).Post("/users/scopes", rbacHandler.CreateScope)
@@ -191,6 +201,7 @@ func main() {
 
 			// 5. emp: Employees & Available drivers
 			protected.Get("/employees", empHandler.ListEmployees)
+			protected.Get("/drivers", empHandler.ListDrivers)
 			protected.Get("/drivers/available", empHandler.ListAvailableDrivers)
 			protected.Get("/drivers/schedules", empHandler.ListDriverSchedules)
 
@@ -226,6 +237,10 @@ func main() {
 			protected.With(appmw.Idempotency, appmw.RequirePermission("handover:execute")).Post("/bookings/{id}/check-in", opsHandler.CheckIn)
 			protected.With(appmw.RequireAnyPermission("expense:manage", "fuel:manage")).Post("/bookings/{id}/expenses", opsHandler.CreateExpense)
 			protected.With(appmw.RequirePermission("pii:view")).Get("/bookings/{id}/pii-access", audHandler.GetBookingPII)
+
+			protected.Get("/driver-assignments", bkgHandler.ListDriverAssignments)
+			protected.With(appmw.RequirePermission("booking:dispatch")).Post("/driver-assignments", bkgHandler.CreateDriverAssignment)
+			protected.Patch("/driver-assignments/{id}/status", bkgHandler.UpdateDriverAssignmentStatus)
 
 			// 8. ops: Issue Triage
 			protected.Get("/issues", opsHandler.ListIssues)

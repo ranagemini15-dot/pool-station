@@ -1,14 +1,43 @@
 "use client";
 
 import * as React from "react";
-import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, RefreshCw, Search } from "lucide-react";
+import {
+  AlertCircle,
+  Ban,
+  CalendarPlus,
+  Car,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Phone,
+  Play,
+  RefreshCw,
+  UserCheck,
+  UserRound,
+  Users,
+  XCircle,
+} from "lucide-react";
 import {
   ApiClientError,
+  createDriverAssignment,
   getAvailableDrivers,
+  getBookings,
+  getDriverAssignments,
   getDriverSchedules,
+  getDrivers,
+  getEmployees,
+  getVehicles,
+  updateDriverAssignmentStatus,
 } from "@/lib/api";
-import type { AvailableDriver, DriverScheduleView } from "@/lib/types";
+import type {
+  AvailableDriver,
+  Booking,
+  DriverAssignment,
+  DriverScheduleView,
+  Employee,
+  Vehicle,
+} from "@/lib/types";
 import {
   formatDateTimeID,
   toLocalDateTimeInputValue,
@@ -16,193 +45,1252 @@ import {
 } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { DataTable } from "@/components/ui/DataTable";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
+import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Textarea } from "@/components/ui/textarea";
 import { DriverAvailabilityPill } from "@/components/domain/DriverAvailabilityPill";
-import { RouteGuard } from "@/components/domain/RoleContext";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
+
+const ALPA_REGEX = /(alpa|alpha|mangkir|tanpa keterangan)/i;
+
+function isBlockingAbsence(s: DriverScheduleView): boolean {
+  if (
+    s.schedule_type === "LEAVE" ||
+    s.schedule_type === "SICK" ||
+    s.schedule_type === "PERMIT"
+  ) {
+    return true;
+  }
+  return s.schedule_type === "OFF" && ALPA_REGEX.test(s.notes || "");
+}
+
+function defaultRange(daysOffset: number, startH: number, endH: number) {
+  const start = new Date();
+  start.setDate(start.getDate() + daysOffset);
+  start.setHours(startH, 0, 0, 0);
+  const end = new Date(start);
+  end.setHours(endH, 0, 0, 0);
+  return {
+    start: toLocalDateTimeInputValue(start),
+    end: toLocalDateTimeInputValue(end),
+  };
+}
+
+async function fetchAllSchedules(): Promise<DriverScheduleView[]> {
+  const all: DriverScheduleView[] = [];
+  let page = 1;
+  const limit = 100;
+  for (let i = 0; i < 30; i++) {
+    const res = await getDriverSchedules({ page, limit });
+    const batch = res.items ?? [];
+    all.push(...batch);
+    const total = res.meta?.total ?? all.length;
+    if (batch.length < limit || all.length >= total) break;
+    page++;
+  }
+  return all;
+}
+
+type UnifiedAgendaItem =
+  | {
+      kind: "assignment";
+      id: string;
+      driverId: string;
+      driverName: string;
+      requesterName: string;
+      vehicleLabel: string;
+      destination: string;
+      startTime: string;
+      endTime: string;
+      status: DriverAssignment["status"];
+      raw: DriverAssignment;
+    }
+  | {
+      kind: "booking";
+      id: string;
+      driverId: string;
+      driverName: string;
+      requesterName: string;
+      vehicleLabel: string;
+      destination: string;
+      startTime: string;
+      endTime: string;
+      status: Booking["status"];
+      raw: Booking;
+    };
 
 function DriverScheduleContent() {
+  const { role } = useRole();
+  const canAssignDriver = role === "SUPER_ADMIN" || role === "ADMIN_GA";
+
+  const [drivers, setDrivers] = React.useState<AvailableDriver[]>([]);
+  const [assignments, setAssignments] = React.useState<DriverAssignment[]>([]);
+  const [bookings, setBookings] = React.useState<Booking[]>([]);
+  const [employees, setEmployees] = React.useState<Employee[]>([]);
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [schedules, setSchedules] = React.useState<DriverScheduleView[]>([]);
-  const [typeFilter, setTypeFilter] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
 
-  const [checkStart, setCheckStart] = React.useState("");
-  const [checkEnd, setCheckEnd] = React.useState("");
-  const [available, setAvailable] = React.useState<AvailableDriver[] | null>(null);
-  const [checking, setChecking] = React.useState(false);
+  // Selected Traveloka/Agoda Range (drives KPI cards + visual roster grid!)
+  const [rangeStart, setRangeStart] = React.useState(
+    () => defaultRange(1, 8, 17).start
+  );
+  const [rangeEnd, setRangeEnd] = React.useState(
+    () => defaultRange(1, 8, 17).end
+  );
+  const [checkingAvail, setCheckingAvail] = React.useState(false);
+  const [availableDrivers, setAvailableDrivers] = React.useState<
+    AvailableDriver[]
+  >([]);
 
-  const loadSchedules = React.useCallback(async () => {
+  // Bottom tabs
+  const [activeTab, setActiveTab] = React.useState<"agenda" | "hris">("agenda");
+  const [driverFilter, setDriverFilter] = React.useState("");
+  const [typeFilter, setTypeFilter] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const [pageSize, setPageSize] = React.useState(25);
+
+  // Drawer: Tugaskan Supir Saja (Non-Pool / Mobil Pribadi)
+  const [assignOpen, setAssignOpen] = React.useState(false);
+  const [asgStart, setAsgStart] = React.useState("");
+  const [asgEnd, setAsgEnd] = React.useState("");
+  const [asgDriverId, setAsgDriverId] = React.useState("");
+  const [asgRequesterId, setAsgRequesterId] = React.useState("");
+  const [asgVehicleNote, setAsgVehicleNote] = React.useState("");
+  const [asgDest, setAsgDest] = React.useState("");
+  const [asgNotes, setAsgNotes] = React.useState("");
+  const [asgAvailDrivers, setAsgAvailDrivers] = React.useState<AvailableDriver[]>([]);
+  const [asgLoadingDrivers, setAsgLoadingDrivers] = React.useState(false);
+  const [asgSubmitting, setAsgSubmitting] = React.useState(false);
+  const [asgError, setAsgError] = React.useState<string | null>(null);
+
+  const [cancelTarget, setCancelTarget] = React.useState<DriverAssignment | null>(
+    null
+  );
+  const [cancelReason, setCancelReason] = React.useState("");
+  const [acting, setActing] = React.useState(false);
+
+  const loadData = React.useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await getDriverSchedules({
-        schedule_type: typeFilter || undefined,
-      });
-      setSchedules(res.items);
+      const [drvList, asgRes, bkgRes, empRes, vehRes, schedItems] =
+        await Promise.all([
+          getDrivers().catch(() => [] as AvailableDriver[]),
+          getDriverAssignments({ limit: 100 }).catch(() => ({
+            items: [] as DriverAssignment[],
+          })),
+          getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
+          getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
+            items: [] as Employee[],
+          })),
+          getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
+          fetchAllSchedules(),
+        ]);
+
+      setDrivers(drvList);
+      setAssignments(asgRes.items);
+      setBookings(bkgRes.items);
+      setEmployees(empRes.items);
+      setVehicles(vehRes.items);
+      setSchedules(schedItems);
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat jadwal supir.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal memuat dashboard jadwal supir."
+      );
     } finally {
       setLoading(false);
     }
-  }, [typeFilter]);
+  }, []);
 
   React.useEffect(() => {
-    loadSchedules();
-    const now = new Date();
-    now.setDate(now.getDate() + 1);
-    now.setHours(8, 0, 0, 0);
-    const end = new Date(now);
-    end.setHours(17, 0, 0, 0);
-    setCheckStart(toLocalDateTimeInputValue(now));
-    setCheckEnd(toLocalDateTimeInputValue(end));
-  }, [loadSchedules]);
+    loadData();
+  }, [loadData]);
 
-  const handleCheck = async () => {
-    if (!checkStart || !checkEnd) return;
-    setChecking(true);
-    setErrorMsg(null);
-    try {
-      const list = await getAvailableDrivers(
-        toRFC3339WithOffset(checkStart),
-        toRFC3339WithOffset(checkEnd)
+  // Auto-check availability for the selected dashboard range
+  React.useEffect(() => {
+    if (!rangeStart || !rangeEnd) return;
+    if (new Date(rangeEnd) <= new Date(rangeStart)) return;
+    setCheckingAvail(true);
+    getAvailableDrivers(
+      toRFC3339WithOffset(rangeStart),
+      toRFC3339WithOffset(rangeEnd)
+    )
+      .then((list) => setAvailableDrivers(list))
+      .catch(() => setAvailableDrivers([]))
+      .finally(() => setCheckingAvail(false));
+  }, [rangeStart, rangeEnd, assignments, bookings]);
+
+  // Auto-fetch available drivers inside the assignment drawer
+  React.useEffect(() => {
+    if (!assignOpen || !asgStart || !asgEnd) return;
+    if (new Date(asgEnd) <= new Date(asgStart)) {
+      setAsgAvailDrivers([]);
+      return;
+    }
+    setAsgLoadingDrivers(true);
+    getAvailableDrivers(
+      toRFC3339WithOffset(asgStart),
+      toRFC3339WithOffset(asgEnd)
+    )
+      .then((list) => {
+        setAsgAvailDrivers(list);
+        setAsgDriverId((prev) =>
+          prev && list.some((d) => d.driver_id === prev)
+            ? prev
+            : list[0]?.driver_id || ""
+        );
+      })
+      .catch(() => setAsgAvailDrivers([]))
+      .finally(() => setAsgLoadingDrivers(false));
+  }, [assignOpen, asgStart, asgEnd]);
+
+  React.useEffect(() => {
+    setPage(1);
+  }, [driverFilter, typeFilter, pageSize]);
+
+  const driverNameMap = React.useMemo(
+    () => new Map(drivers.map((d) => [d.driver_id, d.full_name])),
+    [drivers]
+  );
+  const employeeMap = React.useMemo(
+    () => new Map(employees.map((e) => [e.id, e.full_name])),
+    [employees]
+  );
+  const vehicleMap = React.useMemo(
+    () => new Map(vehicles.map((v) => [v.id, v])),
+    [vehicles]
+  );
+  const availableMap = React.useMemo(
+    () => new Map(availableDrivers.map((d) => [d.driver_id, d])),
+    [availableDrivers]
+  );
+
+  // Compute live per-driver status for the selected range
+  const driverCards = React.useMemo(() => {
+    const startMs = new Date(rangeStart).getTime();
+    const endMs = new Date(rangeEnd).getTime();
+    const overlaps = (sISO: string, eISO: string) => {
+      const s = new Date(sISO).getTime();
+      const e = new Date(eISO).getTime();
+      return s < endMs && e > startMs;
+    };
+
+    return drivers.map((drv) => {
+      const availInfo = availableMap.get(drv.driver_id);
+
+      const blockingAbsence = schedules.find(
+        (s) =>
+          s.driver_id === drv.driver_id &&
+          isBlockingAbsence(s) &&
+          overlaps(s.start_time, s.end_time)
       );
-      setAvailable(list);
+
+      const conflictAssignment = assignments.find(
+        (a) =>
+          a.driver_id === drv.driver_id &&
+          (a.status === "SCHEDULED" || a.status === "IN_PROGRESS") &&
+          overlaps(a.start_time, a.end_time)
+      );
+
+      const conflictBooking = bookings.find(
+        (b) =>
+          b.driver_mode === "INTERNAL_DRIVER" &&
+          b.internal_driver_id === drv.driver_id &&
+          (b.status === "APPROVED" || b.status === "CHECKED_OUT") &&
+          overlaps(b.start_time, b.end_time)
+      );
+
+      const holidayRow = schedules.find(
+        (s) =>
+          s.driver_id === drv.driver_id &&
+          s.schedule_type === "OFF" &&
+          !ALPA_REGEX.test(s.notes || "") &&
+          overlaps(s.start_time, s.end_time)
+      );
+
+      if (blockingAbsence) {
+        return {
+          driver: drv,
+          state: "ABSENT" as const,
+          badge:
+            blockingAbsence.schedule_type === "LEAVE"
+              ? "Cuti"
+              : blockingAbsence.schedule_type === "SICK"
+                ? "Sakit"
+                : blockingAbsence.schedule_type === "PERMIT"
+                  ? "Izin"
+                  : "Alpa",
+          detail:
+            blockingAbsence.notes ||
+            `${formatDateTimeID(blockingAbsence.start_time)} – ${formatDateTimeID(blockingAbsence.end_time)}`,
+          holidayNote: undefined,
+        };
+      }
+
+      if (conflictAssignment) {
+        return {
+          driver: drv,
+          state: "BUSY" as const,
+          badge: "Bertugas (Non-Pool)",
+          detail: `${conflictAssignment.requester_name} · ${conflictAssignment.destination} (${conflictAssignment.vehicle_note})`,
+          holidayNote: undefined,
+        };
+      }
+
+      if (conflictBooking) {
+        const v = vehicleMap.get(conflictBooking.vehicle_id);
+        return {
+          driver: drv,
+          state: "BUSY" as const,
+          badge: "Bertugas (Pool)",
+          detail: `${v?.plate_number ?? "Mobil Pool"} · ${conflictBooking.destination}`,
+          holidayNote: undefined,
+        };
+      }
+
+      const isHoliday = Boolean(availInfo?.is_holiday_overtime || holidayRow);
+      const hNote =
+        availInfo?.holiday_note ||
+        holidayRow?.notes?.split("\n")[0]?.trim() ||
+        undefined;
+
+      return {
+        driver: drv,
+        state: "AVAILABLE" as const,
+        badge: isHoliday ? "Tersedia · Libur/Lembur" : "Tersedia",
+        detail: isHoliday
+          ? hNote || "Akhir pekan / hari libur (bisa lembur dinas)"
+          : "Siap ditugaskan (24 jam / lintas hari)",
+        holidayNote: hNote,
+      };
+    });
+  }, [
+    drivers,
+    availableMap,
+    schedules,
+    assignments,
+    bookings,
+    vehicleMap,
+    rangeStart,
+    rangeEnd,
+  ]);
+
+  const kpis = React.useMemo(() => {
+    const avail = driverCards.filter((c) => c.state === "AVAILABLE").length;
+    const busy = driverCards.filter((c) => c.state === "BUSY").length;
+    const absent = driverCards.filter((c) => c.state === "ABSENT").length;
+    return { total: drivers.length, avail, busy, absent };
+  }, [drivers.length, driverCards]);
+
+  const openAssignDrawer = (
+    preselectedDriverId?: string,
+    useDashboardRange = false
+  ) => {
+    const fallback = defaultRange(1, 21, 18);
+    const sVal = useDashboardRange ? rangeStart : fallback.start;
+    const eVal = useDashboardRange
+      ? rangeEnd
+      : (() => {
+          const d = new Date(fallback.start);
+          d.setDate(d.getDate() + 2);
+          d.setHours(18, 0, 0, 0);
+          return toLocalDateTimeInputValue(d);
+        })();
+    setAsgStart(sVal);
+    setAsgEnd(eVal);
+    setAsgDriverId(preselectedDriverId || "");
+    setAsgRequesterId(employees[0]?.id || "");
+    setAsgVehicleNote("Mobil Pribadi Direksi");
+    setAsgDest("");
+    setAsgNotes("");
+    setAsgError(null);
+    setAssignOpen(true);
+  };
+
+  // Unified Agenda
+  const agendaItems = React.useMemo<UnifiedAgendaItem[]>(() => {
+    const out: UnifiedAgendaItem[] = [];
+    for (const a of assignments) {
+      if (driverFilter && a.driver_id !== driverFilter) continue;
+      out.push({
+        kind: "assignment",
+        id: a.id,
+        driverId: a.driver_id,
+        driverName: a.driver_name,
+        requesterName: a.requester_name,
+        vehicleLabel: a.vehicle_note,
+        destination: a.destination,
+        startTime: a.start_time,
+        endTime: a.end_time,
+        status: a.status,
+        raw: a,
+      });
+    }
+    for (const b of bookings) {
+      if (
+        b.driver_mode !== "INTERNAL_DRIVER" ||
+        !b.internal_driver_id ||
+        b.status === "CANCELLED" ||
+        b.status === "REJECTED"
+      ) {
+        continue;
+      }
+      if (driverFilter && b.internal_driver_id !== driverFilter) continue;
+      const v = vehicleMap.get(b.vehicle_id);
+      out.push({
+        kind: "booking",
+        id: b.id,
+        driverId: b.internal_driver_id,
+        driverName:
+          driverNameMap.get(b.internal_driver_id) ||
+          b.internal_driver_id.slice(0, 8),
+        requesterName:
+          employeeMap.get(b.requester_id) || b.requester_id.slice(0, 8),
+        vehicleLabel: v ? `${v.plate_number} — ${v.model}` : "Mobil Pool",
+        destination: b.destination,
+        startTime: b.start_time,
+        endTime: b.end_time,
+        status: b.status,
+        raw: b,
+      });
+    }
+    out.sort(
+      (a, b) =>
+        new Date(b.startTime).getTime() - new Date(a.startTime).getTime()
+    );
+    return out;
+  }, [assignments, bookings, driverFilter, driverNameMap, employeeMap, vehicleMap]);
+
+  const filteredSchedules = React.useMemo(() => {
+    return schedules.filter((s) => {
+      if (driverFilter && s.driver_id !== driverFilter) return false;
+      if (typeFilter && s.schedule_type !== typeFilter) return false;
+      return true;
+    });
+  }, [schedules, driverFilter, typeFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredSchedules.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paged = React.useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredSchedules.slice(start, start + pageSize);
+  }, [filteredSchedules, safePage, pageSize]);
+
+  const handleCreateAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAsgError(null);
+    if (!asgDriverId) {
+      setAsgError("Pilih supir internal yang tersedia pada rentang waktu ini.");
+      return;
+    }
+    if (!asgRequesterId) {
+      setAsgError("Pilih pejabat/karyawan yang didampingi.");
+      return;
+    }
+    if (!asgDest.trim()) {
+      setAsgError("Tujuan perjalanan dinas wajib diisi.");
+      return;
+    }
+    if (new Date(asgEnd) <= new Date(asgStart)) {
+      setAsgError("Waktu selesai harus lebih besar dari waktu mulai.");
+      return;
+    }
+
+    setAsgSubmitting(true);
+    try {
+      const created = await createDriverAssignment({
+        driver_id: asgDriverId,
+        requester_id: asgRequesterId,
+        assignment_type: "DRIVER_ONLY",
+        vehicle_note: asgVehicleNote.trim() || "Kendaraan Pribadi / Non-Pool",
+        destination: asgDest.trim(),
+        start_time: toRFC3339WithOffset(asgStart),
+        end_time: toRFC3339WithOffset(asgEnd),
+        notes: asgNotes.trim() || undefined,
+      });
+      setAssignOpen(false);
+      setInfoMsg(
+        `Penugasan supir ${created.assignment_code} untuk ${created.driver_name} (${created.requester_name}) berhasil dijadwalkan.`
+      );
+      await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memeriksa ketersediaan supir.");
+      setAsgError(
+        err instanceof ApiClientError
+          ? `[${err.code}] ${err.message}`
+          : "Gagal membuat penugasan supir terpisah."
+      );
     } finally {
-      setChecking(false);
+      setAsgSubmitting(false);
     }
   };
 
-  const columns = React.useMemo<ColumnDef<DriverScheduleView, unknown>[]>(
-    () => [
-      {
-        accessorKey: "driver_name",
-        header: "Supir",
-        cell: ({ row }) => (
-          <div>
-            <p className="font-medium text-foreground">{row.original.driver_name}</p>
-            <p className="font-mono text-[11px] text-muted-foreground">
-              {row.original.employee_id} · SIM {row.original.sim_type || "-"}
-            </p>
-          </div>
-        ),
-      },
-      {
-        accessorKey: "schedule_type",
-        header: "Tipe Jadwal",
-        cell: ({ row }) => <StatusBadge status={row.original.schedule_type} />,
-      },
-      {
-        accessorKey: "start_time",
-        header: "Rentang Waktu",
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {formatDateTimeID(row.original.start_time)} – {formatDateTimeID(row.original.end_time)}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "hris_ref_id",
-        header: "Ref HRIS",
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
-            {row.original.hris_ref_id || "-"}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "notes",
-        header: "Catatan",
-        cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{row.original.notes || "-"}</span>
-        ),
-      },
-    ],
-    []
-  );
+  const handleQuickStatus = async (
+    item: DriverAssignment,
+    next: "IN_PROGRESS" | "COMPLETED"
+  ) => {
+    setActing(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await updateDriverAssignmentStatus(item.id, next);
+      setInfoMsg(
+        `Status penugasan ${item.assignment_code} diperbarui menjadi ${next}.`
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? `[${err.code}] ${err.message}`
+          : "Gagal memperbarui status penugasan."
+      );
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const handleCancelAssignment = async () => {
+    if (!cancelTarget || !cancelReason.trim()) return;
+    setActing(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await updateDriverAssignmentStatus(
+        cancelTarget.id,
+        "CANCELLED",
+        cancelReason.trim()
+      );
+      setInfoMsg(`Penugasan ${cancelTarget.assignment_code} dibatalkan.`);
+      setCancelTarget(null);
+      setCancelReason("");
+      await loadData();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? `[${err.code}] ${err.message}`
+          : "Gagal membatalkan penugasan."
+      );
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const startIdx =
+    filteredSchedules.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
+  const endIdx = Math.min(safePage * pageSize, filteredSchedules.length);
 
   return (
     <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-heading text-xl font-semibold text-foreground">
-            Jadwal Supir HRIS
+            Dashboard Jadwal &amp; Penugasan Supir
           </h1>
           <p className="text-sm text-muted-foreground">
-            Sinkronisasi SHIFT, CUTI, SAKIT, IZIN, dan OFF untuk validasi anti-bentrok.
+            Pantau ketersediaan 24 jam lintas hari dan tugaskan supir (mobil pool maupun mobil pribadi Direksi).
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadSchedules} disabled={loading}>
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Muat Ulang
-        </Button>
-      </div>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm">Cek Ketersediaan Supir Internal</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="drv-start">Mulai</Label>
-              <Input id="drv-start" type="datetime-local" value={checkStart} onChange={(e) => setCheckStart(e.target.value)} />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="drv-end">Selesai</Label>
-              <Input id="drv-end" type="datetime-local" value={checkEnd} onChange={(e) => setCheckEnd(e.target.value)} />
-            </div>
-            <Button variant="accent" size="sm" onClick={handleCheck} disabled={checking}>
-              <Search className="h-3.5 w-3.5" />
-              {checking ? "Mengecek..." : "Cek Supir Tersedia"}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={loadData}
+            disabled={loading}
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+            />
+            Muat Ulang
+          </Button>
+          {canAssignDriver && (
+            <Button
+              variant="accent"
+              size="sm"
+              onClick={() => openAssignDrawer(undefined, true)}
+            >
+              <CalendarPlus className="h-3.5 w-3.5" />
+              Tugaskan Supir Saja (Non-Pool)
             </Button>
-          </div>
-          {available !== null && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {available.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  Tidak ada supir tersedia pada rentang waktu tersebut.
-                </p>
-              ) : (
-                available.map((d) => (
-                  <DriverAvailabilityPill key={d.driver_id} driver={d} />
-                ))
-              )}
-            </div>
           )}
-        </CardContent>
-      </Card>
-
-      <div className="max-w-xs space-y-1">
-        <Label htmlFor="drv-type-filter">Filter Tipe Jadwal</Label>
-        <Select id="drv-type-filter" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-          <option value="">Semua Tipe</option>
-          <option value="SHIFT">SHIFT</option>
-          <option value="LEAVE">LEAVE (Cuti)</option>
-          <option value="SICK">SICK (Sakit)</option>
-          <option value="PERMIT">PERMIT (Izin)</option>
-          <option value="OFF">OFF</option>
-        </Select>
+        </div>
       </div>
 
+      {infoMsg && (
+        <div className="flex items-start gap-2 rounded-lg border border-status-available/30 bg-status-available-soft px-3.5 py-2.5 text-sm text-status-available">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{infoMsg}</span>
+        </div>
+      )}
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
+        <div className="flex items-start gap-2 rounded-lg border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
-      <DataTable
-        columns={columns}
-        data={schedules}
-        loading={loading}
-        emptyMessage="Belum ada jadwal supir tersinkronisasi."
-      />
+      {/* 4 KPI Summary Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="p-4">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Total Supir Internal</span>
+            <Users className="h-4 w-4 text-primary" />
+          </div>
+          <p className="mt-1 font-heading text-2xl font-bold text-foreground tabular-nums">
+            {kpis.total}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Seluruh supir aktif (Seeder + HRIS)
+          </p>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-status-available">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Tersedia di Rentang Ini</span>
+            <CheckCircle2 className="h-4 w-4 text-status-available" />
+          </div>
+          <p className="mt-1 font-heading text-2xl font-bold text-status-available tabular-nums">
+            {kpis.avail}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Termasuk siap lembur akhir pekan
+          </p>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-status-booked">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Sedang Bertugas / Bentrok</span>
+            <Car className="h-4 w-4 text-status-booked" />
+          </div>
+          <p className="mt-1 font-heading text-2xl font-bold text-status-booked tabular-nums">
+            {kpis.busy}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Booking pool atau mobil pribadi
+          </p>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-status-overdue">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Tidak Masuk</span>
+            <Ban className="h-4 w-4 text-status-overdue" />
+          </div>
+          <p className="mt-1 font-heading text-2xl font-bold text-status-overdue tabular-nums">
+            {kpis.absent}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Hanya Cuti / Sakit / Izin / Alpa
+          </p>
+        </Card>
+      </div>
+
+      {/* Hero Card: Traveloka/Agoda Date Picker + Visual Roster Grid */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">
+                Cek Ketersediaan &amp; Pilih Jadwal Supir
+              </CardTitle>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Tanggal yang sudah lewat dinonaktifkan otomatis. Shift reguler &amp; libur akhir pekan tetap dapat ditugaskan sebagai lembur dinas.
+              </p>
+            </div>
+            {checkingAvail && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                Memeriksa...
+              </span>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <DateTimeRangePicker
+            startValue={rangeStart}
+            endValue={rangeEnd}
+            onChange={(s, e) => {
+              setRangeStart(s);
+              setRangeEnd(e);
+            }}
+            startLabel="Tanggal & Jam Berangkat"
+            endLabel="Tanggal & Jam Selesai"
+            disablePast
+          />
+
+          {loading ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-28 animate-pulse rounded-xl bg-secondary" />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {driverCards.map(({ driver, state, badge, detail }) => {
+                const isHoliday = badge.includes("Libur");
+                const cardBorder =
+                  state === "AVAILABLE"
+                    ? isHoliday
+                      ? "border-status-due-soon/40 bg-status-due-soon-soft/30"
+                      : "border-status-available/30 bg-card"
+                    : state === "BUSY"
+                      ? "border-status-booked/30 bg-status-booked-soft/30"
+                      : "border-status-overdue/30 bg-status-overdue-soft/30";
+                const badgeCls =
+                  state === "AVAILABLE"
+                    ? isHoliday
+                      ? "bg-status-due-soon-soft text-status-due-soon"
+                      : "bg-status-available-soft text-status-available"
+                    : state === "BUSY"
+                      ? "bg-status-booked-soft text-status-booked"
+                      : "bg-status-overdue-soft text-status-overdue";
+
+                return (
+                  <div
+                    key={driver.driver_id}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-shadow hover:shadow-row-hover ${cardBorder}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-secondary text-primary">
+                          <UserRound className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {driver.full_name}
+                          </p>
+                          <p className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {driver.employee_id} · SIM {driver.sim_type || "A"}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeCls}`}
+                      >
+                        {state === "AVAILABLE" && isHoliday && (
+                          <Clock className="h-2.5 w-2.5" />
+                        )}
+                        {badge}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <p className="line-clamp-2 text-muted-foreground">
+                        {detail}
+                      </p>
+                      {driver.phone && (
+                        <p className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          <Phone className="h-3 w-3" />
+                          {driver.phone}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDriverFilter(driver.driver_id);
+                          setActiveTab("agenda");
+                        }}
+                        className="text-[11px] font-medium text-primary hover:underline"
+                      >
+                        Lihat Agenda
+                      </button>
+                      {canAssignDriver && state === "AVAILABLE" && (
+                        <Button
+                          size="sm"
+                          variant="outline-teal"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() =>
+                            openAssignDrawer(driver.driver_id, true)
+                          }
+                        >
+                          <CalendarPlus className="h-3 w-3" />
+                          Tugaskan Supir Ini
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Clean 2-Tab Section: Agenda Penugasan vs Log Jadwal HRIS */}
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-4 py-2.5">
+          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("agenda")}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "agenda"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Agenda Penugasan Aktif ({agendaItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("hris")}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "hris"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Log Jadwal HRIS ({filteredSchedules.length})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={driverFilter}
+              onChange={(e) => setDriverFilter(e.target.value)}
+              className="h-8 w-52 text-xs"
+            >
+              <option value="">Semua Supir ({drivers.length})</option>
+              {drivers.map((d) => (
+                <option key={d.driver_id} value={d.driver_id}>
+                  {d.full_name} ({d.employee_id})
+                </option>
+              ))}
+            </Select>
+            {activeTab === "hris" && (
+              <Select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+                className="h-8 w-56 text-xs"
+              >
+                <option value="">Semua Tipe Jadwal</option>
+                <option value="SHIFT">SHIFT (Info Jam Kerja)</option>
+                <option value="OFF">OFF / Libur (Bisa Lembur)</option>
+                <option value="LEAVE">CUTI (Memblokir)</option>
+                <option value="SICK">SAKIT (Memblokir)</option>
+                <option value="PERMIT">IZIN (Memblokir)</option>
+              </Select>
+            )}
+          </div>
+        </div>
+
+        {activeTab === "agenda" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border bg-muted text-xs font-medium text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2.5">Supir</th>
+                  <th className="px-4 py-2.5">Jenis &amp; Kendaraan</th>
+                  <th className="px-4 py-2.5">Pejabat / Pemohon &amp; Tujuan</th>
+                  <th className="px-4 py-2.5">Jadwal</th>
+                  <th className="px-4 py-2.5">Status</th>
+                  {canAssignDriver && (
+                    <th className="px-4 py-2.5 text-right">Aksi</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {agendaItems.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={canAssignDriver ? 6 : 5}
+                      className="px-4 py-8 text-center text-xs text-muted-foreground"
+                    >
+                      Belum ada penugasan supir. Klik &ldquo;Tugaskan Supir Ini&rdquo; pada kartu supir di atas untuk menjadwalkan.
+                    </td>
+                  </tr>
+                ) : (
+                  agendaItems.map((it) => (
+                    <tr
+                      key={`${it.kind}-${it.id}`}
+                      className="transition-colors hover:bg-secondary/30"
+                    >
+                      <td className="px-4 py-3 text-xs font-semibold text-foreground">
+                        {it.driverName}
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <div className="flex flex-col gap-0.5">
+                          <span
+                            className={`inline-flex w-fit items-center gap-1 rounded border px-1.5 py-0 text-[10px] font-semibold ${
+                              it.kind === "assignment"
+                                ? "border-status-due-soon/30 bg-status-due-soon-soft text-status-due-soon"
+                                : "border-status-booked/30 bg-status-booked-soft text-status-booked"
+                            }`}
+                          >
+                            {it.kind === "assignment" ? (
+                              <>
+                                <UserCheck className="h-3 w-3" />
+                                Supir Saja · Non-Pool
+                              </>
+                            ) : (
+                              <>
+                                <Car className="h-3 w-3" />
+                                Booking Pool
+                              </>
+                            )}
+                          </span>
+                          <span className="font-medium text-foreground">
+                            {it.vehicleLabel}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <p className="font-semibold text-foreground">
+                          {it.requesterName}
+                        </p>
+                        <p className="text-muted-foreground">{it.destination}</p>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">
+                        {formatDateTimeID(it.startTime)} &ndash;{" "}
+                        {formatDateTimeID(it.endTime)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={it.status} />
+                      </td>
+                      {canAssignDriver && (
+                        <td className="px-4 py-3 text-right">
+                          {it.kind === "assignment" &&
+                          (it.status === "SCHEDULED" ||
+                            it.status === "IN_PROGRESS") ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              {it.status === "SCHEDULED" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs"
+                                  disabled={acting}
+                                  onClick={() =>
+                                    handleQuickStatus(it.raw, "IN_PROGRESS")
+                                  }
+                                >
+                                  <Play className="h-3 w-3" />
+                                  Mulai
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline-teal"
+                                className="h-7 px-2 text-xs"
+                                disabled={acting}
+                                onClick={() =>
+                                  handleQuickStatus(it.raw, "COMPLETED")
+                                }
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Selesai
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="decline"
+                                className="h-7 px-2 text-xs"
+                                disabled={acting}
+                                onClick={() => {
+                                  setCancelReason("");
+                                  setCancelTarget(it.raw);
+                                }}
+                              >
+                                <XCircle className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted-subtle">
+                              -
+                            </span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted text-xs font-medium text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5">Supir</th>
+                    <th className="px-4 py-2.5">Tipe</th>
+                    <th className="px-4 py-2.5">Dampak Penjadwalan</th>
+                    <th className="px-4 py-2.5">Rentang Waktu</th>
+                    <th className="px-4 py-2.5">Catatan HRIS</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {paged.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-4 py-8 text-center text-xs text-muted-foreground"
+                      >
+                        Tidak ada baris jadwal HRIS untuk filter ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    paged.map((s) => {
+                      const blocking = isBlockingAbsence(s);
+                      return (
+                        <tr
+                          key={s.id}
+                          className="transition-colors hover:bg-secondary/30"
+                        >
+                          <td className="px-4 py-3">
+                            <p className="text-xs font-semibold text-foreground">
+                              {s.driver_name}
+                            </p>
+                            <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {s.employee_id}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge status={s.schedule_type} />
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            {blocking ? (
+                              <span className="font-semibold text-status-overdue">
+                                Memblokir Penugasan
+                              </span>
+                            ) : s.schedule_type === "OFF" ? (
+                              <span className="font-medium text-status-due-soon">
+                                Libur (Bisa Lembur)
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                Info Jam Kerja (Tidak Memblokir)
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums">
+                            {formatDateTimeID(s.start_time)} &ndash;{" "}
+                            {formatDateTimeID(s.end_time)}
+                          </td>
+                          <td className="max-w-xs truncate px-4 py-3 text-xs text-muted-foreground">
+                            {s.notes || "-"}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+              <div className="tabular-nums">
+                Menampilkan{" "}
+                <span className="font-semibold text-foreground">
+                  {startIdx}-{endIdx}
+                </span>{" "}
+                dari{" "}
+                <span className="font-semibold text-foreground">
+                  {filteredSchedules.length.toLocaleString("id-ID")}
+                </span>{" "}
+                baris HRIS
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={String(pageSize)}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="h-8 w-24 text-xs"
+                >
+                  <option value="25">25 / hal</option>
+                  <option value="50">50 / hal</option>
+                  <option value="100">100 / hal</option>
+                </Select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-8 px-2"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="font-medium text-foreground tabular-nums">
+                  Hal {safePage} / {totalPages}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 px-2"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
+      </Card>
+
+      {/* Drawer: Tugaskan Supir Saja (Non-Pool / Mobil Pribadi Direksi) */}
+      <DrawerModal
+        open={assignOpen}
+        onClose={() => setAssignOpen(false)}
+        title="Tugaskan Supir Saja (Non-Pool / Mobil Pribadi)"
+        description="Untuk dinas luar kota / Direksi yang memakai kendaraan pribadi tetapi membutuhkan supir kantor."
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setAssignOpen(false)}
+              disabled={asgSubmitting}
+            >
+              Batal
+            </Button>
+            <Button
+              type="submit"
+              form="driver-assignment-form"
+              variant="accent"
+              disabled={asgSubmitting}
+            >
+              {asgSubmitting ? "Menyimpan..." : "Simpan Penugasan Supir"}
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="driver-assignment-form"
+          onSubmit={handleCreateAssignment}
+          className="space-y-4"
+        >
+          {asgError && (
+            <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft p-3 text-xs text-status-overdue">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{asgError}</span>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label>Periode Penugasan (Tanggal &amp; Jam)</Label>
+            <DateTimeRangePicker
+              startValue={asgStart}
+              endValue={asgEnd}
+              onChange={(s, e) => {
+                setAsgStart(s);
+                setAsgEnd(e);
+              }}
+              startLabel="Berangkat"
+              endLabel="Estimasi Selesai"
+              disablePast
+              compact
+            />
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border bg-secondary/30 p-3">
+            <div className="flex items-center justify-between">
+              <Label>Pilih Supir Internal Tersedia (24 Jam)</Label>
+              {asgLoadingDrivers && (
+                <span className="text-[11px] text-muted-foreground">
+                  Memeriksa...
+                </span>
+              )}
+            </div>
+            {asgAvailDrivers.length === 0 ? (
+              <p className="text-xs text-status-due-soon">
+                Tidak ada supir yang bebas absensi (CUTI/SAKIT/IZIN/ALPA) dan bebas bentrok pada jadwal ini.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2">
+                {asgAvailDrivers.map((drv) => (
+                  <DriverAvailabilityPill
+                    key={drv.driver_id}
+                    driver={drv}
+                    selected={asgDriverId === drv.driver_id}
+                    onSelect={(d) => setAsgDriverId(d.driver_id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="asg-requester">Pejabat / Karyawan Didampingi</Label>
+            <Select
+              id="asg-requester"
+              value={asgRequesterId}
+              onChange={(e) => setAsgRequesterId(e.target.value)}
+              required
+            >
+              <option value="">-- Pilih karyawan / Direksi --</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.full_name} —{" "}
+                  {emp.department || emp.job_title || emp.role} (
+                  {emp.employee_id})
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="asg-veh-note">Kendaraan yang Digunakan</Label>
+            <Input
+              id="asg-veh-note"
+              placeholder="Contoh: Mobil Pribadi Direktur Riza"
+              value={asgVehicleNote}
+              onChange={(e) => setAsgVehicleNote(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="asg-dest">Tujuan / Destinasi Perjalanan Dinas</Label>
+            <Input
+              id="asg-dest"
+              placeholder="Contoh: Solo — Perjalanan Dinas"
+              value={asgDest}
+              onChange={(e) => setAsgDest(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="asg-notes">Catatan Tambahan (Opsional)</Label>
+            <Textarea
+              id="asg-notes"
+              placeholder="Contoh: Berangkat pukul 21.00 WIB dari kediaman Direksi..."
+              value={asgNotes}
+              onChange={(e) => setAsgNotes(e.target.value)}
+            />
+          </div>
+        </form>
+      </DrawerModal>
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
+        onConfirm={handleCancelAssignment}
+        loading={acting}
+        title="Batalkan Penugasan Supir"
+        description={`Batalkan penugasan ${cancelTarget?.assignment_code} (${cancelTarget?.driver_name})?`}
+        confirmLabel="Ya, Batalkan"
+        destructive
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="asg-cancel-reason">Alasan Pembatalan (Wajib)</Label>
+          <Textarea
+            id="asg-cancel-reason"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            required
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

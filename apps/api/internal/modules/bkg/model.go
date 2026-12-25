@@ -8,46 +8,74 @@ import (
 
 // Booking represents a row in bkg_bookings.
 type Booking struct {
-	ID                          uuid.UUID         `json:"id"`
-	TenantID                    uuid.UUID         `json:"tenant_id"`
-	BookingCode                 string            `json:"booking_code"`
-	RequesterID                 uuid.UUID         `json:"requester_id"`
-	VehicleID                   uuid.UUID         `json:"vehicle_id"`
-	DriverMode                  string            `json:"driver_mode"`
-	InternalDriverID            *uuid.UUID        `json:"internal_driver_id,omitempty"`
-	TripPurpose                 string            `json:"trip_purpose"`
-	CostCenterCode              *string           `json:"cost_center_code,omitempty"`
-	PickupPoolID                *uuid.UUID        `json:"pickup_pool_id,omitempty"`
-	ReturnPoolID                *uuid.UUID        `json:"return_pool_id,omitempty"`
-	Destination                 string            `json:"destination"`
-	PassengerCount              int               `json:"passenger_count"`
-	Notes                       *string           `json:"notes,omitempty"`
-	StartTime                   time.Time         `json:"start_time"`
-	EndTime                     time.Time         `json:"end_time"`
-	BlockedRange                string            `json:"blocked_range"`
-	IsOvertime                  bool              `json:"is_overtime"`
-	OvertimeMinutes             int               `json:"overtime_minutes"`
-	OvertimeSyncedToHRIS        bool              `json:"overtime_synced_to_hris"`
-	ParentBookingID             *uuid.UUID        `json:"parent_booking_id,omitempty"`
-	RecurrenceRule              *string           `json:"recurrence_rule,omitempty"`
-	IsEmergency                 bool              `json:"is_emergency"`
-	OverrideReason              *string           `json:"override_reason,omitempty"`
-	OverrideBy                  *uuid.UUID        `json:"override_by,omitempty"`
-	ExternalDriverName          *string           `json:"external_driver_name,omitempty"`
-	ExternalDriverRelation      *string           `json:"external_driver_relation,omitempty"`
-	ExternalDriverPhone         *string           `json:"external_driver_phone,omitempty"`
-	ExternalDriverLicenseNo     *string           `json:"external_driver_license_no,omitempty"`
-	ExternalDriverLicenseExpiry *string           `json:"external_driver_license_expiry,omitempty"`
-	ExternalDriverKTPURL        *string           `json:"external_driver_ktp_url,omitempty"`
-	ExternalDriverSIMURL        *string           `json:"external_driver_sim_url,omitempty"`
-	PIIExpiresAt                *time.Time        `json:"pii_expires_at,omitempty"`
-	WaiverAcceptedAt            *time.Time        `json:"waiver_accepted_at,omitempty"`
-	Status                      string            `json:"status"`
-	GatePassQR                  *string           `json:"gate_pass_qr,omitempty"`
-	Approvals                   []BookingApproval `json:"approvals,omitempty"`
-	PendingStep                 *BookingApproval  `json:"pending_step,omitempty"`
-	CreatedAt                   time.Time         `json:"created_at"`
-	UpdatedAt                   time.Time         `json:"updated_at"`
+	ID                          uuid.UUID                    `json:"id"`
+	TenantID                    uuid.UUID                    `json:"tenant_id"`
+	BookingCode                 string                       `json:"booking_code"`
+	RequesterID                 uuid.UUID                    `json:"requester_id"`
+	VehicleID                   uuid.UUID                    `json:"vehicle_id"`
+	DriverMode                  string                       `json:"driver_mode"`
+	InternalDriverID            *uuid.UUID                   `json:"internal_driver_id,omitempty"`
+	TripPurpose                 string                       `json:"trip_purpose"`
+	CostCenterCode              *string                      `json:"cost_center_code,omitempty"`
+	PickupPoolID                *uuid.UUID                   `json:"pickup_pool_id,omitempty"`
+	ReturnPoolID                *uuid.UUID                   `json:"return_pool_id,omitempty"`
+	Destination                 string                       `json:"destination"`
+	PassengerCount              int                          `json:"passenger_count"`
+	Notes                       *string                      `json:"notes,omitempty"`
+	StartTime                   time.Time                    `json:"start_time"`
+	EndTime                     time.Time                    `json:"end_time"`
+	BlockedRange                string                       `json:"blocked_range"`
+	IsOvertime                  bool                         `json:"is_overtime"`
+	OvertimeMinutes             int                          `json:"overtime_minutes"`
+	OvertimeSyncedToHRIS        bool                         `json:"overtime_synced_to_hris"`
+	ParentBookingID             *uuid.UUID                   `json:"parent_booking_id,omitempty"`
+	RecurrenceRule              *string                      `json:"recurrence_rule,omitempty"`
+	IsEmergency                 bool                         `json:"is_emergency"`
+	OverrideReason              *string                      `json:"override_reason,omitempty"`
+	OverrideBy                  *uuid.UUID                   `json:"override_by,omitempty"`
+	ExternalDriverName          *string                      `json:"external_driver_name,omitempty"`
+	ExternalDriverRelation      *string                      `json:"external_driver_relation,omitempty"`
+	ExternalDriverPhone         *string                      `json:"external_driver_phone,omitempty"`
+	ExternalDriverLicenseNo     *string                      `json:"external_driver_license_no,omitempty"`
+	ExternalDriverLicenseExpiry *string                      `json:"external_driver_license_expiry,omitempty"`
+	ExternalDriverKTPURL        *string                      `json:"external_driver_ktp_url,omitempty"`
+	ExternalDriverSIMURL        *string                      `json:"external_driver_sim_url,omitempty"`
+	PIIExpiresAt                *time.Time                   `json:"pii_expires_at,omitempty"`
+	WaiverAcceptedAt            *time.Time                   `json:"waiver_accepted_at,omitempty"`
+	Status                      string                       `json:"status"`
+	GatePassQR                  *string                      `json:"gate_pass_qr,omitempty"`
+	Approvals                   []BookingApproval            `json:"approvals,omitempty"`
+	PendingStep                 *BookingApproval             `json:"pending_step,omitempty"`
+	PreemptedBookings           []PreemptedBookingSummary    `json:"preempted_bookings,omitempty"`
+	PreemptedDriverAssignments  []PreemptedAssignmentSummary `json:"preempted_driver_assignments,omitempty"`
+	CreatedAt                   time.Time                    `json:"created_at"`
+	UpdatedAt                   time.Time                    `json:"updated_at"`
+}
+
+// PreemptedBookingSummary describes an existing booking auto-cancelled by an Emergency Override.
+type PreemptedBookingSummary struct {
+	ID             uuid.UUID `json:"id"`
+	BookingCode    string    `json:"booking_code"`
+	RequesterID    uuid.UUID `json:"requester_id"`
+	RequesterName  string    `json:"requester_name,omitempty"`
+	VehicleID      uuid.UUID `json:"vehicle_id"`
+	PreviousStatus string    `json:"previous_status"`
+	Destination    string    `json:"destination"`
+	StartTime      time.Time `json:"start_time"`
+	EndTime        time.Time `json:"end_time"`
+}
+
+// PreemptedAssignmentSummary describes a scheduled driver-only assignment auto-cancelled by an Emergency Override.
+type PreemptedAssignmentSummary struct {
+	ID             uuid.UUID `json:"id"`
+	AssignmentCode string    `json:"assignment_code"`
+	DriverID       uuid.UUID `json:"driver_id"`
+	DriverName     string    `json:"driver_name"`
+	RequesterName  string    `json:"requester_name"`
+	VehicleNote    string    `json:"vehicle_note"`
+	Destination    string    `json:"destination"`
+	StartTime      time.Time `json:"start_time"`
+	EndTime        time.Time `json:"end_time"`
 }
 
 // BookingApproval represents a row in bkg_booking_approvals.
@@ -150,6 +178,8 @@ type CreateBookingRequest struct {
 	IsEmergency                 bool                 `json:"is_emergency"`
 	DirectApprove               bool                 `json:"direct_approve,omitempty"`
 	OverrideReason              *string              `json:"override_reason,omitempty"`
+	CancelConflicting           *bool                `json:"cancel_conflicting,omitempty"`
+	CancelAllInRange            bool                 `json:"cancel_all_in_range,omitempty"`
 	ExternalDriver              *ExternalDriverInput `json:"external_driver,omitempty"`
 	ExternalDriverName          *string              `json:"external_driver_name,omitempty"`
 	ExternalDriverRelation      *string              `json:"external_driver_relation,omitempty"`

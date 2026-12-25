@@ -286,6 +286,30 @@ export interface BookingApproval {
   created_at: string;
 }
 
+export interface PreemptedBookingSummary {
+  id: string;
+  booking_code: string;
+  requester_id: string;
+  requester_name?: string;
+  vehicle_id: string;
+  previous_status: BookingStatus;
+  destination: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface PreemptedAssignmentSummary {
+  id: string;
+  assignment_code: string;
+  driver_id: string;
+  driver_name: string;
+  requester_name: string;
+  vehicle_note: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+}
+
 export interface Booking {
   id: string;
   tenant_id: string;
@@ -315,6 +339,8 @@ export interface Booking {
   gate_pass_qr?: string;
   approvals?: BookingApproval[];
   pending_step?: BookingApproval;
+  preempted_bookings?: PreemptedBookingSummary[];
+  preempted_driver_assignments?: PreemptedAssignmentSummary[];
   created_at: string;
   updated_at: string;
 }
@@ -349,6 +375,8 @@ export interface CreateBookingRequest {
   notes?: string;
   direct_approve?: boolean;
   override_reason?: string;
+  cancel_conflicting?: boolean;
+  cancel_all_in_range?: boolean;
   external_driver?: ExternalDriverInput;
 }
 
@@ -371,6 +399,52 @@ export interface AvailableDriver {
   sim_type?: string;
   sim_number?: string;
   is_available: boolean;
+  is_holiday_overtime?: boolean;
+  holiday_note?: string;
+}
+
+export type DriverAssignmentStatus =
+  | "SCHEDULED"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export interface DriverAssignment {
+  id: string;
+  tenant_id: string;
+  assignment_code: string;
+  driver_id: string;
+  driver_name: string;
+  driver_employee_id: string;
+  driver_user_id: string;
+  requester_id: string;
+  requester_name: string;
+  requester_department?: string;
+  assigned_by: string;
+  assigned_by_name: string;
+  assignment_type: "DRIVER_ONLY" | "STANDBY_EVENT";
+  vehicle_note: string;
+  destination: string;
+  trip_purpose: "OPERASIONAL";
+  start_time: string;
+  end_time: string;
+  blocked_range: string;
+  status: DriverAssignmentStatus;
+  notes?: string;
+  cancel_reason?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateDriverAssignmentPayload {
+  driver_id: string;
+  requester_id: string;
+  assignment_type?: "DRIVER_ONLY" | "STANDBY_EVENT";
+  vehicle_note?: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+  notes?: string;
 }
 
 export interface WorkOrder {
@@ -571,6 +645,7 @@ export interface IntegrationConnector {
   base_url: string;
   auth_type: AuthType;
   auth_config_mask: string;
+  auth_header_name?: string;
   endpoints_json: Record<string, unknown>;
   field_mapping_json: Record<string, string>;
   sync_enabled: boolean;
@@ -587,6 +662,7 @@ export interface ConnectorTestResponse {
   reachable: boolean;
   status_code?: number;
   latency_ms: number;
+  tested_url?: string;
   message: string;
 }
 

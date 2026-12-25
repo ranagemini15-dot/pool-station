@@ -1113,12 +1113,46 @@ paths:
   # ---------------------------------------------------------------------------
   # E. Karyawan, Supir & Webhook HRIS (emp_)
   # ---------------------------------------------------------------------------
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Pengguna aktif mengganti password login sendiri (PBKDF2-HMAC-SHA256)
+      responses:
+        "200": { description: Password berhasil diperbarui }
+        "401": { description: Password saat ini salah }
+
+  /users/{id}/set-password:
+    post:
+      tags: [RBAC 3.5D]
+      summary: Admin GA / Super Admin mengatur ulang password karyawan (users:manage)
+      responses:
+        "200": { description: Password pengguna berhasil diatur ulang }
+
   /employees:
     get:
       tags: [HRIS & Employees]
-      summary: Daftar karyawan dari cache HRIS (emp_user)
+      summary: Daftar lengkap karyawan dari cache HRIS (emp_mstr -> emp_user) dengan pencarian & limit hingga 1000
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
+        - name: status
+          in: query
+          schema: { type: string, enum: [ACTIVE, RESIGNED, INACTIVE, SUSPENDED] }
+        - name: role
+          in: query
+          schema: { type: string }
+        - name: department
+          in: query
+          schema: { type: string }
+        - name: search
+          in: query
+          schema: { type: string }
+          description: Pencarian nama, NIK (employee_id), email, departemen, atau jabatan.
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, maximum: 1000 }
       responses:
         "200":
           description: OK
@@ -1127,10 +1161,36 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiResponse"
 
+  /roles/{id}:
+    delete:
+      tags: [RBAC 3.5D]
+      summary: Hapus custom role non-sistem (ditolak 409 bila masih dipakai pengguna aktif)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200": { description: Custom role berhasil dihapus }
+        "400": { description: System role inti tidak dapat dihapus }
+        "409": { description: Role masih digunakan oleh pengguna aktif }
+
+  /drivers:
+    get:
+      tags: [HRIS & Employees]
+      summary: Daftar seluruh supir internal aktif (emp_driver)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Daftar supir internal aktif
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
   /drivers/available:
     get:
       tags: [HRIS & Employees]
-      summary: Cek supir internal bebas bentrok dan dalam jadwal SHIFT
+      summary: Cek supir internal tersedia 24 jam (bebas CUTI/SAKIT/IZIN/OFF, bebas bentrok booking pool & penugasan supir)
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - name: start_time
@@ -1144,6 +1204,81 @@ paths:
       responses:
         "200":
           description: Daftar supir tersedia
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+
+  /driver-assignments:
+    get:
+      tags: [Bookings]
+      summary: Daftar penugasan supir terpisah / non-pool (bkg_driver_assignments)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: driver_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Daftar penugasan supir
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+    post:
+      tags: [Bookings]
+      summary: Tugaskan supir internal secara terpisah (tanpa mobil pool, mis. mobil pribadi Direksi)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDriverAssignmentRequest"
+      responses:
+        "201":
+          description: Penugasan supir berhasil dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /driver-assignments/{id}/status:
+    patch:
+      tags: [Bookings]
+      summary: Perbarui status penugasan supir terpisah (IN_PROGRESS, COMPLETED, CANCELLED)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [IN_PROGRESS, COMPLETED, CANCELLED] }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Status penugasan supir diperbarui
           content:
             application/json:
               schema:
@@ -1411,7 +1546,7 @@ paths:
   /bookings/emergency:
     post:
       tags: [Bookings]
-      summary: Booking darurat (break-glass override, wajib override_reason)
+      summary: Booking darurat / perintah atasan (break-glass override, otomatis membatalkan booking/penugasan supir bentrok non-CHECKED_OUT)
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/PlatformHeader"
@@ -1427,10 +1562,34 @@ paths:
                 - type: object
                   required: [override_reason]
                   properties:
-                    override_reason: { type: string, example: Kebutuhan mendesak direksi }
+                    requester_id:
+                      type: string
+                      format: uuid
+                      nullable: true
+                      description: Pejabat/atasan pemberi perintah (opsional).
+                    driver_mode:
+                      type: string
+                      enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER]
+                    internal_driver_id:
+                      type: string
+                      format: uuid
+                      nullable: true
+                    override_reason:
+                      type: string
+                      example: Perintah langsung Direktur Riza - kunjungan darurat
+                    cancel_conflicting:
+                      type: boolean
+                      default: true
+                      description: Jika true, membatalkan otomatis booking DRAFT/PENDING_APPROVAL/APPROVED & penugasan supir SCHEDULED yang bentrok.
+                    cancel_all_in_range:
+                      type: boolean
+                      default: false
+                      description: Jika true, membatalkan SELURUH booking belum check-out & penugasan supir terjadwal di rentang waktu tersebut (mode kosongkan pool).
       responses:
         "201":
-          description: Booking darurat dibuat dan dicatat ke audit log
+          description: Booking darurat dibuat (Gate Pass QR aktif), jadwal bentrok dibatalkan otomatis, dan dicatat ke audit log
+        "409":
+          $ref: "#/components/responses/ConflictError"
 
   /bookings/{id}/approvals:
     get:
@@ -2337,6 +2496,111 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
 
+  /sop/driver/tasks:
+    get:
+      tags: [SOP Workflow & Security Gate]
+      summary: Daftar tugas perjalanan INTERNAL_DRIVER aktif milik supir yang sedang login (1 query tanpa N+1)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - name: scope
+          in: query
+          schema: { type: string, enum: [mine, all] }
+          description: "ADMIN_GA / SUPER_ADMIN dapat mengirim scope=all untuk monitoring seluruh tugas supir aktif."
+      responses:
+        "200":
+          description: Daftar tugas perjalanan supir aktif (diurutkan CHECKED_OUT lebih dulu)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/SOPWorkflowDetail"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /driver/notifications:
+    get:
+      tags: [Driver App]
+      summary: Feed notifikasi in-app supir & jumlah tugas yang menunggu konfirmasi ala Ojol
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - name: unread_only
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Daftar notifikasi, unread_count, dan pending_ack_count
+
+  /driver/notifications/read-all:
+    post:
+      tags: [Driver App]
+      summary: Tandai semua notifikasi supir sudah dibaca
+      responses:
+        "200": { description: Berhasil ditandai dibaca }
+
+  /driver/notifications/{id}/read:
+    post:
+      tags: [Driver App]
+      summary: Tandai satu notifikasi supir sudah dibaca
+      responses:
+        "200": { description: Berhasil ditandai dibaca }
+
+  /driver/tasks/{kind}/{id}/acknowledge:
+    post:
+      tags: [Driver App]
+      summary: Konfirmasi penerimaan penugasan ala Ojol (kind = pool | assignment)
+      responses:
+        "200": { description: Penugasan dikonfirmasi supir }
+
+  /driver/tasks/{kind}/{id}/appeal:
+    post:
+      tags: [Driver App]
+      summary: Banding / tolak penugasan yang belum berjalan (LEAVE_PLAN, OTHER_TASK, HEALTH, PERSONAL_URGENT, OTHER)
+      responses:
+        "200": { description: Banding dicatat dan dikirim ke Admin GA }
+        "409": { description: Penugasan sudah berjalan (On-Going) atau selesai }
+
+  /driver/schedule:
+    get:
+      tags: [Driver App]
+      summary: Jadwal lengkap supir (Pool Bookings + Non-Pool Direksi + Jadwal HRIS/Shift/Cuti)
+      responses:
+        "200": { description: Jadwal terpadu supir }
+
+  /driver/expenses/upload-receipt:
+    post:
+      tags: [Driver App]
+      summary: Upload foto nota biaya perjalanan (JPG/PNG/WEBP, maks 8MB) ke /pool/report/image/<YYYYMM>/<uuid>.<ext>
+      responses:
+        "201": { description: URL foto nota /pool/report/image/... berhasil dibuat }
+
+  /driver/expenses:
+    get:
+      tags: [Driver App]
+      summary: Daftar laporan biaya perjalanan supir beserta foto nota
+      responses:
+        "200": { description: Ringkasan dan daftar laporan biaya }
+    post:
+      tags: [Driver App]
+      summary: Simpan laporan biaya baru beserta URL foto nota wajib
+      responses:
+        "201": { description: Laporan biaya berhasil disimpan }
+
+  /driver/expenses/{id}:
+    patch:
+      tags: [Driver App]
+      summary: Edit / update laporan biaya berstatus SUBMITTED (termasuk ganti foto nota)
+      responses:
+        "200": { description: Laporan biaya diperbarui }
+
   /sop/bookings/{id}/workflow:
     get:
       tags: [SOP Workflow & Security Gate]
@@ -2539,7 +2803,23 @@ paths:
               $ref: "#/components/schemas/TelemetryHeartbeatRequest"
       responses:
         "200":
-          description: Heartbeat telemetri diproses
+          description: Heartbeat telemetri diproses (mengembalikan should_stop_gps=true bila mobil sudah masuk gerbang / selesai)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          event_type: { type: string }
+                          points_ingested: { type: integer }
+                          blank_spot_excused: { type: integer }
+                          should_stop_gps: { type: boolean }
+                          sop_stage: { type: string }
+                          booking_status: { type: string }
 
   /sop/users/{id}/compliance:
     get:
@@ -3137,6 +3417,19 @@ components:
           nullable: true
           description: Wajib diisi jika finalize_approve=true melewati tahap approval atasan/konfirmasi pemohon.
 
+    CreateDriverAssignmentRequest:
+      type: object
+      required: [driver_id, requester_id, destination, start_time, end_time]
+      properties:
+        driver_id: { type: string, format: uuid }
+        requester_id: { type: string, format: uuid, description: "Pejabat/karyawan yang didampingi (mis. Direktur)" }
+        assignment_type: { type: string, enum: [DRIVER_ONLY, STANDBY_EVENT], default: DRIVER_ONLY }
+        vehicle_note: { type: string, example: "Mobil Pribadi Direktur Riza" }
+        destination: { type: string, example: "Solo — Perjalanan Dinas" }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        notes: { type: string }
+
     CheckOutRequest:
       type: object
       required: [vehicle_qr_code, odometer_km, checklist_result, photo_urls]
@@ -3453,23 +3746,28 @@ components:
         end_time: { type: string, format: date-time }
         requester_name: { type: string }
         requester_department: { type: string }
+        internal_driver_name: { type: string, nullable: true }
+        vehicle_id: { type: string, format: uuid }
         plate_number: { type: string }
         vehicle_name: { type: string }
         vehicle_qr_code: { type: string }
         vehicle_category: { type: string }
         last_odometer_km: { type: integer }
         key_custody_location: { type: string }
+        key_return_timeout_minutes: { type: integer }
         gate_pass_qr: { type: string }
         qr_image_data_url: { type: string }
         pre_checkout_completed_at: { type: string, format: date-time, nullable: true }
         pre_checkout_odometer_km: { type: integer, nullable: true }
         pre_checkout_fuel_pct: { type: integer, nullable: true }
+        pre_checkout_etoll_balance: { type: number, nullable: true }
         gate_checkout_at: { type: string, format: date-time, nullable: true }
         keys_handed_out_at: { type: string, format: date-time, nullable: true }
         gate_returned_at: { type: string, format: date-time, nullable: true }
         post_checkin_completed_at: { type: string, format: date-time, nullable: true }
         post_checkin_odometer_km: { type: integer, nullable: true }
         post_checkin_fuel_pct: { type: integer, nullable: true }
+        post_checkin_etoll_balance: { type: number, nullable: true }
         keys_returned_at: { type: string, format: date-time, nullable: true }
         last_telemetry_at: { type: string, format: date-time, nullable: true }
         gps_offline_incidents_count: { type: integer }

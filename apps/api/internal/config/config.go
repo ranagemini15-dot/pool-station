@@ -17,6 +17,7 @@ type Config struct {
 	JWTSecret         string
 	HRISWebhookSecret string
 	IntegrationEncKey string
+	ReportImageDir    string
 }
 
 // Load reads .env (if present) and parses required environment variables.
@@ -32,6 +33,7 @@ func Load() (*Config, error) {
 		JWTSecret:         strings.TrimSpace(os.Getenv("JWT_SECRET")),
 		HRISWebhookSecret: strings.TrimSpace(os.Getenv("HRIS_WEBHOOK_SECRET")),
 		IntegrationEncKey: strings.TrimSpace(os.Getenv("INTEGRATION_ENC_KEY")),
+		ReportImageDir:    getEnv("REPORT_IMAGE_DIR", "pool/report/image"),
 	}
 
 	if cfg.DBURL == "" {

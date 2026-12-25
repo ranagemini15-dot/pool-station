@@ -209,18 +209,30 @@ export function DispatchBookingDrawer({
             onChange={(e) => setDriverMode(e.target.value as DriverMode)}
           >
             <option value="SELF">SELF — Lepas Kunci</option>
-            <option value="INTERNAL_DRIVER">INTERNAL_DRIVER — Supir Kantor (HRIS)</option>
+            <option
+              value="INTERNAL_DRIVER"
+              disabled={booking.trip_purpose === "PRIBADI"}
+            >
+              {booking.trip_purpose === "PRIBADI"
+                ? "INTERNAL_DRIVER — Tidak Diizinkan untuk Perjalanan PRIBADI"
+                : "INTERNAL_DRIVER — Supir Kantor (Bebas Absensi 24 Jam)"}
+            </option>
             <option value="VENDOR_DRIVER">VENDOR_DRIVER — Supir Vendor</option>
             {booking.driver_mode === "EXTERNAL_DRIVER" && (
               <option value="EXTERNAL_DRIVER">EXTERNAL_DRIVER — Pihak Ketiga</option>
             )}
           </Select>
+          {booking.trip_purpose === "PRIBADI" && (
+            <p className="text-[11px] text-status-due-soon">
+              Perjalanan PRIBADI tidak dapat menggunakan supir dinas kantor (INTERNAL_DRIVER).
+            </p>
+          )}
         </div>
 
         {driverMode === "INTERNAL_DRIVER" && (
           <div className="space-y-2 rounded-md border border-border bg-secondary/30 p-3">
             <div className="flex items-center justify-between">
-              <Label>Pilih Supir Internal (SHIFT HRIS)</Label>
+              <Label>Pilih Supir Internal (Bebas Absensi &amp; Bentrok 24 Jam)</Label>
               {loadingDrivers && (
                 <span className="text-[11px] text-muted-foreground">
                   Memeriksa jadwal...
@@ -229,7 +241,7 @@ export function DispatchBookingDrawer({
             </div>
             {drivers.length === 0 ? (
               <p className="text-xs text-status-due-soon">
-                Tidak ada supir internal yang memenuhi SHIFT dan bebas bentrok pada jadwal ini.
+                Tidak ada supir internal yang bebas absensi (CUTI/SAKIT/IZIN/ALPA) dan bebas bentrok pada jadwal ini.
                 {booking.internal_driver_id
                   ? " (Supir yang sudah ditugaskan saat ini tetap dipertahankan jika tidak diubah.)"
                   : ""}

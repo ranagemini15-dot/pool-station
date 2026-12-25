@@ -1,0 +1,117 @@
+openapi: 3.0.3
+info:
+  title: HRIS Bridge API (Read-Only)
+  version: 1.0.0
+  description: >
+    Layanan REST API read-only di atas PostgreSQL 9.2.24 (visitama_17022020)
+    untuk menyuplai data karyawan aktif, jajaran direksi/GM, supir lintas unit,
+    kehadiran/jadwal shift/cuti/izin/WFH, dan hierarki approval ke Pool Station.
+servers:
+  - url: http://localhost:8081/api/v1/hris
+    description: Local / Internal LAN
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ApiError:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+    ErrorResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        error: { $ref: '#/components/schemas/ApiError' }
+security:
+  - ApiKeyAuth: []
+  - BearerAuth: []
+paths:
+  /health:
+    get:
+      summary: Cek kesehatan layanan & koneksi DB HRIS
+      security: []
+      responses:
+        '200': { description: Terhubung }
+        '503': { description: Database HRIS tidak dapat dijangkau }
+  /employees:
+    get:
+      summary: Daftar karyawan aktif (emp_active='Y' & belum melewati emp_tgl_keluar)
+      parameters:
+        - name: en_id
+          in: query
+          schema: { type: integer }
+        - name: role_type
+          in: query
+          schema:
+            type: string
+            enum: [director, director_only, gm, manager, approver]
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: updated_since
+          in: query
+          schema: { type: string, example: "2026-12-01" }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 200, maximum: 1000 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200': { description: Daftar karyawan aktif + metadata paginasi }
+        '400': { description: Parameter tidak valid, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '401': { description: Unauthorized }
+  /drivers:
+    get:
+      summary: Daftar seluruh supir aktif lintas unit (GA, Logistik, Gudang)
+      parameters:
+        - name: en_id
+          in: query
+          schema: { type: integer }
+        - name: emp_id
+          in: query
+          schema: { type: integer }
+        - name: updated_since
+          in: query
+          schema: { type: string }
+      responses:
+        '200': { description: Daftar supir aktif }
+  /drivers/attendance:
+    get:
+      summary: Jadwal shift, realisasi absensi, cuti, izin & WFH supir aktif (maks 93 hari)
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date, example: "2026-12-01" }
+        - name: to
+          in: query
+          schema: { type: string, format: date, example: "2026-12-31" }
+        - name: emp_id
+          in: query
+          schema: { type: integer }
+      responses:
+        '200': { description: Gabungan SHIFT_PLAN, ATTENDANCE, LEAVE_REQ, PERMIT_REQ, WFH_REQ }
+  /approvals/hierarchy:
+    get:
+      summary: Relasi karyawan aktif ke atasan langsung aktif (rekursi hris.hrhirarki)
+      parameters:
+        - name: en_id
+          in: query
+          schema: { type: integer }
+        - name: emp_id
+          in: query
+          schema: { type: integer }
+      responses:
+        '200': { description: Mapping emp_id -> supervisor_emp_id }
+  /meta/lookups:
+    get:
+      summary: Isi tabel referensi kecil untuk verifikasi kode status/shift/cuti
+      responses:
+        '200': { description: Bundle lookup status pengajuan, tipe, absensi, sakit, shift, dan work group }

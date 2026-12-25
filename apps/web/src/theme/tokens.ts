@@ -134,6 +134,7 @@ export const STATUS_META: Record<string, StatusMeta> = {
 
   DRAFT: { label: "Draft", tone: "out-of-service", ...TONE_CLASSES["out-of-service"] },
   PENDING_APPROVAL: { label: "Menunggu Approval", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
+  SCHEDULED: { label: "Dijadwalkan", tone: "booked", ...TONE_CLASSES.booked },
   APPROVED: { label: "Disetujui", tone: "booked", ...TONE_CLASSES.booked },
   REJECTED: { label: "Ditolak", tone: "overdue", ...TONE_CLASSES.overdue },
   CHECKED_OUT: { label: "Sedang Jalan", tone: "booked", ...TONE_CLASSES.booked },
