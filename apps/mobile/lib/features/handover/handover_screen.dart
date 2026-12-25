@@ -12,6 +12,7 @@ import '../../shared/widgets/app_confirm_dialog.dart';
 import '../../shared/widgets/checklist_item_tile.dart';
 import '../../shared/widgets/qr_scanner_sheet.dart';
 import 'widgets/security_qr_verify_card.dart';
+import 'widgets/security_sop_gate_card.dart';
 
 class HandoverScreen extends ConsumerStatefulWidget {
   const HandoverScreen({super.key, this.initialBookingId});
@@ -328,6 +329,8 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Panel Verifikasi QR Cetakan khusus Pos Security / Admin GA
+                SecuritySopGateCard(onCompletedAction: _load),
+                const SizedBox(height: AppTokens.s3),
                 SecurityQrVerifyCard(
                   onVerifiedBooking: _handleSecurityQrVerified,
                 ),

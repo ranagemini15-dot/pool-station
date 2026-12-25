@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/asset_models.dart';
 import '../models/document_verify_model.dart';
 import '../models/booking_print_payload_model.dart';
+import '../models/sop_workflow_models.dart';
 import '../models/models.dart';
 import '../models/rbac_models.dart';
 import 'api_error.dart';
@@ -335,8 +336,183 @@ class PoolStationApi {
       throw _unwrapError(e);
     }
   }
-}
 
+  // ---- SOP Final v2.7 (Driver Pre/Post Inspection, Pos Security Gate & GPS Heartbeat) ----
+
+  Future<SopWorkflowModel> getSopBookingWorkflow(String bookingId) async {
+    try {
+      final res = await _dio.get<dynamic>('/sop/bookings/$bookingId/workflow');
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopWorkflowModel> submitSopPreCheckout({
+    required String bookingId,
+    required int odometerKm,
+    required int fuelLevelPct,
+    required double etollBalance,
+    required Map<String, bool> checklist,
+    required List<String> photoUrls,
+    String channel = 'DRIVER_APP',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/bookings/$bookingId/pre-checkout',
+        data: <String, dynamic>{
+          'odometer_km': odometerKm,
+          'fuel_level_pct': fuelLevelPct,
+          'etoll_balance': etollBalance,
+          'checklist': checklist,
+          'photo_urls': photoUrls,
+          'channel': channel,
+        },
+      );
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopWorkflowModel> gateConfirmCheckout({
+    required String qrToken,
+    required bool keysHandedOver,
+    String notes = '',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/gate/confirm-checkout',
+        data: <String, dynamic>{
+          'qr_token': qrToken.trim(),
+          'keys_handed_over': keysHandedOver,
+          if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+        },
+      );
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopWorkflowModel> gateScanReturn({
+    required String vehicleQrCode,
+    String notes = '',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/gate/scan-return',
+        data: <String, dynamic>{
+          'vehicle_qr_code': vehicleQrCode.trim(),
+          if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+        },
+      );
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopWorkflowModel> submitSopPostCheckin({
+    required String bookingId,
+    required int odometerKm,
+    required int fuelLevelPct,
+    required double etollBalance,
+    required List<String> photoUrls,
+    String notes = '',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/bookings/$bookingId/post-checkin',
+        data: <String, dynamic>{
+          'odometer_km': odometerKm,
+          'fuel_level_pct': fuelLevelPct,
+          'etoll_balance': etollBalance,
+          'photo_urls': photoUrls,
+          if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+        },
+      );
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopWorkflowModel> confirmSopKeyReturn({
+    required String bookingId,
+    required bool keysReceived,
+    required bool stnkReceived,
+    required bool etollReceived,
+    String notes = '',
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/bookings/$bookingId/confirm-key-return',
+        data: <String, dynamic>{
+          'keys_received': keysReceived,
+          'stnk_received': stnkReceived,
+          'etoll_received': etollReceived,
+          if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+        },
+      );
+      return SopWorkflowModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopJsonMap> sendSopTelemetryHeartbeat({
+    required String bookingId,
+    required String eventType,
+    double? latitude,
+    double? longitude,
+    double? speedKmh,
+    double? heading,
+    List<SopTelemetryPoint> points = const [],
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/sop/telemetry/heartbeat',
+        data: <String, dynamic>{
+          'booking_id': bookingId,
+          'event_type': eventType,
+          if (latitude != null) 'latitude': latitude,
+          if (longitude != null) 'longitude': longitude,
+          if (speedKmh != null) 'speed_kmh': speedKmh,
+          if (heading != null) 'heading': heading,
+          if (points.isNotEmpty)
+            'points': points.map((p) => p.toJson()).toList(),
+        },
+      );
+      return _dataMap(res.data);
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<SopComplianceSummaryModel> getSopUserCompliance(String userId) async {
+    try {
+      final res = await _dio.get<dynamic>('/sop/users/$userId/compliance');
+      return SopComplianceSummaryModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> clarifySopCompliance({
+    required String logId,
+    required String explanation,
+  }) async {
+    try {
+      await _dio.post<dynamic>(
+        '/sop/compliance/$logId/clarify',
+        data: <String, dynamic>{'explanation': explanation.trim()},
+      );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+}
 final poolStationApiProvider = Provider<PoolStationApi>((ref) {
   return PoolStationApi(ref.watch(dioProvider));
 });

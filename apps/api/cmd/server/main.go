@@ -19,6 +19,7 @@ import (
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/modules/bkg"
 	"pool-station/api/internal/modules/bkgdoc"
+	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/dynmaster"
 	"pool-station/api/internal/modules/emp"
 	"pool-station/api/internal/modules/flt"
@@ -50,6 +51,7 @@ func main() {
 	fltHandler := flt.NewHandler(flt.NewService(pool, flt.NewRepository()))
 	bkgHandler := bkg.NewHandler(bkg.NewService(pool, bkg.NewRepository()))
 	bkgDocHandler := bkgdoc.NewHandler(pool)
+	sopHandler := sopflow.NewHandler(pool)
 	opsHandler := ops.NewHandler(ops.NewService(pool, ops.NewRepository()))
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
 	audHandler := aud.NewHandler(aud.NewService(pool, aud.NewRepository()))
@@ -66,6 +68,7 @@ func main() {
 	assetHandler := asset.NewHandler(asset.NewService(pool, assetRepo), erpOutboxWorker)
 
 	go webhookDispatcher.StartRetryWorker(rootCtx)
+	go sopHandler.StartWatchdogWorkers(rootCtx)
 	go erpOutboxWorker.Start(rootCtx)
 
 	r := chi.NewRouter()
@@ -79,6 +82,7 @@ func main() {
 	r.Route("/api/v1", func(api chi.Router) {
 		// Public health check
 		api.Get("/health", func(w http.ResponseWriter, req *http.Request) {
+		sopHandler.RegisterPublicRoutes(api, "")
 			pingCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
 			defer cancel()
 
@@ -210,6 +214,7 @@ func main() {
 			protected.Get("/bookings", bkgHandler.List)
 			protected.Get("/bookings/documents/verify", bkgDocHandler.VerifyDocumentQR)
 			protected.Get("/bookings/{id}/documents/payload", bkgDocHandler.GetDocumentPayload)
+			sopHandler.RegisterProtectedRoutes(protected)
 			protected.With(appmw.Idempotency, appmw.RequirePermission("booking:create")).Post("/bookings", bkgHandler.Create)
 			protected.With(appmw.RequirePermission("booking:override")).Post("/bookings/emergency", bkgHandler.CreateEmergency)
 			protected.Get("/bookings/{id}/approvals", bkgHandler.ListApprovals)

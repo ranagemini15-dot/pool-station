@@ -16,6 +16,8 @@ servers:
 
 tags:
   - name: Health
+  - name: Public Booking Portal
+  - name: SOP Workflow & Security Gate
     description: Pemeriksaan kesehatan API dan koneksi database
   - name: Auth & System
     description: Autentikasi JWT, kebijakan tenant, dan master pool PostGIS
@@ -2124,6 +2126,512 @@ paths:
 # =============================================================================
 # COMPONENTS
 # =============================================================================
+  # ---------------------------------------------------------------------------
+  # H. Public Booking Landing Page / Portal (/book) — SOP Final v2.7
+  # ---------------------------------------------------------------------------
+  /public/booking/bootstrap:
+    get:
+      tags: [Public Booking Portal]
+      summary: Ambil data awal Landing Page /book (kebijakan SOP, daftar pool, dan unit tersedia)
+      security: []
+      parameters:
+        - name: tenant
+          in: query
+          required: false
+          description: Kode tenant opsional (default tenant aktif pertama)
+          schema: { type: string, example: SYGMA }
+      responses:
+        "200":
+          description: Data bootstrap portal booking siap
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PublicBootstrapResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /public/booking/lookup-employee:
+    post:
+      tags: [Public Booking Portal]
+      summary: Verifikasi karyawan aktif HRIS (NIK, Email, atau No. WA) beserta ringkasan audit GPS 90 hari
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier]
+              properties:
+                identifier: { type: string, example: EMP-0005 }
+      responses:
+        "200":
+          description: Karyawan aktif terverifikasi
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/EmployeeLookupResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /public/booking/submit:
+    post:
+      tags: [Public Booking Portal]
+      summary: Ajukan peminjaman dari Landing Page /book dengan risk-based approval routing (1 Lapis GA vs 2 Lapis Atasan -> GA)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicBookingSubmitRequest"
+      responses:
+        "201":
+          description: Pengajuan berhasil dibuat beserta tracking URL dan magic token
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PublicBookingSubmitResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /public/booking/status:
+    get:
+      tags: [Public Booking Portal]
+      summary: Lacak status 6 tahap SOP v2.7, checklist, dan QR Gate Pass berdasarkan Kode Booking / NIK / No. WA
+      security: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Kode booking (BKG-...), token QR, NIK, Email, atau No. WA pemohon
+          schema: { type: string, example: BKG-20261225-0001 }
+      responses:
+        "200":
+          description: Daftar status workflow SOP peminjaman
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/SOPWorkflowDetail"
+
+  /public/booking/pre-checkout:
+    post:
+      tags: [Public Booking Portal]
+      summary: Simpan Cek Kondisi Awal + Foto via link Web (khusus SELF / EXTERNAL_DRIVER) untuk menerbitkan QR Gate Pass
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreCheckoutRequest"
+      responses:
+        "200":
+          description: Cek kondisi awal tersimpan & QR Gate Pass aktif
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /public/booking/post-checkin:
+    post:
+      tags: [Public Booking Portal]
+      summary: Simpan Inspeksi Akhir di slot parkir pool (KM akhir, BBM, saldo E-Toll, foto) via link Web
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostCheckinRequest"
+      responses:
+        "200":
+          description: Inspeksi akhir tersimpan, menunggu serah kunci di Pos Security
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  # ---------------------------------------------------------------------------
+  # I. SOP Workflow, Pos Security Gate, Watchdog GPS & Kepatuhan (/sop/*)
+  # ---------------------------------------------------------------------------
+  /sop/policies:
+    get:
+      tags: [SOP Workflow & Security Gate]
+      summary: Ambil konfigurasi kebijakan operasional SOP v2.7 (sys_sop_policies)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Kebijakan SOP v2.7 aktif
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPPolicy"
+    put:
+      tags: [SOP Workflow & Security Gate]
+      summary: Perbarui kebijakan SOP v2.7 (ADMIN_GA / SUPER_ADMIN, tercatat di aud_audit_logs)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SOPPolicy"
+      responses:
+        "200":
+          description: Kebijakan SOP v2.7 diperbarui
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/bookings/{id}/workflow:
+    get:
+      tags: [SOP Workflow & Security Gate]
+      summary: Detail tahapan SOP v2.7, QR Gate Pass, status kunci, dan checklist dinamis suatu booking
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Detail workflow SOP booking
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/bookings/{id}/pre-checkout:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Simpan Cek Kondisi Awal + Foto kamera wajib oleh Pengemudi Aktual (Aplikasi Supir / Portal)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreCheckoutRequest"
+      responses:
+        "200":
+          description: Cek kondisi awal tersimpan & QR Gate Pass siap dipindai Pos Security
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/gate/confirm-checkout:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Pos Security scan QR Gate Pass + konfirmasi serah Kunci/STNK/E-Toll -> CHECKED_OUT (unit IN_USE & GPS aktif)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GateConfirmCheckoutRequest"
+      responses:
+        "200":
+          description: Keluar gerbang & serah kunci dikonfirmasi
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Pengemudi belum cek kondisi awal (PRECHECK_REQUIRED) atau status booking tidak sah
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /sop/gate/scan-return:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Pos Security scan Stiker QR Permanen Mobil (3 detik anti-macet) -> RETURNED_AT_GATE & auto-stop GPS supir
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GateScanReturnRequest"
+      responses:
+        "200":
+          description: Mobil tercatat masuk gerbang pool
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/bookings/{id}/post-checkin:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Pengemudi mengisi Inspeksi Akhir di slot parkir pool (KM akhir, BBM, saldo E-Toll, foto, catatan)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostCheckinRequest"
+      responses:
+        "200":
+          description: Inspeksi akhir tersimpan, lanjut serah kunci ke Pos Security
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/bookings/{id}/confirm-key-return:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Pos Security konfirmasi terima Kunci Utama, STNK & E-Toll -> booking COMPLETED & unit kembali AVAILABLE
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmKeyReturnRequest"
+      responses:
+        "200":
+          description: Transaksi ditutup COMPLETED & odometer master diperbarui
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SOPWorkflowDetail"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/telemetry/heartbeat:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Kirim ping GPS berkala, backfill antrean offline (auto-excuse blank spot), atau lapor GPS_DISABLED
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TelemetryHeartbeatRequest"
+      responses:
+        "200":
+          description: Heartbeat telemetri diproses
+
+  /sop/users/{id}/compliance:
+    get:
+      tags: [SOP Workflow & Security Gate]
+      summary: Ringkasan kepatuhan GPS & pengembalian kunci 90 hari terakhir untuk bahan pertimbangan Approval
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Ringkasan kepatuhan user 90 hari
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ComplianceSummary"
+
+  /sop/compliance/{id}/clarify:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Kirim klarifikasi/alasan dari Supir atau Pemohon atas insiden audit GPS
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [explanation]
+              properties:
+                explanation: { type: string, example: "Melintasi tol/terowongan tanpa sinyal seluler" }
+      responses:
+        "200":
+          description: Klarifikasi tersimpan
+
+  /sop/compliance/{id}/review:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Keputusan review Admin GA atas catatan audit GPS (VALID_VIOLATION atau EXCUSED)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewComplianceRequest"
+      responses:
+        "200":
+          description: Keputusan audit tersimpan
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /sop/magic-links:
+    post:
+      tags: [SOP Workflow & Security Gate]
+      summary: Terbitkan Signed Magic Link berumur pendek untuk WA Bot (/book, pre-checkout, post-checkin)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                purpose:
+                  type: string
+                  enum: [PUBLIC_BOOKING, PRE_CHECKOUT, POST_CHECKIN, STATUS_TRACKING]
+                  default: PUBLIC_BOOKING
+                booking_id: { type: string, format: uuid }
+                user_id: { type: string, format: uuid }
+                expires_minutes: { type: integer, example: 60 }
+      responses:
+        "201":
+          description: Magic link berhasil diterbitkan
+
 components:
   securitySchemes:
     BearerAuth:
@@ -2781,3 +3289,268 @@ components:
         driver_name: { type: string }
         destination: { type: string }
         planned_end_time: { type: string, format: date-time }
+
+    SOPPolicy:
+      type: object
+      properties:
+        tenant_id: { type: string, format: uuid }
+        fast_track_max_hours: { type: integer, example: 12 }
+        fast_track_in_town_only: { type: boolean, example: true }
+        require_pre_checkout_inspection: { type: boolean, example: true }
+        gps_tracking_required_internal_driver: { type: boolean, example: true }
+        gps_tracking_required_self_drive: { type: boolean, example: false }
+        gps_silence_alert_minutes: { type: integer, example: 10 }
+        gps_violation_escalation_threshold: { type: integer, example: 2 }
+        key_custody_location:
+          type: string
+          enum: [SECURITY_POST, GA_DESK, SMART_CABINET]
+          example: SECURITY_POST
+        key_return_timeout_minutes: { type: integer, example: 30 }
+        public_booking_enabled: { type: boolean, example: true }
+        updated_at: { type: string, format: date-time }
+
+    PublicBootstrapResponse:
+      type: object
+      properties:
+        tenant_id: { type: string, format: uuid }
+        tenant_code: { type: string, example: SYGMA }
+        tenant_name: { type: string, example: "Pool Station Demo Group" }
+        policy:
+          $ref: "#/components/schemas/SOPPolicy"
+        pools:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string }
+              name: { type: string }
+              address: { type: string }
+              available_units: { type: integer }
+        vehicles:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              pool_id: { type: string, format: uuid }
+              plate_number: { type: string }
+              brand_model: { type: string }
+              category: { type: string }
+              transmission: { type: string }
+              seat_capacity: { type: integer }
+              ownership_type: { type: string, enum: [OWNED, RENTED] }
+              current_odometer_km: { type: integer }
+              allow_personal_trip: { type: boolean }
+              allow_external_driver: { type: boolean }
+              status: { type: string }
+
+    ComplianceSummary:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        window_days: { type: integer, example: 90 }
+        total_gps_violations: { type: integer, example: 0 }
+        open_violations: { type: integer, example: 0 }
+        blank_spot_excused_count: { type: integer, example: 1 }
+        key_overdue_count: { type: integer, example: 0 }
+        requires_two_step_escalate: { type: boolean, example: false }
+        recent_incidents:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              booking_id: { type: string, format: uuid, nullable: true }
+              violation_type:
+                type: string
+                enum: [GPS_SIGNAL_LOST_10M, GPS_DISABLED_BY_USER, PERMISSION_REVOKED, KEY_RETURN_OVERDUE]
+              severity: { type: string, enum: [LOW, MEDIUM, HIGH] }
+              silence_minutes: { type: integer }
+              detected_at: { type: string, format: date-time }
+              user_explanation: { type: string }
+              audit_status:
+                type: string
+                enum: [OPEN, AUTO_VERIFIED_BLANK_SPOT, VALID_VIOLATION, EXCUSED]
+              review_notes: { type: string }
+
+    EmployeeLookupResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        employee_id: { type: string, example: EMP-0005 }
+        full_name: { type: string, example: "Siti Rahma" }
+        department: { type: string, example: Marketing }
+        job_title: { type: string }
+        email_masked: { type: string, example: "us***@poolstation.local" }
+        phone_masked: { type: string, example: "0812****005" }
+        has_valid_sim: { type: boolean }
+        sim_expiry_date: { type: string, format: date }
+        has_supervisor: { type: boolean }
+        compliance:
+          $ref: "#/components/schemas/ComplianceSummary"
+
+    PublicBookingSubmitRequest:
+      type: object
+      required: [identifier, destination, start_time, end_time]
+      properties:
+        identifier: { type: string, example: EMP-0005 }
+        pickup_pool_id: { type: string, format: uuid }
+        vehicle_id: { type: string, format: uuid, nullable: true }
+        trip_purpose: { type: string, enum: [OPERASIONAL, PRIBADI], default: OPERASIONAL }
+        driver_mode: { type: string, enum: [INTERNAL_DRIVER, SELF, EXTERNAL_DRIVER], default: INTERNAL_DRIVER }
+        is_out_of_town: { type: boolean, default: false }
+        destination: { type: string, example: "Kunjungan Klien Asia Afrika Bandung" }
+        passenger_count: { type: integer, minimum: 1, example: 2 }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        notes: { type: string }
+        external_driver_name: { type: string }
+        external_driver_relation: { type: string }
+        external_driver_phone: { type: string }
+        external_driver_license: { type: string }
+        waiver_accepted: { type: boolean }
+
+    PublicBookingSubmitResponse:
+      type: object
+      properties:
+        booking_id: { type: string, format: uuid }
+        booking_code: { type: string, example: BKG-20261225-0001 }
+        status: { type: string, example: PENDING_APPROVAL }
+        sop_stage: { type: string, example: REQUESTED }
+        approval_track: { type: string, enum: [FAST_TRACK_GA, TWO_STEP_SUPERVISOR_GA] }
+        approval_track_reason: { type: string }
+        requires_gps_tracking: { type: boolean }
+        plate_number: { type: string, example: "D 1001 SYG" }
+        vehicle_name: { type: string, example: "Toyota Innova Zenix" }
+        tracking_url: { type: string, example: "/book?tab=status&code=BKG-20261225-0001" }
+        magic_token: { type: string }
+
+    SOPWorkflowDetail:
+      type: object
+      properties:
+        booking_id: { type: string, format: uuid }
+        booking_code: { type: string }
+        booking_status: { type: string }
+        sop_stage:
+          type: string
+          enum:
+            - REQUESTED
+            - APPROVED_AWAITING_PRECHECK
+            - PRECHECK_READY_FOR_GATE
+            - CHECKED_OUT_ON_TRIP
+            - RETURNED_AT_GATE
+            - POSTCHECK_DONE_AWAITING_KEY
+            - COMPLETED
+            - CANCELLED
+        approval_track: { type: string, enum: [FAST_TRACK_GA, TWO_STEP_SUPERVISOR_GA] }
+        is_out_of_town: { type: boolean }
+        requires_gps_tracking: { type: boolean }
+        trip_purpose: { type: string }
+        driver_mode: { type: string }
+        destination: { type: string }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        requester_name: { type: string }
+        requester_department: { type: string }
+        plate_number: { type: string }
+        vehicle_name: { type: string }
+        vehicle_qr_code: { type: string }
+        vehicle_category: { type: string }
+        last_odometer_km: { type: integer }
+        key_custody_location: { type: string }
+        gate_pass_qr: { type: string }
+        qr_image_data_url: { type: string }
+        pre_checkout_completed_at: { type: string, format: date-time, nullable: true }
+        pre_checkout_odometer_km: { type: integer, nullable: true }
+        pre_checkout_fuel_pct: { type: integer, nullable: true }
+        gate_checkout_at: { type: string, format: date-time, nullable: true }
+        keys_handed_out_at: { type: string, format: date-time, nullable: true }
+        gate_returned_at: { type: string, format: date-time, nullable: true }
+        post_checkin_completed_at: { type: string, format: date-time, nullable: true }
+        post_checkin_odometer_km: { type: integer, nullable: true }
+        post_checkin_fuel_pct: { type: integer, nullable: true }
+        keys_returned_at: { type: string, format: date-time, nullable: true }
+        last_telemetry_at: { type: string, format: date-time, nullable: true }
+        gps_offline_incidents_count: { type: integer }
+        can_do_pre_checkout_via_web: { type: boolean }
+        can_do_post_checkin_via_web: { type: boolean }
+
+    PreCheckoutRequest:
+      type: object
+      required: [odometer_km, fuel_level_pct, photo_urls]
+      properties:
+        booking_code: { type: string, description: "Wajib saat dipanggil via endpoint /public/booking/pre-checkout" }
+        odometer_km: { type: integer, example: 24500 }
+        fuel_level_pct: { type: integer, minimum: 0, maximum: 100, example: 85 }
+        etoll_balance: { type: number, example: 250000 }
+        checklist: { type: object, additionalProperties: { type: boolean } }
+        photo_urls:
+          type: array
+          items: { type: string }
+        channel: { type: string, enum: [DRIVER_APP, WEB_MAGIC_LINK, WEB_PORTAL] }
+
+    GateConfirmCheckoutRequest:
+      type: object
+      required: [qr_token, keys_handed_over]
+      properties:
+        qr_token: { type: string, example: GP-BKG-20261225-0001 }
+        keys_handed_over: { type: boolean, example: true }
+        notes: { type: string }
+
+    GateScanReturnRequest:
+      type: object
+      required: [vehicle_qr_code]
+      properties:
+        vehicle_qr_code: { type: string, example: QR-VEH-D1001SYG }
+        notes: { type: string }
+
+    PostCheckinRequest:
+      type: object
+      required: [odometer_km, fuel_level_pct]
+      properties:
+        booking_code: { type: string, description: "Wajib saat dipanggil via endpoint /public/booking/post-checkin" }
+        odometer_km: { type: integer, example: 24610 }
+        fuel_level_pct: { type: integer, minimum: 0, maximum: 100, example: 70 }
+        etoll_balance: { type: number, example: 195000 }
+        photo_urls:
+          type: array
+          items: { type: string }
+        notes: { type: string }
+
+    ConfirmKeyReturnRequest:
+      type: object
+      required: [keys_received, stnk_received]
+      properties:
+        keys_received: { type: boolean, example: true }
+        stnk_received: { type: boolean, example: true }
+        etoll_received: { type: boolean, example: true }
+        notes: { type: string }
+
+    TelemetryHeartbeatRequest:
+      type: object
+      required: [booking_id, event_type]
+      properties:
+        booking_id: { type: string, format: uuid }
+        event_type: { type: string, enum: [PING, BACKFILL, GPS_DISABLED, PERMISSION_REVOKED] }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        speed_kmh: { type: number }
+        heading: { type: number }
+        points:
+          type: array
+          items:
+            type: object
+            properties:
+              latitude: { type: number, format: double }
+              longitude: { type: number, format: double }
+              speed_kmh: { type: number }
+              heading: { type: number }
+              recorded_at: { type: string, format: date-time }
+
+    ReviewComplianceRequest:
+      type: object
+      required: [audit_status]
+      properties:
+        audit_status: { type: string, enum: [VALID_VIOLATION, EXCUSED] }
+        review_notes: { type: string }

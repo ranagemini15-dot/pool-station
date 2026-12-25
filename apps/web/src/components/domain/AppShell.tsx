@@ -342,7 +342,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/dashboard";
   const router = useRouter();
   const searchParams = useSearchParams();
-  const isKiosk = pathname === "/board" && searchParams.get("kiosk") === "true";
+  const isKiosk = (pathname === "/board" && searchParams.get("kiosk") === "true") || pathname === "/book" || pathname.startsWith("/book/") || pathname.startsWith("/m/");
 
   const {
     persona,

@@ -1,5 +1,5 @@
 "use client";
-
+import { SecurityGateSopConsole } from "@/components/domain/SecurityGateSopConsole";
 import * as React from "react";
 import { AlertCircle, CheckCircle2, MapPin, QrCode, RefreshCw } from "lucide-react";
 import {
@@ -216,6 +216,7 @@ function HandoverContent() {
         onVerifiedBooking={handleVerifiedBooking}
         onProceedHandover={handleProceedHandover}
       />
+      <SecurityGateSopConsole />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
