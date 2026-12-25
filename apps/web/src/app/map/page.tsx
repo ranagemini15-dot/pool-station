@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Check,
   MapPin,
   MapPinOff,
   Navigation,
@@ -18,6 +19,8 @@ import {
   getVehicleLocation,
   getVehicles,
 } from "@/lib/api";
+import { acknowledgeGeofenceAlert } from "@/lib/fleetio-api";
+import { InteractiveFleetMap } from "@/components/domain/InteractiveFleetMap";
 import type {
   Geofence,
   GeofenceAlert,
@@ -161,6 +164,14 @@ function MapContent() {
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-8">
+          <InteractiveFleetMap
+            vehicles={vehicles}
+            pools={pools}
+            geofences={geofences}
+            locations={locations}
+            selectedVehicleId={selectedVeh?.id}
+            onSelectVehicle={(v) => setSelectedVeh(v)}
+          />
           <Card>
             <CardHeader className="pb-3">
               <CardTitle>Peta Posisi Unit (Telemetri Terakhir)</CardTitle>
@@ -293,6 +304,30 @@ function MapContent() {
                       </span>
                     </div>
                     <p className="text-foreground">{a.message || "-"}</p>
+                    <div className="flex items-center justify-between pt-1">
+                      {a.acknowledged_at ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-status-available">
+                          <Check className="h-3 w-3" />
+                          Dikonfirmasi
+                        </span>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={async () => {
+                            try {
+                              await acknowledgeGeofenceAlert(a.id);
+                              await loadAll();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : "Gagal konfirmasi alert.");
+                            }
+                          }}
+                        >
+                          Acknowledge
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))
               )}

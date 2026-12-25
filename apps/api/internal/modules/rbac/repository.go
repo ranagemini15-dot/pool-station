@@ -104,11 +104,11 @@ INSERT INTO sys_user_accounts (tenant_id, user_id, auth_provider, access_status,
 VALUES ($1, $2, 'LOCAL', $3::text, 1, CASE WHEN $3::text = 'ACTIVE' THEN NOW() ELSE NULL END)
 ON CONFLICT (tenant_id, user_id) DO UPDATE
 SET updated_at = sys_user_accounts.updated_at
-RETURNING id, tenant_id, user_id, auth_provider, access_status, perm_version, mfa_enabled, password_hash, last_login_at
+RETURNING id, tenant_id, user_id, auth_provider, access_status, perm_version, mfa_enabled, password_hash, failed_login_count, locked_until, last_login_at
 `
 	var a UserAccount
 	if err := tx.QueryRow(ctx, q, tenantID, userID, accessStatus).Scan(
-		&a.ID, &a.TenantID, &a.UserID, &a.AuthProvider, &a.AccessStatus, &a.PermVersion, &a.MFAEnabled, &a.PasswordHash, &a.LastLoginAt,
+		&a.ID, &a.TenantID, &a.UserID, &a.AuthProvider, &a.AccessStatus, &a.PermVersion, &a.MFAEnabled, &a.PasswordHash, &a.FailedLoginCount, &a.LockedUntil, &a.LastLoginAt,
 	); err != nil {
 		return nil, fmt.Errorf("ensure user account: %w", err)
 	}
@@ -130,10 +130,26 @@ SET password_hash = EXCLUDED.password_hash,
 func (r *Repository) TouchLastLogin(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
 	_, err := tx.Exec(ctx, `
 UPDATE sys_user_accounts
-SET last_login_at = NOW(), failed_login_count = 0, updated_at = NOW()
+SET last_login_at = NOW(), failed_login_count = 0, locked_until = NULL, updated_at = NOW()
 WHERE tenant_id = $1 AND user_id = $2
 `, tenantID, userID)
 	return err
+}
+
+func (r *Repository) RecordFailedLogin(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) (int, error) {
+	var count int
+	err := tx.QueryRow(ctx, `
+UPDATE sys_user_accounts
+SET failed_login_count = failed_login_count + 1,
+    locked_until = CASE
+        WHEN failed_login_count + 1 >= 5 THEN NOW() + INTERVAL '15 minutes'
+        ELSE locked_until
+    END,
+    updated_at = NOW()
+WHERE tenant_id = $1 AND user_id = $2
+RETURNING failed_login_count
+`, tenantID, userID).Scan(&count)
+	return count, err
 }
 
 func (r *Repository) BumpPermVersion(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {

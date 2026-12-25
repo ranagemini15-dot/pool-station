@@ -420,7 +420,7 @@ fmt.Sprintf("Subject: %s", subject),
 body,
 }, "\r\n")
 
-addr := fmt.Sprintf("%s:%d", host, port)
+addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 
 var client *smtp.Client
@@ -624,7 +624,6 @@ h.dispatchWAIfEnabled(ctx, tenantID, cfg, "GPS_WATCHDOG_ALERT_10M", subjectPhone
 msgAdmin := fmt.Sprintf("ALERT GPS MATI >= %d MENIT\nBooking: %s\nUnit: %s\nPengemudi/Pemohon: %s\nStatus: Tercatat di aud_user_compliance_logs.", silenceMins, bookingCode, plateNumber, subjectName)
 h.dispatchTelegramAlertIfEnabled(ctx, tenantID, cfg, "GPS_WATCHDOG_ALERT_10M", msgAdmin)
 	h.createCRMEngineTicketIfEnabled(ctx, tenantID, cfg, "GPS_WATCHDOG_ALERT_10M", subjectPhone, fmt.Sprintf("[GA Alert] GPS Mati %dm — %s (%s)", silenceMins, plateNumber, bookingCode), msgAdmin)
-	h.createCRMEngineTicketIfEnabled(ctx, tenantID, cfg, "GPS_WATCHDOG_ALERT_10M", subjectPhone, fmt.Sprintf("[GA Alert] GPS Mati %dm — %s (%s)", silenceMins, plateNumber, bookingCode), msgAdmin)
 }
 
 func (h *Handler) NotifyKeyOverdueAlert(ctx context.Context, tenantID uuid.UUID, bookingCode, subjectPhone, subjectName, plateNumber string, overdueMins int) {
@@ -637,6 +636,5 @@ h.dispatchWAIfEnabled(ctx, tenantID, cfg, "KEY_RETURN_OVERDUE", subjectPhone, ms
 
 msgAdmin := fmt.Sprintf("ALERT KUNCI BELUM KEMBALI (%d menit pasca gerbang)\nBooking: %s | Unit: %s | Pengemudi: %s", overdueMins, bookingCode, plateNumber, subjectName)
 h.dispatchTelegramAlertIfEnabled(ctx, tenantID, cfg, "KEY_RETURN_OVERDUE", msgAdmin)
-	h.createCRMEngineTicketIfEnabled(ctx, tenantID, cfg, "KEY_RETURN_OVERDUE", subjectPhone, fmt.Sprintf("[GA Alert] Kunci Belum Kembali %dm — %s", overdueMins, plateNumber), msgAdmin)
 	h.createCRMEngineTicketIfEnabled(ctx, tenantID, cfg, "KEY_RETURN_OVERDUE", subjectPhone, fmt.Sprintf("[GA Alert] Kunci Belum Kembali %dm — %s", overdueMins, plateNumber), msgAdmin)
 }

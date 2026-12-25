@@ -20,10 +20,16 @@ import (
 	"pool-station/api/internal/pkg"
 )
 
+// EventDispatcher publishes outbound webhook events asynchronously.
+type EventDispatcher interface {
+	DispatchEvent(ctx context.Context, tenantID uuid.UUID, eventName string, payload map[string]any)
+}
+
 // Service implements business rules, On-Behalf bookings, 2-step approval, dispatch, and 3-way conflict detection.
 type Service struct {
-	pool *pgxpool.Pool
-	repo *Repository
+	pool       *pgxpool.Pool
+	repo       *Repository
+	dispatcher EventDispatcher
 }
 
 // NewService creates a new booking Service.
@@ -32,6 +38,22 @@ func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
 		pool: pool,
 		repo: repo,
 	}
+}
+
+// SetEventDispatcher attaches an outbound webhook dispatcher.
+func (s *Service) SetEventDispatcher(d EventDispatcher) {
+	s.dispatcher = d
+}
+
+func (s *Service) emitEvent(tenantID uuid.UUID, eventName string, payload map[string]any) {
+	if s.dispatcher == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.dispatcher.DispatchEvent(ctx, tenantID, eventName, payload)
+	}()
 }
 
 // CreateBooking validates rules (incl. On-Behalf RBAC & SIM check for SELF), enforces 3-way conflict checks,
@@ -582,6 +604,16 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 		return nil, err
 	}
 
+	s.emitEvent(meta.TenantID, "booking.created", map[string]any{
+		"booking_id":   created.ID,
+		"booking_code": created.BookingCode,
+		"vehicle_id":   created.VehicleID,
+		"requester_id": created.RequesterID,
+		"status":       created.Status,
+		"start_time":   created.StartTime,
+		"end_time":     created.EndTime,
+		"destination":  created.Destination,
+	})
 	return created, nil
 }
 
@@ -615,12 +647,27 @@ func (s *Service) ListBookings(ctx context.Context, filter ListBookingsFilter) (
 	filter.Page = page
 	filter.Limit = limit
 
+	startArg := 2
+	if filter.Status != "" {
+		startArg++
+	}
+	if filter.VehicleID != nil {
+		startArg++
+	}
+	if filter.From != nil {
+		startArg++
+	}
+	if filter.To != nil {
+		startArg++
+	}
+	scopeClause, scopeArgs := middleware.BookingScopeClause(meta, "b", "v", "u", startArg)
+
 	var (
 		results []Booking
 		total   int
 	)
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-		items, count, err := s.repo.ListBookings(ctx, tx, meta.TenantID, filter)
+		items, count, err := s.repo.ListBookings(ctx, tx, meta.TenantID, filter, scopeClause, scopeArgs)
 		if err != nil {
 			return err
 		}
@@ -640,6 +687,38 @@ func (s *Service) ListBookings(ctx context.Context, filter ListBookingsFilter) (
 			}
 			for i := range items {
 				annotateApprovalSteps(&items[i], grouped[items[i].ID])
+			}
+
+			// Batch-hydrate driver acknowledgement status & schedule lock flag (no N+1)
+			driverBookingIDs := make([]uuid.UUID, 0, len(items))
+			for i := range items {
+				if items[i].DriverMode == "INTERNAL_DRIVER" {
+					driverBookingIDs = append(driverBookingIDs, items[i].ID)
+				}
+			}
+			if len(driverBookingIDs) > 0 {
+				acks, ackErr := s.repo.ListDriverAcksByBookings(ctx, tx, meta.TenantID, driverBookingIDs)
+				if ackErr == nil {
+					for i := range items {
+						if ack, ok := acks[items[i].ID]; ok {
+							st := ack.AckStatus
+							items[i].DriverAckStatus = &st
+							items[i].DriverAckAt = ack.ConfirmedAt
+							if st == "CONFIRMED" {
+								items[i].IsScheduleLocked = true
+							}
+						}
+						if items[i].Status == "CHECKED_OUT" {
+							items[i].IsScheduleLocked = true
+						}
+					}
+				}
+			} else {
+				for i := range items {
+					if items[i].Status == "CHECKED_OUT" {
+						items[i].IsScheduleLocked = true
+					}
+				}
 			}
 		}
 
@@ -904,6 +983,23 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 		return nil, err
 	}
 
+	if resp != nil && resp.Booking != nil {
+		eventName := ""
+		switch resp.Booking.Status {
+		case "APPROVED":
+			eventName = "booking.approved"
+		case "REJECTED":
+			eventName = "booking.rejected"
+		}
+		if eventName != "" {
+			s.emitEvent(meta.TenantID, eventName, map[string]any{
+				"booking_id":   resp.Booking.ID,
+				"booking_code": resp.Booking.BookingCode,
+				"vehicle_id":   resp.Booking.VehicleID,
+				"status":       resp.Booking.Status,
+			})
+		}
+	}
 	return resp, nil
 }
 
@@ -1298,6 +1394,12 @@ func (s *Service) CancelBooking(ctx context.Context, bookingID uuid.UUID, req Ca
 		return nil, err
 	}
 
+	s.emitEvent(meta.TenantID, "booking.cancelled", map[string]any{
+		"booking_id":   updated.ID,
+		"booking_code": updated.BookingCode,
+		"vehicle_id":   updated.VehicleID,
+		"status":       updated.Status,
+	})
 	return updated, nil
 }
 
@@ -1424,6 +1526,234 @@ func (s *Service) ReassignVehicle(ctx context.Context, bookingID uuid.UUID, req 
 	}
 
 	return resp, nil
+}
+
+// RescheduleBooking moves or resizes a booking schedule (and optionally swaps vehicle for GA/Admin)
+// with full 3-way conflict validation, exclusion constraint mapping, audit log, and event emission.
+func (s *Service) RescheduleBooking(ctx context.Context, bookingID uuid.UUID, req RescheduleBookingRequest) (*Booking, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Header X-User-ID wajib diisi")
+	}
+	if req.StartTime.IsZero() || req.EndTime.IsZero() || !req.EndTime.After(req.StartTime) {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "end_time harus lebih besar dari start_time")
+	}
+	if req.EndTime.Sub(req.StartTime) < 15*time.Minute {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "Durasi booking minimal 15 menit")
+	}
+
+	var updated *Booking
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		before, err := s.repo.GetBookingForUpdate(ctx, tx, meta.TenantID, bookingID)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pkg.NewAppError(http.StatusNotFound, "BOOKING_NOT_FOUND", "Booking tidak ditemukan")
+		}
+
+		isAdmin := middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA")
+		isOwner := before.RequesterID == *meta.UserID
+		changingVehicle := req.VehicleID != nil && *req.VehicleID != uuid.Nil && *req.VehicleID != before.VehicleID
+
+		if !isAdmin {
+			if !isOwner || before.Status != "PENDING_APPROVAL" || changingVehicle {
+				return pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Anda hanya dapat menjadwal ulang pengajuan sendiri yang masih PENDING_APPROVAL tanpa mengganti kendaraan")
+			}
+		}
+
+		switch before.Status {
+		case "PENDING_APPROVAL", "APPROVED", "CHECKED_OUT":
+		default:
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"INVALID_BOOKING_STATUS",
+				fmt.Sprintf("Booking berstatus %s tidak dapat dijadwal ulang", before.Status),
+			)
+		}
+
+		// Protect schedules already confirmed by the assigned internal driver.
+		if before.DriverMode == "INTERNAL_DRIVER" && before.Status == "APPROVED" {
+			if ack, ackErr := s.repo.GetBookingDriverAck(ctx, tx, meta.TenantID, bookingID); ackErr == nil && ack != nil && ack.AckStatus == "CONFIRMED" {
+				if !isAdmin {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"SCHEDULE_LOCKED",
+						"Booking sudah dikonfirmasi & terkunci oleh supir (status Terjadwalkan).",
+					)
+				}
+				if isBlankPtr(req.Reason) {
+					return pkg.NewAppError(
+						http.StatusConflict,
+						"SCHEDULE_LOCKED",
+						"Booking sudah dikonfirmasi & terkunci oleh supir. Sertakan alasan override GA jika ingin menjadwal ulang.",
+					)
+				}
+			}
+		}
+
+		effectiveStart := req.StartTime
+		targetVehicleID := before.VehicleID
+		if changingVehicle {
+			targetVehicleID = *req.VehicleID
+		}
+
+		if before.Status == "CHECKED_OUT" {
+			if changingVehicle {
+				return pkg.NewAppError(http.StatusConflict, "CHECKED_OUT_EXTEND_ONLY", "Booking yang sedang berjalan (CHECKED_OUT) tidak dapat dipindahkan ke kendaraan lain")
+			}
+			diff := req.StartTime.Sub(before.StartTime)
+			if diff < -time.Minute || diff > time.Minute {
+				return pkg.NewAppError(http.StatusConflict, "CHECKED_OUT_EXTEND_ONLY", "Booking yang sedang berjalan (CHECKED_OUT) hanya dapat diubah waktu kembalinya")
+			}
+			effectiveStart = before.StartTime
+		}
+
+		if !req.EndTime.After(effectiveStart) || req.EndTime.Sub(effectiveStart) < 15*time.Minute {
+			return pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "Waktu selesai minimal 15 menit setelah waktu mulai")
+		}
+
+		policy, err := s.repo.GetTenantPolicy(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+		blockedEnd := req.EndTime.Add(time.Duration(policy.DefaultBufferMinutes) * time.Minute)
+
+		if changingVehicle {
+			newVehicle, err := s.repo.GetVehicle(ctx, tx, meta.TenantID, targetVehicleID)
+			if err != nil {
+				return err
+			}
+			if newVehicle == nil {
+				return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tujuan tidak ditemukan pada tenant ini")
+			}
+			if err := validateVehicleEligibility(newVehicle, policy, before.TripPurpose, before.DriverMode); err != nil {
+				return err
+			}
+		}
+
+		if before.DriverMode == "SELF" {
+			requester, err := s.repo.GetUser(ctx, tx, meta.TenantID, before.RequesterID)
+			if err != nil {
+				return err
+			}
+			if requester != nil {
+				if err := validateRequesterSIM(requester, req.EndTime); err != nil {
+					return err
+				}
+			}
+		}
+
+		woConflict, err := s.repo.HasWorkOrderConflict(ctx, tx, meta.TenantID, targetVehicleID, effectiveStart, blockedEnd)
+		if err != nil {
+			return err
+		}
+		if woConflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_MAINTENANCE",
+				"Kendaraan sedang terjadwal maintenance/work order pada rentang waktu tujuan",
+			)
+		}
+
+		vehicleConflict, err := s.repo.HasActiveVehicleBookingConflict(ctx, tx, meta.TenantID, targetVehicleID, effectiveStart, blockedEnd, &bookingID)
+		if err != nil {
+			return err
+		}
+		if vehicleConflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_VEHICLE",
+				fmt.Sprintf("Kendaraan sudah memiliki booking aktif yang bentrok pada rentang waktu tujuan (termasuk buffer %d menit)", policy.DefaultBufferMinutes),
+			)
+		}
+
+		if before.DriverMode == "INTERNAL_DRIVER" && before.InternalDriverID != nil {
+			_, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, *before.InternalDriverID, effectiveStart, req.EndTime)
+			if err != nil {
+				return err
+			}
+			if hasAbsence {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"BOOKING_CONFLICT_DRIVER_SCHEDULE",
+					"Supir internal pada booking ini sedang tidak masuk (CUTI/SAKIT/IZIN/ALPA) pada rentang waktu tujuan",
+				)
+			}
+			driverConflict, err := s.repo.HasActiveDriverBookingConflict(ctx, tx, meta.TenantID, *before.InternalDriverID, effectiveStart, blockedEnd, &bookingID)
+			if err != nil {
+				return err
+			}
+			if driverConflict {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"BOOKING_CONFLICT_DRIVER",
+					fmt.Sprintf("Supir internal sudah memiliki booking atau penugasan lain yang bentrok pada rentang waktu tujuan (termasuk buffer %d menit)", policy.DefaultBufferMinutes),
+				)
+			}
+		}
+
+		after, err := s.repo.UpdateBookingSchedule(ctx, tx, meta.TenantID, bookingID, targetVehicleID, effectiveStart, req.EndTime, blockedEnd)
+		if err != nil {
+			return mapPgError(err)
+		}
+
+		auditReason := ""
+		if req.Reason != nil {
+			auditReason = strings.TrimSpace(*req.Reason)
+		}
+		if auditReason == "" {
+			if changingVehicle {
+				auditReason = fmt.Sprintf("Reschedule & pindah unit via papan jadwal (%s - %s)", effectiveStart.Format("02/01 15:04"), req.EndTime.Format("02/01 15:04"))
+			} else {
+				auditReason = fmt.Sprintf("Reschedule jadwal via papan jadwal (%s - %s)", effectiveStart.Format("02/01 15:04"), req.EndTime.Format("02/01 15:04"))
+			}
+		}
+
+		if changingVehicle {
+			if _, err := s.repo.InsertVehicleHistory(ctx, tx, meta.TenantID, bookingID, before.VehicleID, targetVehicleID, auditReason, *meta.UserID); err != nil {
+				return err
+			}
+		}
+
+		if err := s.hydrateBookingApprovals(ctx, tx, after); err != nil {
+			return err
+		}
+
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+			ctx,
+			"bkg",
+			"BOOKING_RESCHEDULED",
+			"bkg_bookings",
+			after.ID.String(),
+			before,
+			after,
+			auditReason,
+		)); err != nil {
+			return err
+		}
+
+		updated = after
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if updated != nil {
+		s.emitEvent(meta.TenantID, "booking.rescheduled", map[string]any{
+			"booking_id":   updated.ID,
+			"booking_code": updated.BookingCode,
+			"vehicle_id":   updated.VehicleID,
+			"start_time":   updated.StartTime,
+			"end_time":     updated.EndTime,
+			"status":       updated.Status,
+		})
+	}
+	return updated, nil
 }
 
 func (s *Service) validateFinalApprovalReadiness(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, b *Booking) error {

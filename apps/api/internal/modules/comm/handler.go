@@ -2,6 +2,7 @@ package comm
 
 import (
 "context"
+"crypto/subtle"
 "database/sql"
 "encoding/json"
 "errors"
@@ -14,6 +15,8 @@ import (
 "github.com/google/uuid"
 "github.com/jackc/pgx/v5"
 "github.com/jackc/pgx/v5/pgxpool"
+
+"pool-station/api/internal/middleware"
 )
 
 type Handler struct {
@@ -35,12 +38,12 @@ r.Post(p+"/webhooks/waha", h.HandleInboundWebhook)
 }
 
 func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
-r.Get("/comm/settings", h.GetSettings)
-r.Put("/comm/settings", h.SaveSettings)
-r.Post("/comm/test-email", h.TestEmail)
-r.Post("/comm/test-whatsapp", h.TestWhatsApp)
-r.Post("/comm/test-telegram", h.TestTelegram)
-r.Get("/comm/logs", h.ListDeliveryLogs)
+r.With(middleware.RequireAnyPermission("integration:view", "master:view")).Get("/comm/settings", h.GetSettings)
+r.With(middleware.RequireAnyPermission("integration:manage", "master:manage")).Put("/comm/settings", h.SaveSettings)
+r.With(middleware.RequireAnyPermission("integration:manage", "master:manage")).Post("/comm/test-email", h.TestEmail)
+r.With(middleware.RequireAnyPermission("integration:manage", "master:manage")).Post("/comm/test-whatsapp", h.TestWhatsApp)
+r.With(middleware.RequireAnyPermission("integration:manage", "master:manage")).Post("/comm/test-telegram", h.TestTelegram)
+r.With(middleware.RequireAnyPermission("integration:view", "master:view")).Get("/comm/logs", h.ListDeliveryLogs)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -76,6 +79,9 @@ return tx.Commit(ctx)
 }
 
 func (h *Handler) resolveTenant(ctx context.Context, r *http.Request) (uuid.UUID, error) {
+if meta, ok := middleware.GetRequestMeta(ctx); ok && meta.TenantID != uuid.Nil {
+return meta.TenantID, nil
+}
 if id, err := uuid.Parse(strings.TrimSpace(r.Header.Get("X-Tenant-ID"))); err == nil {
 return id, nil
 }
@@ -85,6 +91,32 @@ return id, err
 }
 
 func actorFromReq(r *http.Request) (*uuid.UUID, string, string) {
+if meta, ok := middleware.GetRequestMeta(r.Context()); ok {
+var uid *uuid.UUID
+if meta.UserID != nil && *meta.UserID != uuid.Nil {
+copyID := *meta.UserID
+uid = &copyID
+}
+role := strings.ToUpper(strings.TrimSpace(meta.UserRole))
+for _, rc := range meta.Roles {
+up := strings.ToUpper(strings.TrimSpace(rc))
+if up == "SUPER_ADMIN" {
+role = "SUPER_ADMIN"
+break
+}
+if up == "ADMIN_GA" && role != "SUPER_ADMIN" {
+role = "ADMIN_GA"
+}
+}
+if role == "" {
+role = "USER"
+}
+platform := strings.ToUpper(strings.TrimSpace(meta.Platform))
+if platform == "" {
+platform = "WEB"
+}
+return uid, role, platform
+}
 var uid *uuid.UUID
 if parsed, err := uuid.Parse(strings.TrimSpace(r.Header.Get("X-User-ID"))); err == nil {
 uid = &parsed
@@ -98,6 +130,25 @@ if platform == "" {
 platform = "WEB"
 }
 return uid, role, platform
+}
+
+func verifyInboundWebhookAuth(r *http.Request, cfg SettingsRecord) bool {
+expected := strings.TrimSpace(cfg.WaAPIToken)
+if expected == "" {
+return true
+}
+for _, cand := range []string{
+r.Header.Get("X-Webhook-Secret"),
+r.Header.Get("X-API-Key"),
+r.Header.Get("X-Number-Key"),
+strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer "),
+} {
+trimmed := strings.TrimSpace(cand)
+if trimmed != "" && subtle.ConstantTimeCompare([]byte(trimmed), []byte(expected)) == 1 {
+return true
+}
+}
+return false
 }
 
 func (h *Handler) loadSettings(ctx context.Context, tenantID uuid.UUID) (SettingsRecord, error) {
@@ -677,6 +728,10 @@ if err != nil || !cfg.WaBotEnabled {
 writeOK(w, http.StatusOK, "WA Bot sedang nonaktif.", map[string]any{"bot_enabled": false})
 return
 }
+if !verifyInboundWebhookAuth(r, cfg) {
+writeErr(w, http.StatusUnauthorized, "WEBHOOK_UNAUTHORIZED", "Kredensial webhook tidak valid.")
+return
+}
 
 senderRaw := strings.Split(fromJid, "@")[0]
 sender62 := NormalizeWADigits(senderRaw)
@@ -761,6 +816,10 @@ ctx := r.Context()
 tenantID, err := h.resolveTenant(ctx, r)
 if err != nil {
 writeErr(w, http.StatusNotFound, "TENANT_NOT_FOUND", "Tenant tidak ditemukan.")
+return
+}
+if cfg, cfgErr := h.loadSettings(ctx, tenantID); cfgErr == nil && !verifyInboundWebhookAuth(r, cfg) {
+writeErr(w, http.StatusUnauthorized, "WEBHOOK_UNAUTHORIZED", "Kredensial webhook konfirmasi waiver tidak valid.")
 return
 }
 

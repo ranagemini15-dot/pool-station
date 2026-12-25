@@ -44,6 +44,7 @@ import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { ActionQueueCard } from "@/components/domain/ActionQueueCard";
+import { ApprovalSopRiskPanel } from "@/components/domain/ApprovalSopRiskPanel";
 import { DriverAvailabilityPill } from "@/components/domain/DriverAvailabilityPill";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 import { SwapVehicleModal } from "@/components/domain/SwapVehicleModal";
@@ -490,6 +491,8 @@ function ApprovalsContent() {
           </span>
         </div>
       )}
+
+      <ApprovalSopRiskPanel />
 
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">

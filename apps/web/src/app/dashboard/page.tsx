@@ -10,6 +10,7 @@ import {
   CarFront,
   CheckCircle2,
   Clock,
+  Gavel,
   MapPinOff,
   Maximize2,
   Plus,
@@ -20,6 +21,7 @@ import {
 import {
   ApiClientError,
   getBookings,
+  getDriverAppeals,
   getGeofenceAlerts,
   getIssues,
   getVehicleDocuments,
@@ -49,7 +51,7 @@ import {
   EntityHeroBanner,
   type EntityStackedAction,
 } from "@/components/domain/EntityHeroBanner";
-import { useRole } from "@/components/domain/RoleContext";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
 
 function daysUntil(dateStr: string): number {
@@ -58,7 +60,7 @@ function daysUntil(dateStr: string): number {
   return Math.ceil((target - today) / 86400000);
 }
 
-export default function DashboardPage() {
+function DashboardContent() {
   const router = useRouter();
   const { activePoolId, pools, can } = useRole();
 
@@ -68,6 +70,7 @@ export default function DashboardPage() {
   const [issues, setIssues] = React.useState<Issue[]>([]);
   const [alerts, setAlerts] = React.useState<GeofenceAlert[]>([]);
   const [dueDocs, setDueDocs] = React.useState<Array<VehicleDocument & { plate: string }>>([]);
+  const [pendingAppeals, setPendingAppeals] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [bookingOpen, setBookingOpen] = React.useState(false);
@@ -77,18 +80,22 @@ export default function DashboardPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [vehRes, bkgRes, woRes, geoAlerts, issRes] = await Promise.all([
+      const [vehRes, bkgRes, woRes, geoAlerts, issRes, appealRes] = await Promise.all([
         getVehicles({ pool_id: activePoolId || undefined, limit: 100 }),
         getBookings({ limit: 50 }),
         getWorkOrders({ limit: 50 }),
         getGeofenceAlerts().catch(() => []),
         getIssues({ status: "OPEN", limit: 20 }).catch(() => ({ items: [] as Issue[] })),
+        can("view:drivers")
+          ? getDriverAppeals("APPEALED").catch(() => ({ pending_count: 0, total: 0, items: [] }))
+          : Promise.resolve({ pending_count: 0, total: 0, items: [] }),
       ]);
       setVehicles(vehRes.items);
       setBookings(bkgRes.items);
       setWorkOrders(woRes.items);
       setAlerts(geoAlerts);
       setIssues(issRes.items);
+      setPendingAppeals(appealRes.pending_count ?? 0);
 
       const docArrays = await Promise.all(
         vehRes.items.slice(0, 20).map((v) =>
@@ -111,7 +118,7 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activePoolId]);
+  }, [activePoolId, can]);
 
   React.useEffect(() => {
     loadData();
@@ -284,11 +291,37 @@ export default function DashboardPage() {
                 <span>
                   Geofence: <strong className="text-foreground">{alerts.length}</strong>
                 </span>
+                {pendingAppeals > 0 && (
+                  <Link
+                    href="/drivers/schedule?tab=appeals"
+                    className="inline-flex items-center gap-1 font-semibold text-status-maintenance hover:underline"
+                  >
+                    <Gavel className="h-3 w-3" />
+                    Banding Supir: {pendingAppeals}
+                  </Link>
+                )}
               </div>
             </div>
           </>
         }
       />
+
+      {pendingAppeals > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-maintenance/40 bg-status-maintenance-soft px-4 py-3 text-xs text-status-maintenance">
+          <div className="flex items-center gap-2 font-semibold">
+            <Gavel className="h-4 w-4 shrink-0" />
+            <span>
+              Terdapat {pendingAppeals} banding penolakan penugasan supir yang menunggu review Admin GA.
+            </span>
+          </div>
+          <Link
+            href="/drivers/schedule?tab=appeals"
+            className="font-semibold underline hover:opacity-80"
+          >
+            Tinjau &amp; Proses Banding →
+          </Link>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-xl border border-status-overdue/30 bg-status-overdue-soft px-4 py-3 text-sm text-status-overdue">
@@ -608,5 +641,13 @@ export default function DashboardPage() {
         onSuccess={loadData}
       />
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <RouteGuard permission="view:dashboard">
+      <DashboardContent />
+    </RouteGuard>
   );
 }

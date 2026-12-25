@@ -47,9 +47,9 @@ import {
   EntityHeroBanner,
   type EntityStackedAction,
 } from "@/components/domain/EntityHeroBanner";
-import { useRole } from "@/components/domain/RoleContext";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
-export default function RbacSettingsPage() {
+function RbacSettingsContent() {
   const {
     authUser,
     persona,
@@ -757,5 +757,13 @@ export default function RbacSettingsPage() {
         )}
       </DrawerModal>
     </div>
+  );
+}
+
+export default function RbacSettingsPage() {
+  return (
+    <RouteGuard permission="view:settings_users">
+      <RbacSettingsContent />
+    </RouteGuard>
   );
 }

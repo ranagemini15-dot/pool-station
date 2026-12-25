@@ -116,7 +116,14 @@ func (s *Service) Login(ctx context.Context, tenantHint *uuid.UUID, ipAddr, user
 		if account.AccessStatus != "ACTIVE" {
 			return pkg.NewAppError(http.StatusForbidden, "ACCOUNT_"+account.AccessStatus, "Status akses akun tidak mengizinkan login")
 		}
+		if account.LockedUntil != nil && account.LockedUntil.After(time.Now().UTC()) {
+			return pkg.NewAppError(http.StatusLocked, "ACCOUNT_LOCKED", "Akun terkunci sementara karena terlalu banyak percobaan gagal. Silakan coba lagi dalam beberapa menit.")
+		}
 		if !verifyAccountPassword(account, user, req.Password) {
+			failedCount, _ := s.repo.RecordFailedLogin(ctx, tx, tenantID, user.ID)
+			if failedCount >= 5 {
+				return pkg.NewAppError(http.StatusLocked, "ACCOUNT_LOCKED", "Terlalu banyak percobaan gagal. Akun dikunci selama 15 menit.")
+			}
 			if account.PasswordHash == nil || strings.TrimSpace(*account.PasswordHash) == "" {
 				return pkg.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Password salah. Untuk login pertama kali gunakan NIK Anda atau password awal poolstation123.")
 			}

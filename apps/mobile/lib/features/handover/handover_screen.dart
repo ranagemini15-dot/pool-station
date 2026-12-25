@@ -6,6 +6,7 @@ import '../../core/models/document_verify_model.dart';
 import '../../core/models/models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
+import '../../core/services/handover_offline_queue.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_confirm_dialog.dart';
@@ -30,6 +31,8 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   bool _submitting = false;
   String? _errorMsg;
   int _offlineQueueCount = 0;
+  bool _flushingQueue = false;
+  DateTime _inspectionStartedAt = DateTime.now();
 
   List<BookingModel> _bookings = const [];
   List<VehicleModel> _vehicles = const [];
@@ -48,7 +51,40 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   @override
   void initState() {
     super.initState();
+    _loadOfflineQueueCount();
     _loadData();
+  }
+
+  Future<void> _loadOfflineQueueCount() async {
+    final items = await HandoverOfflineQueue.loadAll();
+    if (!mounted) return;
+    setState(() => _offlineQueueCount = items.length);
+  }
+
+  Future<void> _flushOfflineQueue() async {
+    if (_flushingQueue) return;
+    setState(() => _flushingQueue = true);
+    try {
+      final res = await HandoverOfflineQueue.flushAll(
+        ref.read(poolStationApiProvider),
+      );
+      if (!mounted) return;
+      setState(() => _offlineQueueCount = res.remaining);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor:
+              res.remaining == 0 ? AppTokens.available : AppTokens.dueSoon,
+          content: Text(
+            res.remaining == 0
+                ? '${res.synced} form offline berhasil dikirim.'
+                : '${res.synced} terkirim, ${res.remaining} masih menunggu sinyal.',
+          ),
+        ),
+      );
+      if (res.synced > 0) await _loadData();
+    } finally {
+      if (mounted) setState(() => _flushingQueue = false);
+    }
   }
 
   @override
@@ -167,8 +203,10 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       setState(() {
         _templates = list;
         _checklistState.clear();
+        _inspectionStartedAt = DateTime.now();
+        // Anti-pencil-whipping: item wajib diverifikasi eksplisit oleh petugas/pengemudi.
         for (final t in list) {
-          _checklistState[t.itemCode] = true;
+          _checklistState[t.itemCode] = false;
         }
       });
     } catch (_) {
@@ -204,6 +242,18 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       return;
     }
 
+    final durationSec = DateTime.now()
+        .difference(_inspectionStartedAt)
+        .inSeconds
+        .clamp(0, 86400);
+    if (_templates.isNotEmpty && durationSec < 5) {
+      setState(
+        () => _errorMsg =
+            'Mohon lakukan inspeksi fisik kendaraan minimal 5 detik sebelum menyimpan.',
+      );
+      return;
+    }
+
     final lat = double.tryParse(_latCtrl.text.trim());
     final lon = double.tryParse(_lonCtrl.text.trim());
     final payload = HandoverPayload(
@@ -217,6 +267,9 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
           ? GpsPointPayload(latitude: lat, longitude: lon)
           : null,
       notes: _notesCtrl.text.trim(),
+      inspectionDurationSec: durationSec,
+      clientSubmittedAt: DateTime.now().toUtc().toIso8601String(),
+      offlineQueued: false,
     );
 
     setState(() => _submitting = true);
@@ -242,10 +295,16 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isNetworkError) {
+        final totalQueued = await HandoverOfflineQueue.enqueue(
+          bookingId: _selectedBookingId!,
+          mode: _mode,
+          payload: payload,
+        );
+        if (!mounted) return;
         setState(() {
-          _offlineQueueCount += 1;
+          _offlineQueueCount = totalQueued;
           _errorMsg =
-              'Sinyal lemah/offline. Data disimpan ke antrean lokal sementara ($_offlineQueueCount item).';
+              'Sinyal lemah/offline. Data disimpan permanen ke antrean lokal ($totalQueued item).';
         });
       } else {
         setState(() => _errorMsg = e.toString());
@@ -346,13 +405,30 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                         color: AppTokens.dueSoon.withValues(alpha: 0.35),
                       ),
                     ),
-                    child: Text(
-                      'Antrean Offline: $_offlineQueueCount form menunggu sinkronisasi.',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppTokens.dueSoon,
-                      ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Antrean Offline: $_offlineQueueCount form tersimpan lokal.',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTokens.dueSoon,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _flushingQueue ? null : _flushOfflineQueue,
+                          child: Text(
+                            _flushingQueue ? 'Mengirim...' : 'Kirim Sekarang',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppTokens.primary,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
 

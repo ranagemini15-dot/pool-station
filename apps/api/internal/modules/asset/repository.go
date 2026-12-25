@@ -780,7 +780,8 @@ WHERE tenant_id = $1 AND id = $2
 // GetActiveERPConnector resolves an enabled ERP connector from sys_integration_connectors if configured.
 func (r *Repository) GetActiveERPConnector(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (*ERPConnectorConfig, error) {
 	const q = `
-SELECT id, COALESCE(base_url, ''), COALESCE(auth_type, 'NONE'), config_json, secrets_encrypted
+SELECT id, COALESCE(base_url, ''), COALESCE(auth_type, 'NONE'),
+       endpoints_json, field_mapping_json, auth_config_encrypted
 FROM sys_integration_connectors
 WHERE tenant_id = $1
   AND is_active = TRUE
@@ -789,18 +790,40 @@ ORDER BY updated_at DESC
 LIMIT 1
 `
 	var (
-		cfg       ERPConnectorConfig
-		rawConfig []byte
+		cfg          ERPConnectorConfig
+		rawEndpoints []byte
+		rawMapping   []byte
 	)
-	if err := tx.QueryRow(ctx, q, tenantID).Scan(&cfg.ConnectorID, &cfg.BaseURL, &cfg.AuthType, &rawConfig, &cfg.SecretsEnc); err != nil {
+	if err := tx.QueryRow(ctx, q, tenantID).Scan(
+		&cfg.ConnectorID,
+		&cfg.BaseURL,
+		&cfg.AuthType,
+		&rawEndpoints,
+		&rawMapping,
+		&cfg.SecretsEnc,
+	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
 	cfg.ConfigJSON = map[string]any{}
-	if len(rawConfig) > 0 {
-		_ = json.Unmarshal(rawConfig, &cfg.ConfigJSON)
+	if len(rawEndpoints) > 0 {
+		var ep map[string]any
+		if json.Unmarshal(rawEndpoints, &ep) == nil && len(ep) > 0 {
+			cfg.ConfigJSON["endpoints"] = ep
+			for _, k := range []string{"headers", "api_key_header"} {
+				if v, ok := ep[k]; ok {
+					cfg.ConfigJSON[k] = v
+				}
+			}
+		}
+	}
+	if len(rawMapping) > 0 {
+		var fm map[string]any
+		if json.Unmarshal(rawMapping, &fm) == nil && len(fm) > 0 {
+			cfg.ConfigJSON["field_mapping"] = fm
+		}
 	}
 	return &cfg, nil
 }

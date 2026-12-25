@@ -18,15 +18,37 @@ import (
 	"pool-station/api/internal/pkg"
 )
 
+// EventDispatcher publishes outbound webhook events asynchronously.
+type EventDispatcher interface {
+	DispatchEvent(ctx context.Context, tenantID uuid.UUID, eventName string, payload map[string]any)
+}
+
 // Service implements operational workflows: handovers, expenses, work orders, incidents, and traffic fines.
 type Service struct {
-	pool *pgxpool.Pool
-	repo *Repository
+	pool       *pgxpool.Pool
+	repo       *Repository
+	dispatcher EventDispatcher
 }
 
 // NewService creates a new ops Service.
 func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
 	return &Service{pool: pool, repo: repo}
+}
+
+// SetEventDispatcher attaches an outbound webhook dispatcher.
+func (s *Service) SetEventDispatcher(d EventDispatcher) {
+	s.dispatcher = d
+}
+
+func (s *Service) emitEvent(tenantID uuid.UUID, eventName string, payload map[string]any) {
+	if s.dispatcher == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.dispatcher.DispatchEvent(ctx, tenantID, eventName, payload)
+	}()
 }
 
 func (s *Service) ListInspectionTemplates(ctx context.Context, vehicleCategory string, includeInactive bool) ([]InspectionTemplate, error) {
@@ -238,6 +260,11 @@ func (s *Service) CheckOut(ctx context.Context, bookingID uuid.UUID, req Handove
 	if err != nil {
 		return nil, err
 	}
+	s.emitEvent(meta.TenantID, "vehicle.checked_out", map[string]any{
+		"booking_id":  bookingID,
+		"handover_id": created.ID,
+		"odometer_km": req.OdometerKM,
+	})
 	return created, nil
 }
 
@@ -339,6 +366,11 @@ func (s *Service) CheckIn(ctx context.Context, bookingID uuid.UUID, req Handover
 	if err != nil {
 		return nil, err
 	}
+	s.emitEvent(meta.TenantID, "vehicle.checked_in", map[string]any{
+		"booking_id":  bookingID,
+		"handover_id": created.ID,
+		"odometer_km": req.OdometerKM,
+	})
 	return created, nil
 }
 
@@ -485,6 +517,12 @@ func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderReques
 	if err != nil {
 		return nil, err
 	}
+	s.emitEvent(meta.TenantID, "work_order.created", map[string]any{
+		"work_order_id": created.ID,
+		"vehicle_id":    created.VehicleID,
+		"order_type":    created.OrderType,
+		"issue_summary": created.IssueSummary,
+	})
 	return created, nil
 }
 

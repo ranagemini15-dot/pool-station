@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Bell,
+  BookOpen,
   Boxes,
   Building2,
   CalendarClock,
@@ -15,11 +16,13 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  CircleDot,
   ClipboardCheck,
   Cloud,
   CloudOff,
   CreditCard,
   Database,
+  FileScan,
   Fuel,
   HelpCircle,
   Home,
@@ -44,6 +47,7 @@ import {
   Webhook as WebhookIcon,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import {
   getBookings,
@@ -61,6 +65,7 @@ import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { BookingCreateDialog } from "./BookingCreateDialog";
+import { ContextualHelpDrawer } from "./ContextualHelpDrawer";
 import { RoleProvider, useRole } from "./RoleContext";
 
 interface NavItem {
@@ -101,6 +106,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
       { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
+      { href: "/tires", label: "Ban, Garansi & Lifecycle", icon: CircleDot, permission: "view:fleet" },
       { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
     ],
   },
@@ -109,6 +115,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { href: "/issues", label: "Issue Triage", icon: AlertTriangle, permission: "view:issues" },
       { href: "/maintenance", label: "Work Orders & PM", icon: Wrench, permission: "view:maintenance" },
+      { href: "/parts", label: "Suku Cadang & PO", icon: Boxes, permission: "view:maintenance" },
       { href: "/incidents", label: "Insiden & E-TLE", icon: Shield, permission: "view:incidents" },
     ],
   },
@@ -117,6 +124,8 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { href: "/fuel", label: "BBM & E-Toll", icon: Fuel, permission: "view:fuel" },
       { href: "/expenses", label: "Biaya & TCO", icon: ReceiptText, permission: "view:expenses" },
+      { href: "/smart-uploads", label: "Smart Uploads (OCR)", icon: FileScan, permission: "view:expenses" },
+      { href: "/reports", label: "Laporan & Analitik", icon: PieChart, permission: "view:expenses" },
     ],
   },
   {
@@ -133,6 +142,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     title: "Sistem & Integrasi",
     items: [
       { href: "/settings/users", label: "User, Scopes & Kiosk", icon: UserCog, permission: "view:settings_users" },
+      { href: "/settings/automations", label: "Workflow Automations", icon: Zap, permission: "view:settings_integrations" },
       { href: "/settings/integrations", label: "Integration Hub", icon: PlugZap, permission: "view:settings_integrations" },
       { href: "/settings/webhooks", label: "Webhooks", icon: WebhookIcon, permission: "view:settings_webhooks" },
       { href: "/settings/custom-fields", label: "Custom Fields", icon: SlidersHorizontal, permission: "view:settings_custom_fields" },
@@ -166,6 +176,7 @@ const RAIL_SLOTS: RailSlot[] = [
     items: [
       { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
       { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
+      { href: "/tires", label: "Ban, Garansi & Lifecycle", icon: CircleDot, permission: "view:fleet" },
       { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
       { href: "/map", label: "Live Fleet Map", icon: MapPin, permission: "view:map" },
     ],
@@ -196,6 +207,7 @@ const RAIL_SLOTS: RailSlot[] = [
     items: [
       { href: "/issues", label: "Issue Triage", icon: AlertTriangle, permission: "view:issues" },
       { href: "/maintenance", label: "Work Orders & PM", icon: Wrench, permission: "view:maintenance" },
+      { href: "/parts", label: "Suku Cadang & PO", icon: Boxes, permission: "view:maintenance" },
       { href: "/incidents", label: "Insiden & E-TLE", icon: Shield, permission: "view:incidents" },
     ],
   },
@@ -206,6 +218,8 @@ const RAIL_SLOTS: RailSlot[] = [
     items: [
       { href: "/fuel", label: "BBM & E-Toll", icon: Fuel, permission: "view:fuel" },
       { href: "/expenses", label: "Biaya & TCO", icon: ReceiptText, permission: "view:expenses" },
+      { href: "/smart-uploads", label: "Smart Uploads (OCR)", icon: FileScan, permission: "view:expenses" },
+      { href: "/reports", label: "Laporan & Analitik", icon: PieChart, permission: "view:expenses" },
     ],
   },
   {
@@ -233,6 +247,7 @@ const RAIL_SLOTS: RailSlot[] = [
     icon: SlidersHorizontal,
     items: [
       { href: "/settings/users", label: "User, Scopes & Kiosk", icon: UserCog, permission: "view:settings_users" },
+      { href: "/settings/automations", label: "Workflow Automations", icon: Zap, permission: "view:settings_integrations" },
       { href: "/settings/integrations", label: "Integration Hub", icon: PlugZap, permission: "view:settings_integrations" },
       { href: "/settings/webhooks", label: "Webhooks", icon: WebhookIcon, permission: "view:settings_webhooks" },
       { href: "/settings/custom-fields", label: "Custom Fields", icon: SlidersHorizontal, permission: "view:settings_custom_fields" },
@@ -250,24 +265,30 @@ const BREADCRUMB_MAP: Record<string, string[]> = {
   "/drivers/schedule": ["Motor Pool", "Jadwal Supir HRIS"],
   "/assets": ["Armada & Aset", "Asset Register (EAM) & Opname"],
   "/fleet": ["Armada & Aset", "Kendaraan, Dokumen & Kartu"],
+  "/tires": ["Armada & Aset", "Ban, Garansi & Lifecycle"],
   "/master/fleet": ["Armada & Aset", "Master Armada & Rental"],
   "/vendors": ["Armada & Aset", "Vendor Rental & Bengkel"],
   "/issues": ["Perawatan & Insiden", "Issue Triage"],
   "/maintenance": ["Perawatan & Insiden", "Work Orders & PM"],
+  "/parts": ["Perawatan & Insiden", "Suku Cadang & PO"],
   "/incidents": ["Perawatan & Insiden", "Insiden & E-TLE"],
   "/fuel": ["BBM & Biaya", "Log BBM & Kartu E-Toll"],
   "/expenses": ["BBM & Biaya", "Biaya & TCO"],
+  "/smart-uploads": ["BBM & Biaya", "Smart Uploads (AI OCR)"],
+  "/reports": ["BBM & Biaya", "Laporan & Analitik Eksekutif"],
   "/master/pools": ["Master Data", "Lokasi Pools"],
   "/master/employees": ["Master Data", "Karyawan & SIM"],
   "/master/policies": ["Master Data", "Kebijakan Tenant"],
   "/master/inspection-templates": ["Master Data", "Checklist Dinamis"],
   "/master/references": ["Master Data", "Referensi Dinamis"],
   "/settings/users": ["Sistem & Integrasi", "User, Scopes, Plt & Kiosk"],
+  "/settings/automations": ["Sistem & Integrasi", "Workflow Automations"],
   "/settings/integrations": ["Sistem & Integrasi", "Integration Hub"],
   "/settings/webhooks": ["Sistem & Integrasi", "Webhooks & Delivery Logs"],
   "/settings/custom-fields": ["Sistem & Integrasi", "Custom Field Builder"],
   "/settings/rbac": ["Sistem & Integrasi", "Matriks RBAC"],
   "/audit": ["Sistem & Integrasi", "Security & Audit Log"],
+  "/help": ["Bantuan", "Pusat Bantuan & Panduan"],
 };
 
 interface AlertItem {
@@ -385,6 +406,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const [openMenu, setOpenMenu] = React.useState<"pool" | "alert" | "profile" | null>(null);
   const [commandOpen, setCommandOpen] = React.useState(false);
   const [commandQuery, setCommandQuery] = React.useState("");
+  const [helpDrawerOpen, setHelpDrawerOpen] = React.useState(false);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
   const [criticalIssuesCount, setCriticalIssuesCount] = React.useState(0);
@@ -432,6 +454,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       } else if (e.key === "Escape") {
         setOpenMenu(null);
         setCommandOpen(false);
+        setHelpDrawerOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -562,9 +585,18 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     items: slot.items.filter((i) => can(i.permission)),
   })).filter((slot) => slot.items.length > 0);
 
-  const flatNavItems = visibleGroups.flatMap((g) =>
-    g.items.map((item) => ({ ...item, group: g.title }))
-  );
+  const flatNavItems = [
+    ...visibleGroups.flatMap((g) =>
+      g.items.map((item) => ({ ...item, group: g.title }))
+    ),
+    {
+      href: "/help",
+      label: "Pusat Bantuan & Panduan",
+      icon: BookOpen,
+      permission: "view:dashboard" as Permission,
+      group: "Bantuan",
+    },
+  ];
   const filteredNavItems = commandQuery.trim()
     ? flatNavItems.filter((item) => {
         const q = commandQuery.toLowerCase();
@@ -676,16 +708,37 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {/* Quick Module Search / Help Trigger (Ctrl+K) */}
+          {/* Quick Module Search (Ctrl+K) */}
           <button
             type="button"
             onClick={() => {
               setCommandOpen(true);
+              setHelpDrawerOpen(false);
               setOpenMenu(null);
             }}
             title="Pencarian cepat modul (Ctrl+K)"
             aria-label="Pencarian cepat modul"
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <Search className="h-[19px] w-[19px]" />
+          </button>
+
+          {/* Contextual Help Drawer Trigger (?) */}
+          <button
+            type="button"
+            onClick={() => {
+              setHelpDrawerOpen((prev) => !prev);
+              setCommandOpen(false);
+              setOpenMenu(null);
+            }}
+            title="Bantuan kontekstual halaman ini"
+            aria-label="Bantuan kontekstual"
+            className={cn(
+              "flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-secondary hover:text-primary",
+              helpDrawerOpen
+                ? "bg-accent text-primary"
+                : "text-muted-foreground"
+            )}
           >
             <HelpCircle className="h-[19px] w-[19px]" />
           </button>
@@ -1159,6 +1212,43 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               })}
             </nav>
           )}
+
+          {/* Sidebar Footer: Help Center Link */}
+          <div
+            className={cn(
+              "shrink-0 border-t border-border p-2",
+              collapsed ? "flex justify-center" : "px-3 py-2.5"
+            )}
+          >
+            {collapsed ? (
+              <Link
+                href="/help"
+                title="Pusat Bantuan & Panduan"
+                aria-label="Pusat Bantuan & Panduan"
+                className={cn(
+                  "flex h-10 w-10 items-center justify-center rounded-xl transition-colors",
+                  pathname === "/help"
+                    ? "bg-accent text-primary"
+                    : "text-muted-foreground hover:bg-secondary hover:text-primary"
+                )}
+              >
+                <BookOpen className="h-[19px] w-[19px]" />
+              </Link>
+            ) : (
+              <Link
+                href="/help"
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors",
+                  pathname === "/help"
+                    ? "bg-accent font-semibold text-primary"
+                    : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                )}
+              >
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span className="truncate">Pusat Bantuan</span>
+              </Link>
+            )}
+          </div>
         </aside>
 
         {/* Mobile Drawer */}
@@ -1223,6 +1313,21 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   </div>
                 ))}
               </nav>
+              <div className="shrink-0 border-t border-border p-3">
+                <Link
+                  href="/help"
+                  onClick={() => setMobileOpen(false)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
+                    pathname === "/help"
+                      ? "bg-accent font-semibold text-primary"
+                      : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  )}
+                >
+                  <BookOpen className="h-4 w-4 shrink-0" />
+                  <span>Pusat Bantuan & Panduan</span>
+                </Link>
+              </div>
             </aside>
           </div>
         )}
@@ -1299,6 +1404,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         onSuccess={() =>
           window.dispatchEvent(new CustomEvent("pool-station:data-refresh"))
         }
+      />
+
+      <ContextualHelpDrawer
+        open={helpDrawerOpen}
+        onClose={() => setHelpDrawerOpen(false)}
       />
 
       <DrawerModal

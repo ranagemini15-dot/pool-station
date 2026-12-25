@@ -182,6 +182,28 @@ class SopWorkflowModel {
       driverAckStatus == 'PENDING';
   bool get isDriverConfirmed => driverAckStatus == 'CONFIRMED';
   bool get isDriverAppealed => driverAckStatus == 'APPEALED';
+  bool get isScheduledDayReached {
+    if (isEmergency || startTime == null) return true;
+    final now = DateTime.now();
+    final st = startTime!.toLocal();
+    final todayNum = now.year * 10000 + now.month * 100 + now.day;
+    final startNum = st.year * 10000 + st.month * 100 + st.day;
+    return todayNum >= startNum;
+  }
+
+  /// Setelah supir konfirmasi & belum hari-H jadwal: status Terjadwalkan & terkunci.
+  bool get isScheduledLocked =>
+      bookingStatus == 'APPROVED' &&
+      preCheckoutCompletedAt == null &&
+      isDriverConfirmed &&
+      !canStartPreCheckout;
+
+  /// Siap menekan tombol Mulai Tugas (Hari-H bertemu & sudah konfirmasi, atau Break-Glass).
+  bool get isReadyToStartTask =>
+      bookingStatus == 'APPROVED' &&
+      preCheckoutCompletedAt == null &&
+      (isEmergency || (isDriverConfirmed && canStartPreCheckout));
+
   bool get canAppeal =>
       bookingStatus == 'APPROVED' &&
       preCheckoutCompletedAt == null &&
@@ -465,6 +487,21 @@ class DriverAssignmentModel {
   bool get needsDriverAck => isActive && driverAckStatus == 'PENDING';
   bool get isDriverConfirmed => driverAckStatus == 'CONFIRMED';
   bool get isDriverAppealed => driverAckStatus == 'APPEALED';
+  bool get isScheduledDayReached {
+    if (startTime == null) return true;
+    final now = DateTime.now();
+    final st = startTime!.toLocal();
+    final todayNum = now.year * 10000 + now.month * 100 + now.day;
+    final startNum = st.year * 10000 + st.month * 100 + st.day;
+    return todayNum >= startNum;
+  }
+
+  bool get isScheduledLocked =>
+      isScheduled && isDriverConfirmed && !isScheduledDayReached;
+
+  bool get isReadyToStartTask =>
+      isScheduled && isDriverConfirmed && isScheduledDayReached;
+
   bool get canAppeal => isScheduled && driverAckStatus != 'APPEAL_APPROVED';
 
   factory DriverAssignmentModel.fromJson(SopJsonMap json) {

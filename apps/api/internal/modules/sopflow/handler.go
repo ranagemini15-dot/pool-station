@@ -25,9 +25,20 @@ import (
 	"pool-station/api/internal/middleware"
 )
 
+// AlertNotifier sends out-of-band WA/Telegram/CRM notifications for SOP watchdog events.
+type AlertNotifier interface {
+	NotifyGPSWatchdogAlert(ctx context.Context, tenantID uuid.UUID, bookingCode, subjectPhone, subjectName, plateNumber string, silenceMins int)
+	NotifyKeyOverdueAlert(ctx context.Context, tenantID uuid.UUID, bookingCode, subjectPhone, subjectName, plateNumber string, overdueMins int)
+}
+
 type Handler struct {
 	pool           *pgxpool.Pool
 	reportImageDir string
+	notifier       AlertNotifier
+}
+
+func (h *Handler) SetNotifier(n AlertNotifier) {
+	h.notifier = n
 }
 
 func NewHandler(pool *pgxpool.Pool) *Handler {
@@ -54,13 +65,15 @@ func (h *Handler) RegisterPublicRoutes(r chi.Router, prefix string) {
 
 func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/sop/policies", h.GetPolicies)
-	r.Put("/sop/policies", h.UpdatePolicies)
+	r.With(middleware.RequirePermission("master:manage")).Put("/sop/policies", h.UpdatePolicies)
 	r.Get("/sop/driver/tasks", h.ListDriverTasks)
 	r.Get("/driver/notifications", h.ListDriverNotifications)
 	r.Post("/driver/notifications/read-all", h.MarkAllDriverNotificationsRead)
 	r.Post("/driver/notifications/{id}/read", h.MarkDriverNotificationRead)
 	r.Post("/driver/tasks/{kind}/{id}/acknowledge", h.AcknowledgeDriverTask)
 	r.Post("/driver/tasks/{kind}/{id}/appeal", h.AppealDriverTask)
+	r.With(middleware.RequireAnyPermission("booking:dispatch", "driver:manage", "booking:override")).Get("/driver/appeals", h.ListDriverAppeals)
+	r.With(middleware.RequireAnyPermission("booking:dispatch", "driver:manage", "booking:override")).Post("/driver/appeals/{kind}/{id}/review", h.ReviewDriverAppeal)
 	r.Get("/driver/schedule", h.GetDriverUnifiedSchedule)
 	r.Post("/driver/expenses/upload-receipt", h.UploadExpenseReceipt)
 	r.Get("/driver/expenses", h.ListDriverExpenses)
@@ -68,15 +81,15 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Patch("/driver/expenses/{id}", h.UpdateDriverExpense)
 	r.Get("/sop/bookings/{id}/workflow", h.GetBookingWorkflow)
 	r.Post("/sop/bookings/{id}/pre-checkout", h.PreCheckout)
-	r.Post("/sop/gate/confirm-checkout", h.GateConfirmCheckout)
-	r.Post("/sop/gate/scan-return", h.GateScanReturn)
+	r.With(middleware.RequirePermission("handover:execute")).Post("/sop/gate/confirm-checkout", h.GateConfirmCheckout)
+	r.With(middleware.RequirePermission("handover:execute")).Post("/sop/gate/scan-return", h.GateScanReturn)
 	r.Post("/sop/bookings/{id}/post-checkin", h.PostCheckin)
-	r.Post("/sop/bookings/{id}/confirm-key-return", h.ConfirmKeyReturn)
+	r.With(middleware.RequirePermission("handover:execute")).Post("/sop/bookings/{id}/confirm-key-return", h.ConfirmKeyReturn)
 	r.Post("/sop/telemetry/heartbeat", h.TelemetryHeartbeat)
 	r.Get("/sop/users/{id}/compliance", h.GetUserCompliance)
 	r.Post("/sop/compliance/{id}/clarify", h.ClarifyCompliance)
-	r.Post("/sop/compliance/{id}/review", h.ReviewCompliance)
-	r.Post("/sop/magic-links", h.CreateMagicLink)
+	r.With(middleware.RequireAnyPermission("booking:override", "audit:view", "master:manage")).Post("/sop/compliance/{id}/review", h.ReviewCompliance)
+	r.With(middleware.RequireAnyPermission("booking:create", "booking:dispatch", "handover:execute")).Post("/sop/magic-links", h.CreateMagicLink)
 }
 
 // ---- HTTP & DB Helpers (Self-Contained, Explicit RLS) ----
@@ -1066,14 +1079,16 @@ LIMIT 50
 		if d.BookingStatus == "APPROVED" && !preAt.Valid {
 			if d.IsEmergency {
 				d.CanStartPreCheckout = true
-			} else if !time.Now().Before(earliest) {
+			} else if d.DriverMode == "INTERNAL_DRIVER" && !strings.EqualFold(d.DriverAckStatus, "CONFIRMED") {
+				d.CanStartPreCheckout = false
+				d.PreCheckoutLockedReason = "Konfirmasi terima penugasan terlebih dahulu agar jadwal terkunci & masuk penjadwalan Anda."
+			} else if isScheduledDayReached(d.StartTime, time.Now(), wibLoc) || !time.Now().Before(earliest) {
 				d.CanStartPreCheckout = true
 			} else {
 				d.CanStartPreCheckout = false
 				d.PreCheckoutLockedReason = fmt.Sprintf(
-					"Belum masuk waktu persiapan (terbuka mulai %s, H-%d menit sebelum jadwal)",
-					earliest.In(wibLoc).Format("02 Jan 2006 15:04 WIB"),
-					graceMin,
+					"Terjadwalkan & terkunci — tombol Mulai Tugas aktif pada tanggal jadwal (%s).",
+					d.StartTime.In(wibLoc).Format("02 Jan 2006"),
 				)
 			}
 		}
@@ -1116,6 +1131,14 @@ ORDER BY sort_order ASC
 	}
 
 	return list, nil
+}
+
+func isScheduledDayReached(startTime, now time.Time, loc *time.Location) bool {
+	s := startTime.In(loc)
+	n := now.In(loc)
+	startDay := s.Year()*10000 + int(s.Month())*100 + s.Day()
+	nowDay := n.Year()*10000 + int(n.Month())*100 + n.Day()
+	return nowDay >= startDay
 }
 
 // ListDriverTasks mengembalikan daftar tugas perjalanan INTERNAL_DRIVER aktif dalam 1 query (tanpa N+1).
@@ -1497,8 +1520,25 @@ WHERE tenant_id = $1 AND id = $2
 		wibLoc := time.FixedZone("WIB", 7*3600)
 
 		if !isEmergency {
-			if time.Now().Before(earliest) {
-				return fmt.Errorf("TOO_EARLY:Belum masuk waktu persiapan (terbuka mulai %s, H-%d menit sebelum jadwal).", earliest.In(wibLoc).Format("02 Jan 2006 15:04 WIB"), graceMin)
+			if driverMode == "INTERNAL_DRIVER" && strings.EqualFold(role, "DRIVER") {
+				var ackStatus string
+				_ = tx.QueryRow(ctx, `
+					SELECT COALESCE(ack.ack_status, 'PENDING')
+					FROM bkg_bookings b
+					LEFT JOIN emp_driver d ON d.id = b.internal_driver_id AND d.tenant_id = b.tenant_id
+					LEFT JOIN ops_driver_acknowledgements ack
+						ON ack.tenant_id = b.tenant_id
+						AND ack.task_kind = 'POOL_BOOKING'
+						AND ack.task_id = b.id
+						AND ack.driver_user_id = d.user_id
+					WHERE b.tenant_id = $1 AND b.id = $2
+				`, tenantID, bookingID).Scan(&ackStatus)
+				if !strings.EqualFold(ackStatus, "CONFIRMED") {
+					return errors.New("CONFLICT:Konfirmasi terima penugasan terlebih dahulu agar status menjadi Terjadwalkan sebelum memulai tugas.")
+				}
+			}
+			if !isScheduledDayReached(startTime, time.Now(), wibLoc) && time.Now().Before(earliest) {
+				return fmt.Errorf("TOO_EARLY:Terjadwalkan — tugas baru dapat dimulai pada tanggal jadwal (%s).", startTime.In(wibLoc).Format("02 Jan 2006"))
 			}
 			if len(req.PhotoURLs) < 4 {
 				return errors.New("PHOTOS_4_SIDES:Wajib melampirkan 4 foto kendaraan (Depan, Belakang, Kiri, Kanan) sesuai SOP sebelum QR keluar terbit.")

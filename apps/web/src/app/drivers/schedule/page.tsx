@@ -1,15 +1,21 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   Ban,
+  CalendarDays,
   CalendarPlus,
   Car,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  GanttChart,
+  Gavel,
+  Lock,
   Phone,
   Play,
   RefreshCw,
@@ -23,16 +29,21 @@ import {
   createDriverAssignment,
   getAvailableDrivers,
   getBookings,
+  getDriverAppeals,
   getDriverAssignments,
   getDriverSchedules,
   getDrivers,
   getEmployees,
   getVehicles,
+  rescheduleBooking,
+  rescheduleDriverAssignment,
   updateDriverAssignmentStatus,
 } from "@/lib/api";
+import { formatSlotRangeLabel } from "@/lib/board-timeline";
 import type {
   AvailableDriver,
   Booking,
+  DriverAppealItem,
   DriverAssignment,
   DriverScheduleView,
   Employee,
@@ -43,7 +54,7 @@ import {
   toLocalDateTimeInputValue,
   toRFC3339WithOffset,
 } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
@@ -53,7 +64,13 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
+import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
+import { DriverAppealsTab } from "@/components/domain/DriverAppealsTab";
 import { DriverAvailabilityPill } from "@/components/domain/DriverAvailabilityPill";
+import {
+  type DriverCalendarItem,
+  DriverInteractiveCalendar,
+} from "@/components/domain/DriverInteractiveCalendar";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
 const ALPA_REGEX = /(alpa|alpha|mangkir|tanpa keterangan)/i;
@@ -67,6 +84,20 @@ function isBlockingAbsence(s: DriverScheduleView): boolean {
     return true;
   }
   return s.schedule_type === "OFF" && ALPA_REGEX.test(s.notes || "");
+}
+
+function isBeforeToday(d: Date): boolean {
+  const now = new Date();
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    0,
+    0,
+    0,
+    0
+  );
+  return d.getTime() < todayStart.getTime();
 }
 
 function defaultRange(daysOffset: number, startH: number, endH: number) {
@@ -96,37 +127,20 @@ async function fetchAllSchedules(): Promise<DriverScheduleView[]> {
   return all;
 }
 
-type UnifiedAgendaItem =
-  | {
-      kind: "assignment";
-      id: string;
-      driverId: string;
-      driverName: string;
-      requesterName: string;
-      vehicleLabel: string;
-      destination: string;
-      startTime: string;
-      endTime: string;
-      status: DriverAssignment["status"];
-      raw: DriverAssignment;
-    }
-  | {
-      kind: "booking";
-      id: string;
-      driverId: string;
-      driverName: string;
-      requesterName: string;
-      vehicleLabel: string;
-      destination: string;
-      startTime: string;
-      endTime: string;
-      status: Booking["status"];
-      raw: Booking;
-    };
+type UnifiedAgendaItem = DriverCalendarItem;
 
 function DriverScheduleContent() {
   const { role } = useRole();
+  const searchParams = useSearchParams();
   const canAssignDriver = role === "SUPER_ADMIN" || role === "ADMIN_GA";
+  const initialTabParam = searchParams.get("tab");
+  const initialTab: "timeline" | "calendar" | "agenda" | "appeals" | "hris" =
+    initialTabParam === "appeals" ||
+    initialTabParam === "calendar" ||
+    initialTabParam === "agenda" ||
+    initialTabParam === "hris"
+      ? initialTabParam
+      : "timeline";
 
   const [drivers, setDrivers] = React.useState<AvailableDriver[]>([]);
   const [assignments, setAssignments] = React.useState<DriverAssignment[]>([]);
@@ -134,6 +148,8 @@ function DriverScheduleContent() {
   const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [schedules, setSchedules] = React.useState<DriverScheduleView[]>([]);
+  const [appeals, setAppeals] = React.useState<DriverAppealItem[]>([]);
+  const [pendingAppealsCount, setPendingAppealsCount] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
@@ -151,11 +167,23 @@ function DriverScheduleContent() {
   >([]);
 
   // Bottom tabs
-  const [activeTab, setActiveTab] = React.useState<"agenda" | "hris">("agenda");
+  const [activeTab, setActiveTab] = React.useState<
+    "timeline" | "calendar" | "agenda" | "appeals" | "hris"
+  >(initialTab);
   const [driverFilter, setDriverFilter] = React.useState("");
   const [typeFilter, setTypeFilter] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(25);
+  const [savingReschedule, setSavingReschedule] = React.useState(false);
+  const [detailItem, setDetailItem] = React.useState<UnifiedAgendaItem | null>(
+    null
+  );
+  const [bookingDialogOpen, setBookingDialogOpen] = React.useState(false);
+  const [bookingDialogDefaults, setBookingDialogDefaults] = React.useState<{
+    driverId?: string;
+    start?: string;
+    end?: string;
+  } | null>(null);
 
   // Drawer: Tugaskan Supir Saja (Non-Pool / Mobil Pribadi)
   const [assignOpen, setAssignOpen] = React.useState(false);
@@ -181,10 +209,10 @@ function DriverScheduleContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [drvList, asgRes, bkgRes, empRes, vehRes, schedItems] =
+      const [drvList, asgRes, bkgRes, empRes, vehRes, schedItems, appealRes] =
         await Promise.all([
           getDrivers().catch(() => [] as AvailableDriver[]),
-          getDriverAssignments({ limit: 100 }).catch(() => ({
+          getDriverAssignments({ limit: 200 }).catch(() => ({
             items: [] as DriverAssignment[],
           })),
           getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
@@ -193,6 +221,11 @@ function DriverScheduleContent() {
           })),
           getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
           fetchAllSchedules(),
+          getDriverAppeals("ALL").catch(() => ({
+            pending_count: 0,
+            total: 0,
+            items: [] as DriverAppealItem[],
+          })),
         ]);
 
       setDrivers(drvList);
@@ -201,6 +234,8 @@ function DriverScheduleContent() {
       setEmployees(empRes.items);
       setVehicles(vehRes.items);
       setSchedules(schedItems);
+      setAppeals(appealRes.items);
+      setPendingAppealsCount(appealRes.pending_count ?? 0);
     } catch (err) {
       setErrorMsg(
         err instanceof ApiClientError
@@ -394,18 +429,23 @@ function DriverScheduleContent() {
 
   const openAssignDrawer = (
     preselectedDriverId?: string,
-    useDashboardRange = false
+    useDashboardRange = false,
+    customRange?: { startLocal: string; endLocal: string }
   ) => {
     const fallback = defaultRange(1, 21, 18);
-    const sVal = useDashboardRange ? rangeStart : fallback.start;
-    const eVal = useDashboardRange
-      ? rangeEnd
-      : (() => {
-          const d = new Date(fallback.start);
-          d.setDate(d.getDate() + 2);
-          d.setHours(18, 0, 0, 0);
-          return toLocalDateTimeInputValue(d);
-        })();
+    const sVal =
+      customRange?.startLocal ||
+      (useDashboardRange ? rangeStart : fallback.start);
+    const eVal =
+      customRange?.endLocal ||
+      (useDashboardRange
+        ? rangeEnd
+        : (() => {
+            const d = new Date(fallback.start);
+            d.setDate(d.getDate() + 2);
+            d.setHours(18, 0, 0, 0);
+            return toLocalDateTimeInputValue(d);
+          })());
     setAsgStart(sVal);
     setAsgEnd(eVal);
     setAsgDriverId(preselectedDriverId || "");
@@ -501,6 +541,12 @@ function DriverScheduleContent() {
       setAsgError("Tujuan perjalanan dinas wajib diisi.");
       return;
     }
+    if (isBeforeToday(new Date(asgStart))) {
+      setAsgError(
+        "Tanggal yang sudah lewat tidak dapat ditambahkan penugasan baru."
+      );
+      return;
+    }
     if (new Date(asgEnd) <= new Date(asgStart)) {
       setAsgError("Waktu selesai harus lebih besar dari waktu mulai.");
       return;
@@ -533,6 +579,97 @@ function DriverScheduleContent() {
       setAsgSubmitting(false);
     }
   };
+
+  const filteredDrivers = React.useMemo(() => {
+    if (!driverFilter) return drivers;
+    return drivers.filter((d) => d.driver_id === driverFilter);
+  }, [drivers, driverFilter]);
+
+  const handleRescheduleAssignment = React.useCallback(
+    async (
+      assignment: DriverAssignment,
+      nextStart: Date,
+      nextEnd: Date,
+      nextDriverId?: string
+    ) => {
+      const origStart = new Date(assignment.start_time);
+      if (
+        (!isBeforeToday(origStart) && isBeforeToday(nextStart)) ||
+        isBeforeToday(nextEnd)
+      ) {
+        setErrorMsg(
+          "Tidak dapat menjadwal ulang penugasan ke tanggal yang sudah lewat."
+        );
+        return;
+      }
+      setSavingReschedule(true);
+      setErrorMsg(null);
+      setInfoMsg(null);
+      try {
+        await rescheduleDriverAssignment(assignment.id, {
+          start_time: nextStart.toISOString(),
+          end_time: nextEnd.toISOString(),
+          driver_id: nextDriverId,
+        });
+        setInfoMsg(
+          `Penugasan ${assignment.assignment_code} diperbarui ke ${formatSlotRangeLabel(
+            nextStart,
+            nextEnd
+          )}.`
+        );
+        await loadData();
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? `[${err.code}] ${err.message}`
+            : "Gagal menjadwal ulang penugasan supir. Pastikan tidak bentrok jadwal."
+        );
+      } finally {
+        setSavingReschedule(false);
+      }
+    },
+    [loadData]
+  );
+
+  const handleRescheduleBooking = React.useCallback(
+    async (booking: Booking, nextStart: Date, nextEnd: Date) => {
+      const origStart = new Date(booking.start_time);
+      if (
+        (!isBeforeToday(origStart) && isBeforeToday(nextStart)) ||
+        isBeforeToday(nextEnd)
+      ) {
+        setErrorMsg(
+          "Tidak dapat menjadwal ulang booking pool ke tanggal yang sudah lewat."
+        );
+        return;
+      }
+      setSavingReschedule(true);
+      setErrorMsg(null);
+      setInfoMsg(null);
+      try {
+        await rescheduleBooking(booking.id, {
+          start_time: nextStart.toISOString(),
+          end_time: nextEnd.toISOString(),
+        });
+        setInfoMsg(
+          `Booking pool ${booking.booking_code} diperbarui ke ${formatSlotRangeLabel(
+            nextStart,
+            nextEnd
+          )}.`
+        );
+        await loadData();
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? `[${err.code}] ${err.message}`
+            : "Gagal menjadwal ulang booking pool. Pastikan tidak bentrok jadwal."
+        );
+      } finally {
+        setSavingReschedule(false);
+      }
+    },
+    [loadData]
+  );
 
   const handleQuickStatus = async (
     item: DriverAssignment,
@@ -831,10 +968,34 @@ function DriverScheduleContent() {
         </CardContent>
       </Card>
 
-      {/* Clean 2-Tab Section: Agenda Penugasan vs Log Jadwal HRIS */}
+      {/* Interactive Calendar, Timeline, Agenda & HRIS Tabs */}
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-4 py-2.5">
-          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+          <div className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("timeline")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "timeline"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <GanttChart className="h-3.5 w-3.5" />
+              Timeline Supir
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("calendar")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "calendar"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Kalender Bulanan
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab("agenda")}
@@ -844,7 +1005,30 @@ function DriverScheduleContent() {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              Agenda Penugasan Aktif ({agendaItems.length})
+              Agenda Tabel ({agendaItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("appeals")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "appeals"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Gavel className="h-3.5 w-3.5" />
+              Banding Supir
+              {pendingAppealsCount > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0 text-[10px] font-bold tabular-nums ${
+                    activeTab === "appeals"
+                      ? "bg-card text-status-maintenance"
+                      : "bg-status-maintenance-soft text-status-maintenance"
+                  }`}
+                >
+                  {pendingAppealsCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -889,7 +1073,33 @@ function DriverScheduleContent() {
           </div>
         </div>
 
-        {activeTab === "agenda" ? (
+        {activeTab === "timeline" || activeTab === "calendar" ? (
+          <DriverInteractiveCalendar
+            mode={activeTab}
+            drivers={filteredDrivers}
+            items={agendaItems}
+            schedules={schedules}
+            canEdit={canAssignDriver}
+            saving={savingReschedule}
+            isBlockingAbsence={isBlockingAbsence}
+            onCreateAtSlot={({ driverId, startLocal, endLocal }) =>
+              openAssignDrawer(driverId, false, { startLocal, endLocal })
+            }
+            onSelectItem={(item) => setDetailItem(item)}
+            onRescheduleAssignment={handleRescheduleAssignment}
+            onRescheduleBooking={handleRescheduleBooking}
+          />
+        ) : activeTab === "appeals" ? (
+          <DriverAppealsTab
+            appeals={appeals}
+            loading={loading}
+            canReview={canAssignDriver}
+            onReviewed={async (message) => {
+              setInfoMsg(message);
+              await loadData();
+            }}
+          />
+        ) : activeTab === "agenda" ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border bg-muted text-xs font-medium text-muted-foreground">
@@ -960,7 +1170,17 @@ function DriverScheduleContent() {
                         {formatDateTimeID(it.endTime)}
                       </td>
                       <td className="px-4 py-3">
-                        <StatusBadge status={it.status} />
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge status={it.status} />
+                          {it.raw.driver_ack_status === "CONFIRMED" &&
+                            (it.status === "SCHEDULED" ||
+                              it.status === "APPROVED") && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-status-available/35 bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
+                                <Lock className="h-2.5 w-2.5" />
+                                Terjadwal · Terkunci
+                              </span>
+                            )}
+                        </div>
                       </td>
                       {canAssignDriver && (
                         <td className="px-4 py-3 text-right">
@@ -1272,8 +1492,192 @@ function DriverScheduleContent() {
               onChange={(e) => setAsgNotes(e.target.value)}
             />
           </div>
+
+          <div className="rounded-md border border-dashed border-primary/40 bg-accent/35 p-3 text-xs">
+            <p className="font-medium text-foreground">
+              Butuh kendaraan mobil pool sekaligus supir ini?
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setBookingDialogDefaults({
+                  driverId: asgDriverId || undefined,
+                  start: asgStart || undefined,
+                  end: asgEnd || undefined,
+                });
+                setAssignOpen(false);
+                setBookingDialogOpen(true);
+              }}
+              className="mt-1 font-semibold text-primary hover:underline"
+            >
+              Buka Formulir Booking Mobil Pool + Supir →
+            </button>
+          </div>
         </form>
       </DrawerModal>
+
+      {/* Quick Detail Drawer from Timeline / Calendar */}
+      <DrawerModal
+        open={Boolean(detailItem)}
+        onClose={() => setDetailItem(null)}
+        title={
+          detailItem
+            ? detailItem.kind === "assignment"
+              ? `Penugasan ${detailItem.raw.assignment_code}`
+              : `Booking Pool ${detailItem.raw.booking_code}`
+            : ""
+        }
+        description={detailItem?.destination}
+        size="md"
+        footer={
+          detailItem && (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              {detailItem.kind === "assignment" &&
+              canAssignDriver &&
+              (detailItem.status === "SCHEDULED" ||
+                detailItem.status === "IN_PROGRESS") ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {detailItem.status === "SCHEDULED" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={acting}
+                      onClick={async () => {
+                        const raw = detailItem.raw;
+                        setDetailItem(null);
+                        await handleQuickStatus(raw, "IN_PROGRESS");
+                      }}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      Mulai Tugas
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline-teal"
+                    disabled={acting}
+                    onClick={async () => {
+                      const raw = detailItem.raw;
+                      setDetailItem(null);
+                      await handleQuickStatus(raw, "COMPLETED");
+                    }}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Selesaikan
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="decline"
+                    disabled={acting}
+                    onClick={() => {
+                      const raw = detailItem.raw;
+                      setDetailItem(null);
+                      setCancelReason("");
+                      setCancelTarget(raw);
+                    }}
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Batalkan
+                  </Button>
+                </div>
+              ) : detailItem.kind === "booking" ? (
+                <Link
+                  href="/board"
+                  className={buttonVariants({ variant: "outline-teal", size: "sm" })}
+                >
+                  Kelola di Pool Board
+                </Link>
+              ) : (
+                <span />
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDetailItem(null)}
+              >
+                Tutup
+              </Button>
+            </div>
+          )
+        }
+      >
+        {detailItem && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-foreground">
+                {detailItem.kind === "assignment"
+                  ? "Supir Saja · Non-Pool"
+                  : "Booking Mobil Pool"}
+              </span>
+              <StatusBadge status={detailItem.status} />
+            </div>
+            {detailItem.raw.driver_ack_status === "CONFIRMED" &&
+              (detailItem.status === "SCHEDULED" ||
+                detailItem.status === "APPROVED") && (
+                <div className="flex items-center gap-2 rounded-lg border border-status-available/35 bg-status-available-soft px-3 py-2 text-[11px] font-semibold text-status-available">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Terjadwal · Terkunci (Supir Sudah Konfirmasi)
+                    {detailItem.raw.driver_ack_at
+                      ? ` · ${formatDateTimeID(detailItem.raw.driver_ack_at)}`
+                      : ""}
+                  </span>
+                </div>
+              )}
+            <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/60 p-3">
+              <div>
+                <p className="text-muted-foreground">Supir</p>
+                <p className="font-semibold text-foreground">
+                  {detailItem.driverName}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Pejabat / Pemohon</p>
+                <p className="font-semibold text-foreground">
+                  {detailItem.requesterName}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Kendaraan</p>
+                <p className="font-medium text-foreground">
+                  {detailItem.vehicleLabel}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Tujuan</p>
+                <p className="font-medium text-foreground">
+                  {detailItem.destination}
+                </p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-muted-foreground">Rentang Waktu</p>
+                <p className="font-mono font-semibold text-foreground tabular-nums">
+                  {formatDateTimeID(detailItem.startTime)} &ndash;{" "}
+                  {formatDateTimeID(detailItem.endTime)}
+                </p>
+              </div>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Untuk mengubah waktu/hari, Anda dapat langsung men-drag blok jadwal
+              atau menggeser tepi kiri/kanannya pada Timeline Supir atau Kalender
+              Bulanan.
+            </p>
+          </div>
+        )}
+      </DrawerModal>
+
+      <BookingCreateDialog
+        open={bookingDialogOpen}
+        onClose={() => {
+          setBookingDialogOpen(false);
+          setBookingDialogDefaults(null);
+        }}
+        defaultDriverMode="INTERNAL_DRIVER"
+        defaultInternalDriverId={bookingDialogDefaults?.driverId}
+        defaultStartTime={bookingDialogDefaults?.start}
+        defaultEndTime={bookingDialogDefaults?.end}
+        onSuccess={loadData}
+      />
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}
@@ -1302,7 +1706,15 @@ function DriverScheduleContent() {
 export default function DriverSchedulePage() {
   return (
     <RouteGuard permission="view:drivers">
-      <DriverScheduleContent />
+      <React.Suspense
+        fallback={
+          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+            Memuat Jadwal &amp; Banding Supir...
+          </div>
+        }
+      >
+        <DriverScheduleContent />
+      </React.Suspense>
     </RouteGuard>
   );
 }

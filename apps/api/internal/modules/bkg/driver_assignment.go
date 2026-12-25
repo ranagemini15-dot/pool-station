@@ -69,6 +69,14 @@ type UpdateDriverAssignmentStatusRequest struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// RescheduleDriverAssignmentRequest is the payload for PATCH /api/v1/driver-assignments/{id}/reschedule.
+type RescheduleDriverAssignmentRequest struct {
+	StartTime time.Time  `json:"start_time"`
+	EndTime   time.Time  `json:"end_time"`
+	DriverID  *uuid.UUID `json:"driver_id,omitempty"`
+	Reason    *string    `json:"reason,omitempty"`
+}
+
 // ListDriverAssignmentsFilter holds query filters for GET /api/v1/driver-assignments.
 type ListDriverAssignmentsFilter struct {
 	DriverID     *uuid.UUID
@@ -332,6 +340,66 @@ func (r *Repository) UpdateDriverAssignmentStatus(ctx context.Context, tx pgx.Tx
 	return r.GetDriverAssignmentForUpdate(ctx, tx, tenantID, id)
 }
 
+// HasActiveDriverScheduleConflictForAssignment checks overlap against APPROVED/CHECKED_OUT pool bookings
+// AND active driver-only assignments excluding the target assignment itself.
+func (r *Repository) HasActiveDriverScheduleConflictForAssignment(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, driverID uuid.UUID,
+	start, blockedEnd time.Time,
+	excludeAssignmentID uuid.UUID,
+) (bool, error) {
+	const query = `
+SELECT (
+	EXISTS (
+		SELECT 1
+		FROM bkg_bookings
+		WHERE tenant_id = $1
+		  AND internal_driver_id = $2
+		  AND status IN ('APPROVED'::public.booking_status, 'CHECKED_OUT'::public.booking_status)
+		  AND blocked_range && tstzrange($3, $4, '[)')
+	)
+	OR EXISTS (
+		SELECT 1
+		FROM bkg_driver_assignments
+		WHERE tenant_id = $1
+		  AND driver_id = $2
+		  AND id <> $5::uuid
+		  AND status IN ('SCHEDULED', 'IN_PROGRESS')
+		  AND blocked_range && tstzrange($3, $4, '[)')
+	)
+)
+`
+	var conflict bool
+	if err := tx.QueryRow(ctx, query, tenantID, driverID, start, blockedEnd, excludeAssignmentID).Scan(&conflict); err != nil {
+		return false, fmt.Errorf("check driver assignment schedule conflict: %w", err)
+	}
+	return conflict, nil
+}
+
+// UpdateDriverAssignmentSchedule updates driver_id, start_time, end_time, and blocked_range of a driver assignment.
+func (r *Repository) UpdateDriverAssignmentSchedule(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, id, driverID uuid.UUID,
+	startTime, endTime, blockedEnd time.Time,
+) (*DriverAssignment, error) {
+	const updateQuery = `
+		UPDATE bkg_driver_assignments
+		SET
+			driver_id = $3,
+			start_time = $4,
+			end_time = $5,
+			blocked_range = tstzrange($4, $6, '[)'),
+			updated_at = NOW()
+		WHERE tenant_id = $1 AND id = $2
+	`
+	if _, err := tx.Exec(ctx, updateQuery, tenantID, id, driverID, startTime, endTime, blockedEnd); err != nil {
+		return nil, err
+	}
+	return r.GetDriverAssignmentForUpdate(ctx, tx, tenantID, id)
+}
+
 // ListDriverAssignments returns paginated standalone driver-only assignments for the tenant.
 func (s *Service) ListDriverAssignments(ctx context.Context, filter ListDriverAssignmentsFilter) ([]DriverAssignment, pkg.ApiMeta, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
@@ -587,6 +655,28 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			)
 		}
 
+		if before.Status == "SCHEDULED" && nextStatus == "IN_PROGRESS" && !isAdmin {
+			if !strings.EqualFold(before.DriverAckStatus, "CONFIRMED") {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"DRIVER_ACK_REQUIRED",
+					"Konfirmasi terima penugasan terlebih dahulu agar status menjadi Terjadwalkan sebelum memulai tugas.",
+				)
+			}
+			wibLoc := time.FixedZone("WIB", 7*3600)
+			nowLocal := time.Now().In(wibLoc)
+			startLocal := before.StartTime.In(wibLoc)
+			todayNum := nowLocal.Year()*10000 + int(nowLocal.Month())*100 + nowLocal.Day()
+			startNum := startLocal.Year()*10000 + int(startLocal.Month())*100 + startLocal.Day()
+			if todayNum < startNum {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"SCHEDULED_FUTURE_DATE",
+					fmt.Sprintf("Penugasan berstatus Terjadwalkan dan baru dapat dimulai pada tanggal jadwal (%s).", startLocal.Format("02 Jan 2006")),
+				)
+			}
+		}
+
 		var cancelReason *string
 		if nextStatus == "CANCELLED" {
 			cancelReason = &reason
@@ -604,6 +694,141 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			ctx,
 			"bkg",
 			"DRIVER_ASSIGNMENT_STATUS_UPDATED",
+			"bkg_driver_assignments",
+			after.ID.String(),
+			before,
+			after,
+			auditReason,
+		)); err != nil {
+			return err
+		}
+
+		updated = after
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// RescheduleDriverAssignment moves or resizes a standalone driver assignment with HRIS/conflict checks and audit logging.
+func (s *Service) RescheduleDriverAssignment(ctx context.Context, id uuid.UUID, req RescheduleDriverAssignmentRequest) (*DriverAssignment, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Header X-User-ID wajib diisi")
+	}
+	if !middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA") {
+		return nil, pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Hanya SUPER_ADMIN atau ADMIN_GA yang dapat menjadwal ulang penugasan supir")
+	}
+	if req.StartTime.IsZero() || req.EndTime.IsZero() || !req.EndTime.After(req.StartTime) {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "end_time harus lebih besar dari start_time")
+	}
+	if req.EndTime.Sub(req.StartTime) < 15*time.Minute {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "Durasi penugasan supir minimal 15 menit")
+	}
+
+	var updated *DriverAssignment
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		before, err := s.repo.GetDriverAssignmentForUpdate(ctx, tx, meta.TenantID, id)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pkg.NewAppError(http.StatusNotFound, "ASSIGNMENT_NOT_FOUND", "Penugasan supir tidak ditemukan")
+		}
+
+		switch before.Status {
+		case "SCHEDULED", "IN_PROGRESS":
+		default:
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"INVALID_STATUS",
+				fmt.Sprintf("Penugasan berstatus %s tidak dapat dijadwal ulang", before.Status),
+			)
+		}
+
+		targetDriverID := before.DriverID
+		if req.DriverID != nil && *req.DriverID != uuid.Nil {
+			targetDriverID = *req.DriverID
+		}
+		effectiveStart := req.StartTime
+		if before.Status == "IN_PROGRESS" {
+			if targetDriverID != before.DriverID {
+				return pkg.NewAppError(
+					http.StatusConflict,
+					"IN_PROGRESS_EXTEND_ONLY",
+					"Penugasan yang sedang berjalan tidak dapat dipindahkan ke supir lain",
+				)
+			}
+			effectiveStart = before.StartTime
+		}
+		if !req.EndTime.After(effectiveStart) || req.EndTime.Sub(effectiveStart) < 15*time.Minute {
+			return pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "Waktu selesai minimal 15 menit setelah waktu mulai")
+		}
+
+		policy, err := s.repo.GetTenantPolicy(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+		blockedEnd := req.EndTime.Add(time.Duration(policy.DefaultBufferMinutes) * time.Minute)
+
+		if targetDriverID != before.DriverID {
+			exists, available, err := s.repo.DriverExistsAndAvailable(ctx, tx, meta.TenantID, targetDriverID)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return pkg.NewAppError(http.StatusNotFound, "DRIVER_NOT_FOUND", "Supir pengganti tidak ditemukan")
+			}
+			if !available {
+				return pkg.NewAppError(http.StatusConflict, "DRIVER_UNAVAILABLE", "Supir pengganti sedang tidak tersedia")
+			}
+		}
+
+		_, hasAbsence, err := s.repo.CheckDriverSchedule(ctx, tx, meta.TenantID, targetDriverID, effectiveStart, req.EndTime)
+		if err != nil {
+			return err
+		}
+		if hasAbsence {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"BOOKING_CONFLICT_DRIVER_SCHEDULE",
+				"Supir sedang tidak masuk (CUTI/SAKIT/IZIN/ALPA) pada rentang waktu tujuan",
+			)
+		}
+
+		conflict, err := s.repo.HasActiveDriverScheduleConflictForAssignment(ctx, tx, meta.TenantID, targetDriverID, effectiveStart, blockedEnd, id)
+		if err != nil {
+			return err
+		}
+		if conflict {
+			return pkg.NewAppError(
+				http.StatusConflict,
+				"DRIVER_ASSIGNMENT_CONFLICT",
+				fmt.Sprintf("Supir sudah memiliki booking atau penugasan lain yang bentrok pada rentang waktu tersebut (termasuk buffer %d menit).", policy.DefaultBufferMinutes),
+			)
+		}
+
+		after, err := s.repo.UpdateDriverAssignmentSchedule(ctx, tx, meta.TenantID, id, targetDriverID, effectiveStart, req.EndTime, blockedEnd)
+		if err != nil {
+			return mapPgError(err)
+		}
+
+		auditReason := ""
+		if req.Reason != nil {
+			auditReason = strings.TrimSpace(*req.Reason)
+		}
+		if auditReason == "" {
+			auditReason = fmt.Sprintf("Reschedule penugasan supir via kalender (%s - %s)", effectiveStart.Format("02/01 15:04"), req.EndTime.Format("02/01 15:04"))
+		}
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+			ctx,
+			"bkg",
+			"DRIVER_ASSIGNMENT_RESCHEDULED",
 			"bkg_driver_assignments",
 			after.ID.String(),
 			before,
@@ -719,6 +944,28 @@ func (h *Handler) UpdateDriverAssignmentStatus(w http.ResponseWriter, r *http.Re
 		return
 	}
 	pkg.RespondOK(w, http.StatusOK, "Status penugasan supir berhasil diperbarui", item, nil)
+}
+
+// RescheduleDriverAssignment handles PATCH /api/v1/driver-assignments/{id}/reschedule.
+func (h *Handler) RescheduleDriverAssignment(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUIDParam(r, "id")
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ASSIGNMENT_ID", "Parameter id penugasan harus berupa UUID valid")
+		return
+	}
+
+	var req RescheduleDriverAssignmentRequest
+	if err := decodeJSONBody(r, &req, false); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+
+	item, err := h.svc.RescheduleDriverAssignment(r.Context(), id, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Penugasan supir berhasil dijadwal ulang", item, nil)
 }
 
 func generateDriverAssignmentCode(startTime time.Time) string {

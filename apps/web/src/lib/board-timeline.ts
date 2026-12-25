@@ -501,3 +501,229 @@ export function computeVehicleReturnStatus(
     tone: "available",
   };
 }
+
+export type TimelineDragMode = "move" | "resize-start" | "resize-end";
+
+export function snapDeltaMs(rawDeltaMs: number, viewMode: BoardViewMode): number {
+  const stepMs =
+    viewMode === "day"
+      ? 30 * 60 * 1000
+      : viewMode === "week"
+        ? 60 * 60 * 1000
+        : DAY_MS;
+  return Math.round(rawDeltaMs / stepMs) * stepMs;
+}
+
+export function computeDraggedRange(
+  origStart: Date,
+  origEnd: Date,
+  mode: TimelineDragMode,
+  rawDeltaMs: number,
+  viewMode: BoardViewMode
+): { start: Date; end: Date } {
+  const snapped = snapDeltaMs(rawDeltaMs, viewMode);
+  const minDurationMs = viewMode === "day" ? 30 * 60 * 1000 : 60 * 60 * 1000;
+
+  if (mode === "move") {
+    return {
+      start: new Date(origStart.getTime() + snapped),
+      end: new Date(origEnd.getTime() + snapped),
+    };
+  }
+  if (mode === "resize-start") {
+    const nextStartMs = Math.min(
+      origStart.getTime() + snapped,
+      origEnd.getTime() - minDurationMs
+    );
+    return {
+      start: new Date(nextStartMs),
+      end: new Date(origEnd.getTime()),
+    };
+  }
+  const nextEndMs = Math.max(
+    origEnd.getTime() + snapped,
+    origStart.getTime() + minDurationMs
+  );
+  return {
+    start: new Date(origStart.getTime()),
+    end: new Date(nextEndMs),
+  };
+}
+
+export function projectIntervalToTrack(
+  start: Date,
+  end: Date,
+  window: BoardWindow,
+  minWidthPercent = 1.6
+): {
+  leftPercent: number;
+  widthPercent: number;
+  continuesBefore: boolean;
+  continuesAfter: boolean;
+} | null {
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    end <= window.start ||
+    start >= window.end
+  ) {
+    return null;
+  }
+  const continuesBefore = start < window.start;
+  const continuesAfter = end > window.end;
+  const clampedStart = continuesBefore ? window.start : start;
+  const clampedEnd = continuesAfter ? window.end : end;
+  const leftPercent =
+    ((clampedStart.getTime() - window.start.getTime()) / window.totalMs) * 100;
+  const rawWidthPercent =
+    ((clampedEnd.getTime() - clampedStart.getTime()) / window.totalMs) * 100;
+  const widthPercent = Math.min(
+    Math.max(rawWidthPercent, minWidthPercent),
+    Math.max(0.5, 100 - leftPercent)
+  );
+  return { leftPercent, widthPercent, continuesBefore, continuesAfter };
+}
+
+export function projectGenericIntervalsToLanes<T>(
+  items: Array<{ item: T; start: Date; end: Date; bufferMinutes?: number }>,
+  window: BoardWindow
+): { slots: PositionedSlot<T>[]; laneCount: number } {
+  const minWidth =
+    window.mode === "day" ? 2.6 : window.mode === "week" ? 2.4 : 1.8;
+
+  const raw: Omit<PositionedSlot<T>, "lane">[] = [];
+  for (const entry of items) {
+    const projected = projectIntervalToTrack(
+      entry.start,
+      entry.end,
+      window,
+      minWidth
+    );
+    if (!projected) continue;
+    let bufferWidthPercent = 0;
+    const bufMin = entry.bufferMinutes ?? 0;
+    if (!projected.continuesAfter && window.mode !== "month" && bufMin > 0) {
+      const rawBuf = ((bufMin * 60000) / window.totalMs) * 100;
+      bufferWidthPercent = Math.min(
+        rawBuf,
+        Math.max(0, 100 - (projected.leftPercent + projected.widthPercent))
+      );
+    }
+    raw.push({
+      item: entry.item,
+      leftPercent: projected.leftPercent,
+      widthPercent: projected.widthPercent,
+      bufferWidthPercent,
+      continuesBefore: projected.continuesBefore,
+      continuesAfter: projected.continuesAfter,
+      start: entry.start,
+      end: entry.end,
+    });
+  }
+
+  raw.sort(
+    (a, b) => a.leftPercent - b.leftPercent || b.widthPercent - a.widthPercent
+  );
+
+  const laneEnds: number[] = [];
+  const slots: PositionedSlot<T>[] = raw.map((r) => {
+    const rightEdge = r.leftPercent + r.widthPercent + r.bufferWidthPercent;
+    let lane = laneEnds.findIndex((endPct) => endPct <= r.leftPercent + 0.15);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(rightEdge);
+    } else {
+      laneEnds[lane] = rightEdge;
+    }
+    return { ...r, lane };
+  });
+
+  return { slots, laneCount: Math.max(1, laneEnds.length) };
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function toLocalDateTimeStr(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+export function buildSlotDefaultRange(
+  date: Date,
+  viewMode: BoardViewMode,
+  hour?: number
+): { startLocal: string; endLocal: string } {
+  if (viewMode === "day" && typeof hour === "number") {
+    const start = new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      hour,
+      0,
+      0,
+      0
+    );
+    const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);
+    return {
+      startLocal: toLocalDateTimeStr(start),
+      endLocal: toLocalDateTimeStr(end),
+    };
+  }
+  const start = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    8,
+    0,
+    0,
+    0
+  );
+  const end = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    17,
+    0,
+    0,
+    0
+  );
+  return {
+    startLocal: toLocalDateTimeStr(start),
+    endLocal: toLocalDateTimeStr(end),
+  };
+}
+
+export function getMonthCalendarGrid(anchorDate: Date): {
+  monthStart: Date;
+  monthEnd: Date;
+  gridDays: Date[];
+} {
+  const monthStart = new Date(
+    anchorDate.getFullYear(),
+    anchorDate.getMonth(),
+    1,
+    0,
+    0,
+    0,
+    0
+  );
+  const monthEnd = new Date(
+    anchorDate.getFullYear(),
+    anchorDate.getMonth() + 1,
+    0,
+    23,
+    59,
+    59,
+    999
+  );
+  const startDayOfWeek = (monthStart.getDay() + 6) % 7; // Monday = 0
+  const gridStart = addDays(monthStart, -startDayOfWeek);
+  const daysInMonth = monthEnd.getDate();
+  const totalCells = Math.ceil((startDayOfWeek + daysInMonth) / 7) * 7;
+  const gridDays: Date[] = [];
+  for (let i = 0; i < totalCells; i++) {
+    gridDays.push(addDays(gridStart, i));
+  }
+  return { monthStart, monthEnd, gridDays };
+}

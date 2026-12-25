@@ -14,6 +14,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
+import { SopPolicySettingsCard } from "@/components/domain/SopPolicySettingsCard";
 
 function PoliciesMasterContent() {
   const { can } = useRole();
@@ -329,6 +330,8 @@ function PoliciesMasterContent() {
           </Card>
         </div>
       )}
+
+      <SopPolicySettingsCard />
 
       <ConfirmDialog
         open={confirmOpen}

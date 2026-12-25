@@ -52,12 +52,24 @@ func (s *Service) ListVehicles(ctx context.Context, filter ListVehiclesFilter) (
 
 	filter.Page, filter.Limit = normalizePagination(filter.Page, filter.Limit)
 
+	startArg := 2
+	if filter.PoolID != nil {
+		startArg++
+	}
+	if filter.Status != "" {
+		startArg++
+	}
+	if filter.OwnershipType != "" {
+		startArg++
+	}
+	scopeClause, scopeArgs := middleware.VehicleScopeClause(meta, "", startArg)
+
 	var (
 		items []Vehicle
 		total int
 	)
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-		rows, count, err := s.repo.ListVehicles(ctx, tx, meta.TenantID, filter)
+		rows, count, err := s.repo.ListVehicles(ctx, tx, meta.TenantID, filter, scopeClause, scopeArgs)
 		if err != nil {
 			return err
 		}
@@ -85,6 +97,12 @@ func (s *Service) GetVehicle(ctx context.Context, vehicleID uuid.UUID) (*Vehicle
 		}
 		if found == nil {
 			return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
+		}
+		if found.CurrentPoolID != nil && !middleware.HasPoolAccess(meta, *found.CurrentPoolID) {
+			return pkg.NewAppError(http.StatusForbidden, "SCOPE_FORBIDDEN", "Akses kendaraan di luar cakupan pool Anda")
+		}
+		if !middleware.HasOwnershipAccess(meta, found.OwnershipType) {
+			return pkg.NewAppError(http.StatusForbidden, "SCOPE_FORBIDDEN", "Akses kendaraan di luar cakupan kepemilikan Anda")
 		}
 		v = found
 		return nil
@@ -228,6 +246,12 @@ func (s *Service) UpdateVehicle(ctx context.Context, vehicleID uuid.UUID, req Up
 		}
 		if before == nil {
 			return pkg.NewAppError(http.StatusNotFound, "VEHICLE_NOT_FOUND", "Kendaraan tidak ditemukan")
+		}
+		if before.CurrentPoolID != nil && !middleware.HasPoolAccess(meta, *before.CurrentPoolID) {
+			return pkg.NewAppError(http.StatusForbidden, "SCOPE_FORBIDDEN", "Tidak dapat mengubah kendaraan di luar cakupan pool Anda")
+		}
+		if !middleware.HasOwnershipAccess(meta, before.OwnershipType) {
+			return pkg.NewAppError(http.StatusForbidden, "SCOPE_FORBIDDEN", "Tidak dapat mengubah kendaraan di luar cakupan kepemilikan Anda")
 		}
 
 		next := *before

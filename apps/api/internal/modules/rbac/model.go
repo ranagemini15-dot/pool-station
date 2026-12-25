@@ -22,15 +22,17 @@ type AuthUser struct {
 
 // UserAccount represents login & RBAC versioning state in sys_user_accounts.
 type UserAccount struct {
-	ID           uuid.UUID  `json:"id"`
-	TenantID     uuid.UUID  `json:"tenant_id"`
-	UserID       uuid.UUID  `json:"user_id"`
-	AuthProvider string     `json:"auth_provider"`
-	AccessStatus string     `json:"access_status"`
-	PermVersion  int        `json:"perm_version"`
-	MFAEnabled   bool       `json:"mfa_enabled"`
-	PasswordHash *string    `json:"-"`
-	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	ID               uuid.UUID  `json:"id"`
+	TenantID         uuid.UUID  `json:"tenant_id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	AuthProvider     string     `json:"auth_provider"`
+	AccessStatus     string     `json:"access_status"`
+	PermVersion      int        `json:"perm_version"`
+	MFAEnabled       bool       `json:"mfa_enabled"`
+	PasswordHash     *string    `json:"-"`
+	FailedLoginCount int        `json:"-"`
+	LockedUntil      *time.Time `json:"locked_until,omitempty"`
+	LastLoginAt      *time.Time `json:"last_login_at,omitempty"`
 }
 
 // PermissionItem represents a canonical global permission in sys_permissions.

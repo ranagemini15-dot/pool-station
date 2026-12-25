@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/sop_workflow_models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
+import '../../core/services/active_trip_service.dart';
 import '../../core/services/driver_gps_tracker_service.dart';
 import '../../core/services/driver_notification_provider.dart';
 import '../../core/state/session_provider.dart';
@@ -120,6 +121,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
           allAssignments.where((a) => a.isActive).toList();
       final comp = results[2] as SopComplianceSummaryModel?;
 
+      // Sinkronisasi Timer Perjalanan Persisten (tetap berjalan walau aplikasi ditutup berjam-jam / berhari-hari).
+      await ref.read(activeTripProvider.notifier).syncFromBackend(
+            workflows: loaded,
+            assignments: activeAssignments,
+          );
+
       // Sinkronisasi Auto-Start / Auto-Stop GPS Foreground Service (hanya untuk supir aktual, bukan Admin GA)
       if (!isAdminViewer) {
         final onTripGps = loaded
@@ -212,14 +219,23 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             assignmentId: assignment.id,
             status: nextStatus,
           );
+      if (nextStatus == 'IN_PROGRESS') {
+        await ref
+            .read(activeTripProvider.notifier)
+            .recordAssignmentStarted(assignment);
+      } else if (nextStatus == 'COMPLETED') {
+        await ref
+            .read(activeTripProvider.notifier)
+            .stopTrip('DRIVER_ASSIGNMENT', assignment.id);
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTokens.available,
           content: Text(
             nextStatus == 'IN_PROGRESS'
-                ? 'Penugasan ${assignment.assignmentCode} dimulai.'
-                : 'Penugasan ${assignment.assignmentCode} selesai.',
+                ? 'Tugas ${assignment.assignmentCode} dimulai — timer perjalanan aktif!'
+                : 'Check-In selesai: tugas ${assignment.assignmentCode} ditutup & timer berhenti.',
           ),
         ),
       );
@@ -231,6 +247,89 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       );
     } finally {
       if (mounted) setState(() => _updatingAssignmentId = null);
+    }
+  }
+
+  Future<void> _confirmStartAssignmentWithChecklist(
+    DriverAssignmentModel assignment,
+  ) async {
+    bool simOk = true;
+    bool readinessOk = true;
+    bool pickupOk = true;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(
+            'Mulai Tugas — ${assignment.assignmentCode}',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${assignment.requesterName} · ${assignment.vehicleNote}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppTokens.textSecondary,
+                ),
+              ),
+              const SizedBox(height: AppTokens.s2),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeColor: AppTokens.primary,
+                value: simOk,
+                onChanged: (v) => setDlg(() => simOk = v ?? false),
+                title: const Text(
+                  'SIM aktif & kondisi fisik fit untuk mengemudi',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeColor: AppTokens.primary,
+                value: readinessOk,
+                onChanged: (v) => setDlg(() => readinessOk = v ?? false),
+                title: const Text(
+                  'Kesiapan kendaraan sudah dicek (BBM, rem, lampu)',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                activeColor: AppTokens.primary,
+                value: pickupOk,
+                onChanged: (v) => setDlg(() => pickupOk = v ?? false),
+                title: const Text(
+                  'Titik jemput & tujuan sudah dikonfirmasi',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Batal'),
+            ),
+            FilledButton.icon(
+              onPressed: (simOk && readinessOk && pickupOk)
+                  ? () => Navigator.of(ctx).pop(true)
+                  : null,
+              icon: const Icon(Icons.play_arrow_rounded, size: 17),
+              label: const Text('Mulai Tugas'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) {
+      await _updateAssignmentStatus(assignment, 'IN_PROGRESS');
     }
   }
 
@@ -251,7 +350,9 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTokens.available,
-          content: Text('Penugasan $label dikonfirmasi. Selamat bertugas!'),
+          content: Text(
+            'Penugasan $label dikonfirmasi — status Terjadwalkan & terkunci di jadwal Anda.',
+          ),
         ),
       );
       await _load();
@@ -467,7 +568,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'Cek Kondisi Awal (Pre-Check-Out)',
+                        'Mulai Tugas — Ceklist Kesiapan Kendaraan',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
@@ -476,7 +577,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${wf.plateNumber} · ${wf.vehicleName} (${wf.bookingCode})',
+                        '${wf.plateNumber} · ${wf.vehicleName} (${wf.bookingCode}) — isi berurutan agar QR Security terbit',
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppTokens.textSecondary,
@@ -678,7 +779,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         label: Text(
                           submitting
                               ? 'Menyimpan...'
-                              : 'Simpan & Terbitkan QR Keluar',
+                              : 'Selesai Ceklist & Terbitkan QR Security',
                         ),
                       ),
                     ],
@@ -695,15 +796,21 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     etollCtrl.dispose();
 
     if (saved == true && mounted) {
+      await _load();
+      if (!mounted) return;
+      final refreshed =
+          _workflows.where((w) => w.bookingId == wf.bookingId).firstOrNull;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: AppTokens.available,
           content: Text(
-            'Cek kondisi tersimpan! Tunjukkan QR Gate Pass ke Pos Security.',
+            'Ceklist kesiapan selesai! Tunjukkan QR Gate Pass ke Pos Security untuk berangkat.',
           ),
         ),
       );
-      await _load();
+      if (refreshed != null && refreshed.qrImageBytes != null) {
+        _showLargeQrDialog(refreshed);
+      }
     }
   }
 
@@ -1257,6 +1364,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     );
 
     final gps = ref.watch(driverGpsTrackerProvider);
+    final activeTripState = ref.watch(activeTripProvider);
+    final runningTrips = activeTripState.runningTrips;
     final notif = ref.watch(driverNotificationProvider);
     final session = ref.watch(sessionProvider);
     final comp = _compliance;
@@ -1549,6 +1658,15 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Banner Perjalanan Berjalan Persisten (tetap muncul walau app di-close & dibuka ulang)
+                if (runningTrips.isNotEmpty) ...[
+                  for (final trip in runningTrips) ...[
+                    _ActiveTripTimerBanner(trip: trip),
+                    const SizedBox(height: AppTokens.s2),
+                  ],
+                  const SizedBox(height: AppTokens.s1),
+                ],
+
                 // Banner Audit Kepatuhan GPS 90 Hari (jika ada catatan)
                 if (comp != null && comp.totalGpsViolations > 0) ...[
                   AppCard(
@@ -1810,6 +1928,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                   for (final wf in _workflows) ...[
                     _DriverWorkflowCard(
                       wf: wf,
+                      activeTrip: activeTripState.find(
+                        'POOL_BOOKING',
+                        wf.bookingId,
+                      ),
                       fmtDateTime: _fmtDateTime,
                       onPreCheckout: () => _openPreCheckoutSheet(wf),
                       onShowLargeQr: () => _showLargeQrDialog(wf),
@@ -1851,10 +1973,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                   for (final da in _assignments) ...[
                     _DriverAssignmentCard(
                       assignment: da,
+                      activeTrip: activeTripState.find(
+                        'DRIVER_ASSIGNMENT',
+                        da.id,
+                      ),
                       fmtDateTime: _fmtDateTime,
                       updating: _updatingAssignmentId == da.id,
-                      onStart: () =>
-                          _updateAssignmentStatus(da, 'IN_PROGRESS'),
+                      onStart: () => _confirmStartAssignmentWithChecklist(da),
                       onComplete: () =>
                           _updateAssignmentStatus(da, 'COMPLETED'),
                     ),
@@ -1873,6 +1998,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
 class _DriverWorkflowCard extends StatelessWidget {
   const _DriverWorkflowCard({
     required this.wf,
+    required this.activeTrip,
     required this.fmtDateTime,
     required this.onPreCheckout,
     required this.onShowLargeQr,
@@ -1883,6 +2009,7 @@ class _DriverWorkflowCard extends StatelessWidget {
   });
 
   final SopWorkflowModel wf;
+  final ActiveTripRecord? activeTrip;
   final String Function(DateTime?) fmtDateTime;
   final VoidCallback onPreCheckout;
   final VoidCallback onShowLargeQr;
@@ -1989,7 +2116,13 @@ class _DriverWorkflowCard extends StatelessWidget {
                   ],
                 ),
               ),
-              AppStatusChip(status: wf.bookingStatus),
+              AppStatusChip(
+                status: wf.isScheduledLocked
+                    ? 'SCHEDULED'
+                    : wf.isReadyToStartTask
+                        ? 'APPROVED'
+                        : wf.bookingStatus,
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -2079,9 +2212,31 @@ class _DriverWorkflowCard extends StatelessWidget {
           _SopFiveStageStepper(wf: wf),
           const SizedBox(height: AppTokens.s3),
 
-          // Tahap 1: Wajib Cek Kondisi Awal + Foto 4 Sisi (terkunci sebelum grace time kecuali Break-Glass)
+          // Tahap 1: Konfirmasi -> Terjadwalkan (terkunci) -> Mulai Tugas di Hari-H (Ceklist & QR)
           if (wf.needsPreCheckout) ...[
-            if (!wf.canStartPreCheckout) ...[
+            if (!wf.isDriverConfirmed && !wf.isEmergency) ...[
+              Container(
+                padding: const EdgeInsets.all(AppTokens.s3),
+                margin: const EdgeInsets.only(bottom: AppTokens.s2),
+                decoration: BoxDecoration(
+                  color: AppTokens.primarySoft,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                ),
+                child: const Text(
+                  'Konfirmasi terima penugasan di atas agar status berubah menjadi Terjadwalkan & terkunci di jadwal booking Anda.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppTokens.primary,
+                  ),
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.lock_outline_rounded, size: 18),
+                label: const Text('Menunggu Konfirmasi Terima'),
+              ),
+            ] else if (!wf.canStartPreCheckout) ...[
               Container(
                 padding: const EdgeInsets.all(AppTokens.s3),
                 margin: const EdgeInsets.only(bottom: AppTokens.s2),
@@ -2096,7 +2251,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Icon(
-                      Icons.schedule_rounded,
+                      Icons.event_available_rounded,
                       size: 16,
                       color: AppTokens.maintenance,
                     ),
@@ -2104,7 +2259,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         wf.preCheckoutLockedReason ??
-                            'Dibuka mulai ${fmtDateTime(wf.preCheckoutEarliestAt)} (H-${wf.preCheckoutGraceMinutes} mnt sebelum berangkat).',
+                            'Terjadwalkan & terkunci — tombol Mulai Tugas aktif pada tanggal jadwal (${wf.startTime != null ? DateFormat("dd MMM yyyy").format(wf.startTime!.toLocal()) : "-"}).',
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -2118,8 +2273,10 @@ class _DriverWorkflowCard extends StatelessWidget {
               ),
               FilledButton.icon(
                 onPressed: null,
-                icon: const Icon(Icons.lock_clock_rounded, size: 18),
-                label: const Text('Belum Masuk Waktu Persiapan'),
+                icon: const Icon(Icons.event_available_rounded, size: 18),
+                label: Text(
+                  'Terjadwalkan · ${wf.startTime != null ? DateFormat("dd MMM yyyy").format(wf.startTime!.toLocal()) : "-"}',
+                ),
               ),
             ] else
               FilledButton.icon(
@@ -2127,13 +2284,13 @@ class _DriverWorkflowCard extends StatelessWidget {
                 icon: Icon(
                   wf.isEmergency
                       ? Icons.flash_on_rounded
-                      : Icons.camera_alt_rounded,
+                      : Icons.play_arrow_rounded,
                   size: 18,
                 ),
                 label: Text(
                   wf.isEmergency
-                      ? '1. Persiapan Cepat Break-Glass'
-                      : '1. Mulai Persiapan & Ceklis (Foto 4 Sisi)',
+                      ? 'Mulai Tugas Darurat (Break-Glass)'
+                      : 'Mulai Tugas — Ceklist Kesiapan Kendaraan',
                 ),
               ),
           ],
@@ -2215,8 +2372,68 @@ class _DriverWorkflowCard extends StatelessWidget {
             ),
           ],
 
-          // Tahap 3: Sedang dalam perjalanan (GPS aktif di Foreground)
+          // Tahap 3: Sedang dalam perjalanan (Timer persisten + GPS aktif di Foreground)
           if (wf.isOnTrip) ...[
+            if (activeTrip != null || wf.gateCheckoutAt != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: AppTokens.s2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppTokens.s3,
+                  vertical: AppTokens.s2,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTokens.availableSoft,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                  border: Border.all(
+                    color: AppTokens.available.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.timer_rounded,
+                      size: 18,
+                      color: AppTokens.available,
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Timer Perjalanan Berjalan',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: AppTokens.available,
+                            ),
+                          ),
+                          Text(
+                            formatElapsedTripDuration(
+                              activeTrip?.startedAt ?? wf.gateCheckoutAt!,
+                            ),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: AppTokens.textPrimary,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Text(
+                      'Aktif s/d\nCheck-In',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        color: AppTokens.available,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Container(
               padding: const EdgeInsets.all(AppTokens.s3),
               decoration: BoxDecoration(
@@ -2224,7 +2441,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppTokens.rSm),
               ),
               child: Text(
-                'Menunggu scan gerbang masuk oleh Pos Security (QR unit: ${wf.vehicleQrCode}) sebelum inspeksi akhir dibuka. GPS berhenti otomatis saat mobil dipindai masuk.',
+                'Kendaraan sedang jalan · Status & timer tetap berjalan walau aplikasi ditutup. Timer & GPS berhenti otomatis saat scan Check-In masuk pool di Pos Security (QR unit: ${wf.vehicleQrCode}).',
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -2254,8 +2471,41 @@ class _DriverWorkflowCard extends StatelessWidget {
             ),
           ],
 
-          // Tahap 4: Mobil sudah masuk gerbang -> isi inspeksi akhir di parkiran
+          // Tahap 4: Mobil sudah masuk gerbang -> timer berhenti & isi inspeksi akhir di parkiran
           if (wf.canStartPostCheckin) ...[
+            if (wf.gateCheckoutAt != null && wf.gateReturnedAt != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: AppTokens.s2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppTokens.s3,
+                  vertical: AppTokens.s2,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTokens.availableSoft,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.timer_off_rounded,
+                      size: 16,
+                      color: AppTokens.available,
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: Text(
+                        'Check-In pool berhasil · Timer berhenti (Total: ${formatElapsedTripDuration(wf.gateCheckoutAt!, wf.gateReturnedAt)})',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppTokens.available,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             _buildKeyReturnCountdown(wf),
             Row(
               children: [
@@ -2307,6 +2557,7 @@ class _DriverWorkflowCard extends StatelessWidget {
 class _DriverAssignmentCard extends StatelessWidget {
   const _DriverAssignmentCard({
     required this.assignment,
+    required this.activeTrip,
     required this.fmtDateTime,
     required this.updating,
     required this.onStart,
@@ -2314,6 +2565,7 @@ class _DriverAssignmentCard extends StatelessWidget {
   });
 
   final DriverAssignmentModel assignment;
+  final ActiveTripRecord? activeTrip;
   final String Function(DateTime?) fmtDateTime;
   final bool updating;
   final VoidCallback onStart;
@@ -2365,7 +2617,13 @@ class _DriverAssignmentCard extends StatelessWidget {
                 ),
               ),
               AppStatusChip(
-                status: assignment.isInProgress ? 'IN_USE' : 'BOOKED',
+                status: assignment.isInProgress
+                    ? 'IN_USE'
+                    : assignment.isScheduledLocked
+                        ? 'SCHEDULED'
+                        : assignment.needsDriverAck
+                            ? 'PENDING'
+                            : 'BOOKED',
               ),
             ],
           ),
@@ -2405,13 +2663,59 @@ class _DriverAssignmentCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: AppTokens.s3),
-          if (assignment.isScheduled)
-            FilledButton.icon(
-              onPressed: updating ? null : onStart,
-              icon: const Icon(Icons.play_arrow_rounded, size: 18),
-              label: Text(updating ? 'Memproses...' : 'Mulai Tugas'),
-            )
-          else if (assignment.isInProgress)
+          if (assignment.isScheduled) ...[
+            if (!assignment.isDriverConfirmed)
+              FilledButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.lock_outline_rounded, size: 18),
+                label: const Text('Konfirmasi Terima Terlebih Dahulu'),
+              )
+            else if (!assignment.isScheduledDayReached)
+              FilledButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.event_available_rounded, size: 18),
+                label: Text(
+                  'Terjadwalkan · ${assignment.startTime != null ? DateFormat("dd MMM yyyy").format(assignment.startTime!.toLocal()) : "-"}',
+                ),
+              )
+            else
+              FilledButton.icon(
+                onPressed: updating ? null : onStart,
+                icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                label: Text(updating ? 'Memproses...' : 'Mulai Tugas'),
+              ),
+          ] else if (assignment.isInProgress) ...[
+            if (activeTrip != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: AppTokens.s2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppTokens.s3,
+                  vertical: AppTokens.s2,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTokens.availableSoft,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.timer_rounded,
+                      size: 18,
+                      color: AppTokens.available,
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Text(
+                      'Durasi Jalan: ${formatElapsedTripDuration(activeTrip!.startedAt)}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: AppTokens.textPrimary,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             FilledButton.icon(
               onPressed: updating ? null : onComplete,
               style: FilledButton.styleFrom(
@@ -2419,8 +2723,97 @@ class _DriverAssignmentCard extends StatelessWidget {
                 foregroundColor: AppTokens.surface,
               ),
               icon: const Icon(Icons.check_circle_rounded, size: 18),
-              label: Text(updating ? 'Memproses...' : 'Selesai Tugas'),
+              label: Text(
+                updating ? 'Memproses...' : 'Check-In / Selesai Tugas',
+              ),
             ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ActiveTripTimerBanner extends StatelessWidget {
+  const _ActiveTripTimerBanner({required this.trip});
+
+  final ActiveTripRecord trip;
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed = formatElapsedTripDuration(trip.startedAt);
+    return Container(
+      padding: const EdgeInsets.all(AppTokens.s3),
+      decoration: BoxDecoration(
+        color: AppTokens.primary,
+        borderRadius: BorderRadius.circular(AppTokens.rLg),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: const BoxDecoration(
+              color: AppTokens.primaryHover,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.directions_car_rounded,
+              color: AppTokens.surface,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: AppTokens.s3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'PERJALANAN SEDANG BERJALAN',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: AppTokens.primarySoft,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+                Text(
+                  '${trip.plateNumber} · ${trip.destination}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppTokens.surface,
+                  ),
+                ),
+                const Text(
+                  'Status tetap aktif walau aplikasi ditutup · berhenti saat Check-In pool',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: AppTokens.primarySoft,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppTokens.s2),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppTokens.surface,
+              borderRadius: BorderRadius.circular(AppTokens.rSm),
+            ),
+            child: Text(
+              elapsed,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: AppTokens.primary,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
         ],
       ),
     );

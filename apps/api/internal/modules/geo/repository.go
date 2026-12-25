@@ -301,3 +301,29 @@ func (r *Repository) ListAlerts(ctx context.Context, tx pgx.Tx, tenantID uuid.UU
 	}
 	return alerts, total, rows.Err()
 }
+
+// AcknowledgeAlert marks a geofence alert as acknowledged by actorID.
+func (r *Repository) AcknowledgeAlert(ctx context.Context, tx pgx.Tx, tenantID, alertID, actorID uuid.UUID) (*GeofenceAlert, error) {
+	const q = `
+		UPDATE geo_geofence_alerts
+		SET acknowledged_by = $3,
+		    acknowledged_at = NOW()
+		WHERE tenant_id = $1 AND id = $2
+		RETURNING
+			id, tenant_id, vehicle_id, booking_id, geofence_id, alert_type::text, message,
+			ST_Y("position"::geometry), ST_X("position"::geometry),
+			acknowledged_by, acknowledged_at, created_at
+	`
+	var a GeofenceAlert
+	err := tx.QueryRow(ctx, q, tenantID, alertID, actorID).Scan(
+		&a.ID, &a.TenantID, &a.VehicleID, &a.BookingID, &a.GeofenceID, &a.AlertType, &a.Message,
+		&a.Latitude, &a.Longitude, &a.AcknowledgedBy, &a.AcknowledgedAt, &a.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("acknowledge geofence alert: %w", err)
+	}
+	return &a, nil
+}

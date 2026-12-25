@@ -150,3 +150,18 @@ func (h *Handler) ListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	pkg.RespondOK(w, http.StatusOK, "Daftar alert geofence berhasil diambil", items, meta)
 }
+
+// AcknowledgeAlert handles POST /api/v1/geofence-alerts/{id}/acknowledge.
+func (h *Handler) AcknowledgeAlert(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ALERT_ID", "Parameter id alert harus berupa UUID valid")
+		return
+	}
+	alert, err := h.svc.AcknowledgeAlert(r.Context(), id)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Alert geofence berhasil dikonfirmasi (acknowledged)", alert, nil)
+}

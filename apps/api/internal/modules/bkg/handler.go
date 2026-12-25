@@ -234,6 +234,29 @@ func (h *Handler) ReassignVehicle(w http.ResponseWriter, r *http.Request) {
 	pkg.RespondOK(w, http.StatusOK, "Kendaraan booking berhasil diganti", resp, nil)
 }
 
+// Reschedule handles PATCH /api/v1/bookings/{id}/reschedule.
+func (h *Handler) Reschedule(w http.ResponseWriter, r *http.Request) {
+	bookingID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_BOOKING_ID", "Parameter id booking harus berupa UUID valid")
+		return
+	}
+
+	var req RescheduleBookingRequest
+	if err := decodeJSONBody(r, &req, false); err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
+		return
+	}
+
+	booking, err := h.svc.RescheduleBooking(r.Context(), bookingID, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+
+	pkg.RespondOK(w, http.StatusOK, "Jadwal booking berhasil diperbarui", booking, nil)
+}
+
 func parseUUIDParam(r *http.Request, name string) (uuid.UUID, error) {
 	return uuid.Parse(strings.TrimSpace(chi.URLParam(r, name)))
 }

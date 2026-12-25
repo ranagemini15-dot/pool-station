@@ -1117,37 +1117,59 @@ WHERE tenant_id = $1
 	return cnt, nil
 }
 
-// ListBookings queries bkg_bookings with optional filters and returns items plus total count.
-func (r *Repository) ListBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, filter ListBookingsFilter) ([]Booking, int, error) {
-	conditions := []string{"tenant_id = $1"}
+// ListBookings queries bkg_bookings with optional filters and an optional anti-IDOR scope clause,
+// returning items plus total count.
+func (r *Repository) ListBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, filter ListBookingsFilter, scopeClause string, scopeArgs []any) ([]Booking, int, error) {
+	hasScope := strings.TrimSpace(scopeClause) != ""
+	prefix := ""
+	if hasScope {
+		prefix = "b."
+	}
+
+	conditions := []string{prefix + "tenant_id = $1"}
 	args := []any{tenantID}
 	idx := 2
 
 	if filter.Status != "" {
-		conditions = append(conditions, fmt.Sprintf("status = $%d::public.booking_status", idx))
+		conditions = append(conditions, fmt.Sprintf("%sstatus = $%d::public.booking_status", prefix, idx))
 		args = append(args, filter.Status)
 		idx++
 	}
 	if filter.VehicleID != nil {
-		conditions = append(conditions, fmt.Sprintf("vehicle_id = $%d", idx))
+		conditions = append(conditions, fmt.Sprintf("%svehicle_id = $%d", prefix, idx))
 		args = append(args, *filter.VehicleID)
 		idx++
 	}
 	if filter.From != nil {
-		conditions = append(conditions, fmt.Sprintf("end_time >= $%d", idx))
+		conditions = append(conditions, fmt.Sprintf("%send_time >= $%d", prefix, idx))
 		args = append(args, *filter.From)
 		idx++
 	}
 	if filter.To != nil {
-		conditions = append(conditions, fmt.Sprintf("start_time <= $%d", idx))
+		conditions = append(conditions, fmt.Sprintf("%sstart_time <= $%d", prefix, idx))
 		args = append(args, *filter.To)
 		idx++
+	}
+	if hasScope {
+		conditions = append(conditions, scopeClause)
+		args = append(args, scopeArgs...)
+		idx += len(scopeArgs)
 	}
 
 	whereClause := strings.Join(conditions, " AND ")
 
 	var total int
-	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM bkg_bookings WHERE %s`, whereClause)
+	var countQuery string
+	if hasScope {
+		countQuery = fmt.Sprintf(`
+SELECT COUNT(*)
+FROM bkg_bookings b
+LEFT JOIN flt_vehicles v ON v.id = b.vehicle_id AND v.tenant_id = b.tenant_id
+LEFT JOIN emp_user u ON u.id = b.requester_id AND u.tenant_id = b.tenant_id
+WHERE %s`, whereClause)
+	} else {
+		countQuery = fmt.Sprintf(`SELECT COUNT(*) FROM bkg_bookings WHERE %s`, whereClause)
+	}
 	if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count bookings: %w", err)
 	}
@@ -1164,13 +1186,32 @@ func (r *Repository) ListBookings(ctx context.Context, tx pgx.Tx, tenantID uuid.
 	}
 	offset := (page - 1) * limit
 
-	query := fmt.Sprintf(`
+	var query string
+	if hasScope {
+		query = fmt.Sprintf(`
+SELECT %s
+FROM bkg_bookings
+WHERE tenant_id = $1
+  AND id IN (
+    SELECT b.id
+    FROM bkg_bookings b
+    LEFT JOIN flt_vehicles v ON v.id = b.vehicle_id AND v.tenant_id = b.tenant_id
+    LEFT JOIN emp_user u ON u.id = b.requester_id AND u.tenant_id = b.tenant_id
+    WHERE %s
+    ORDER BY b.start_time DESC, b.created_at DESC
+    LIMIT $%d OFFSET $%d
+  )
+ORDER BY start_time DESC, created_at DESC
+`, bookingSelectColumns, whereClause, idx, idx+1)
+	} else {
+		query = fmt.Sprintf(`
 SELECT %s
 FROM bkg_bookings
 WHERE %s
 ORDER BY start_time DESC, created_at DESC
 LIMIT $%d OFFSET $%d
 `, bookingSelectColumns, whereClause, idx, idx+1)
+	}
 	queryArgs := append(append([]any{}, args...), limit, offset)
 
 	rows, err := tx.Query(ctx, query, queryArgs...)
@@ -1287,6 +1328,103 @@ RETURNING %s
 `, bookingSelectColumns)
 
 	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID, newVehicleID))
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// DriverAckSummary captures driver acknowledgement status for a pool booking.
+type DriverAckSummary struct {
+	AckStatus   string
+	ConfirmedAt *time.Time
+}
+
+// ListDriverAcksByBookings batch-loads acknowledgement status for POOL_BOOKING rows (no N+1).
+func (r *Repository) ListDriverAcksByBookings(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID uuid.UUID,
+	bookingIDs []uuid.UUID,
+) (map[uuid.UUID]DriverAckSummary, error) {
+	out := make(map[uuid.UUID]DriverAckSummary, len(bookingIDs))
+	if len(bookingIDs) == 0 {
+		return out, nil
+	}
+	const query = `
+SELECT task_id, ack_status, COALESCE(confirmed_at, appealed_at)
+FROM ops_driver_acknowledgements
+WHERE tenant_id = $1
+  AND task_kind = 'POOL_BOOKING'
+  AND task_id = ANY($2::uuid[])
+`
+	rows, err := tx.Query(ctx, query, tenantID, bookingIDs)
+	if err != nil {
+		return out, fmt.Errorf("list driver acks by bookings: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var taskID uuid.UUID
+		var status string
+		var ackAt *time.Time
+		if err := rows.Scan(&taskID, &status, &ackAt); err != nil {
+			return out, fmt.Errorf("scan driver ack summary: %w", err)
+		}
+		out[taskID] = DriverAckSummary{
+			AckStatus:   strings.ToUpper(strings.TrimSpace(status)),
+			ConfirmedAt: ackAt,
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetBookingDriverAck returns the driver acknowledgement summary for a single pool booking.
+func (r *Repository) GetBookingDriverAck(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, bookingID uuid.UUID,
+) (*DriverAckSummary, error) {
+	const query = `
+SELECT ack_status, COALESCE(confirmed_at, appealed_at)
+FROM ops_driver_acknowledgements
+WHERE tenant_id = $1
+  AND task_kind = 'POOL_BOOKING'
+  AND task_id = $2
+LIMIT 1
+`
+	var summary DriverAckSummary
+	err := tx.QueryRow(ctx, query, tenantID, bookingID).Scan(&summary.AckStatus, &summary.ConfirmedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get booking driver ack: %w", err)
+	}
+	summary.AckStatus = strings.ToUpper(strings.TrimSpace(summary.AckStatus))
+	return &summary, nil
+}
+
+// UpdateBookingSchedule updates vehicle_id, start_time, end_time, and blocked_range on bkg_bookings.
+func (r *Repository) UpdateBookingSchedule(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, bookingID, vehicleID uuid.UUID,
+	startTime, endTime, blockedEnd time.Time,
+) (*Booking, error) {
+	query := fmt.Sprintf(`
+UPDATE bkg_bookings
+SET
+vehicle_id = $3,
+start_time = $4,
+end_time = $5,
+blocked_range = tstzrange($4, $6, '[)'),
+updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+RETURNING %s
+`, bookingSelectColumns)
+
+	b, err := scanBooking(tx.QueryRow(ctx, query, tenantID, bookingID, vehicleID, startTime, endTime, blockedEnd))
 	if err != nil {
 		return nil, err
 	}

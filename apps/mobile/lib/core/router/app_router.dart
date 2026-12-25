@@ -11,6 +11,7 @@ import '../../features/driver/driver_expenses_screen.dart';
 import '../../features/driver/driver_schedule_screen.dart';
 import '../../features/driver/driver_tasks_screen.dart';
 import '../../features/handover/handover_screen.dart';
+import '../../features/help/help_screen.dart';
 import '../../features/incident/incident_screen.dart';
 import '../../features/opname/opname_screen.dart';
 import '../network/api_error.dart';
@@ -283,6 +284,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
         ),
       ),
+      GoRoute(
+        path: '/help',
+        builder: (_, _) => const HelpScreen(),
+      ),
     ],
   );
 });
@@ -485,6 +490,18 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: AppTokens.s2),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      context.push('/help');
+                    },
+                    icon: const Icon(Icons.help_outline_rounded, size: 17),
+                    label: const Text('Pusat Bantuan & Panduan'),
+                  ),
                 ),
                 const SizedBox(height: AppTokens.s3),
                 const Divider(height: 1),
@@ -741,6 +758,12 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
           ],
         ),
         actions: [
+          _HeaderIconButton(
+            icon: Icons.help_outline_rounded,
+            tooltip: 'Pusat Bantuan & Panduan',
+            onPressed: () => context.push('/help'),
+          ),
+          const SizedBox(width: AppTokens.s2),
           _HeaderIconButton(
             icon: Icons.notifications_none_rounded,
             tooltip: 'Notifikasi operasional',

@@ -3,9 +3,6 @@ package asset
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -218,10 +215,11 @@ func resolveEventPath(cfg map[string]any, eventType string) string {
 func (w *OutboxWorker) applyConnectorAuth(req *http.Request, conn *ERPConnectorConfig) {
 	secrets := map[string]any{}
 	if conn.SecretsEnc != nil && strings.TrimSpace(*conn.SecretsEnc) != "" {
-		if plain, err := decryptSecretGCM(w.encKey, *conn.SecretsEnc); err == nil {
-			_ = json.Unmarshal([]byte(plain), &secrets)
-		} else {
-			_ = json.Unmarshal([]byte(*conn.SecretsEnc), &secrets)
+		plain, err := pkg.DecryptAESGCM(w.encKey, *conn.SecretsEnc)
+		if err != nil {
+			log.Printf("erp outbox: gagal mendekripsi auth_config_encrypted konektor %s: %v", conn.ConnectorID, err)
+		} else if unmErr := json.Unmarshal([]byte(plain), &secrets); unmErr != nil {
+			log.Printf("erp outbox: format JSON kredensial konektor %s tidak valid", conn.ConnectorID)
 		}
 	}
 
@@ -254,33 +252,6 @@ func (w *OutboxWorker) applyConnectorAuth(req *http.Request, conn *ERPConnectorC
 			req.SetBasicAuth(user, pass)
 		}
 	}
-}
-
-func decryptSecretGCM(key []byte, encoded string) (string, error) {
-	if len(key) != 32 {
-		return "", fmt.Errorf("invalid aes key length")
-	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	ns := gcm.NonceSize()
-	if len(raw) <= ns {
-		return "", fmt.Errorf("ciphertext too short")
-	}
-	plain, err := gcm.Open(nil, raw[:ns], raw[ns:], nil)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
 }
 
 func firstString(m map[string]any, keys ...string) string {

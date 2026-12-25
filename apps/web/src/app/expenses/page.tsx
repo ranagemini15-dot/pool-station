@@ -16,6 +16,7 @@ import {
   getVehicles,
   getWorkOrders,
 } from "@/lib/api";
+import { getFleetTCO, type FleetTCOSummary } from "@/lib/fleetio-api";
 import type { Booking, Vehicle, WorkOrder } from "@/lib/types";
 import { formatCurrencyIDR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ function ExpensesContent() {
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [workOrders, setWorkOrders] = React.useState<WorkOrder[]>([]);
   const [bookings, setBookings] = React.useState<Booking[]>([]);
+  const [tco, setTco] = React.useState<FleetTCOSummary | null>(null);
   const [search, setSearch] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
@@ -57,14 +59,16 @@ function ExpensesContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [vRes, woRes, bRes] = await Promise.all([
+      const [vRes, woRes, bRes, tcoRes] = await Promise.all([
         getVehicles({ limit: 100 }),
         getWorkOrders({ limit: 100 }),
         getBookings({ limit: 100 }),
+        getFleetTCO(12).catch(() => null),
       ]);
       setVehicles(vRes.items);
       setWorkOrders(woRes.items);
       setBookings(bRes.items);
+      setTco(tcoRes);
       if (bRes.items.length > 0) {
         setBookingId((prev) => prev || bRes.items[0].id);
       }
@@ -206,6 +210,44 @@ function ExpensesContent() {
           loading={loading}
         />
       </div>
+
+      {tco && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <CardTitle>True TCO per KM ({tco.months} Bulan Terakhir)</CardTitle>
+                <CardDescription>
+                  Agregasi penuh penyusutan/sewa + Work Order + BBM + tol/parkir + ban + tilang E-TLE dibagi KM aktual.
+                </CardDescription>
+              </div>
+              <span className="font-heading text-lg font-bold text-primary tabular-nums">
+                {formatCurrencyIDR(tco.avg_tco_per_km)} / km
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-muted-foreground">Total True TCO</p>
+                <p className="font-mono text-sm font-bold text-foreground tabular-nums">{formatCurrencyIDR(tco.fleet_total_tco)}</p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-muted-foreground">Total KM Terlacak</p>
+                <p className="font-mono text-sm font-bold text-foreground tabular-nums">{tco.total_tracked_km.toLocaleString("id-ID")} km</p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-muted-foreground">Total BBM + Ban</p>
+                <p className="font-mono text-sm font-bold text-foreground tabular-nums">{formatCurrencyIDR(tco.total_fuel_cost + tco.total_tire_cost)}</p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-muted-foreground">Efisiensi Rata-rata</p>
+                <p className="font-mono text-sm font-bold text-primary tabular-nums">{tco.fleet_avg_km_per_liter.toFixed(1)} km/L</p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Komposisi Biaya Proporsional */}
       <Card>

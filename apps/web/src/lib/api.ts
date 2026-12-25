@@ -397,6 +397,75 @@ export async function updateDriverAssignmentStatus(
   return res.data;
 }
 
+export async function rescheduleDriverAssignment(
+  id: string,
+  payload: {
+    start_time: string;
+    end_time: string;
+    driver_id?: string;
+    reason?: string;
+  }
+): Promise<DriverAssignment> {
+  const res = await apiFetch<DriverAssignment>(
+    `/driver-assignments/${id}/reschedule`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function getDriverAppeals(
+  status?: "ALL" | "APPEALED" | "APPEAL_APPROVED" | "APPEAL_REJECTED"
+): Promise<{
+  pending_count: number;
+  total: number;
+  items: import("./types").DriverAppealItem[];
+}> {
+  const qs = buildQuery({ status: status && status !== "ALL" ? status : undefined });
+  const res = await apiFetch<import("./types").DriverAppealListResponse>(
+    `/driver/appeals${qs}`
+  );
+  return (
+    res.data ?? {
+      pending_count: 0,
+      total: 0,
+      items: [],
+    }
+  );
+}
+
+export async function reviewDriverAppeal(
+  kind: "pool" | "assignment",
+  taskId: string,
+  payload: {
+    decision: "APPROVED" | "REJECTED";
+    replacement_driver_id?: string;
+    review_notes?: string;
+  }
+): Promise<{
+  task_kind: string;
+  task_id: string;
+  task_code: string;
+  ack_status: string;
+  replacement_driver_id?: string;
+  review_notes?: string;
+}> {
+  const res = await apiFetch<{
+    task_kind: string;
+    task_id: string;
+    task_code: string;
+    ack_status: string;
+    replacement_driver_id?: string;
+    review_notes?: string;
+  }>(`/driver/appeals/${kind}/${taskId}/review`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function getDriverSchedules(params?: {
   driver_id?: string;
   schedule_type?: string;
@@ -655,6 +724,22 @@ export async function cancelBooking(
   const res = await apiFetch<Booking>(`/bookings/${bookingId}/cancel`, {
     method: "POST",
     body: JSON.stringify({ reason: reason || "" }),
+  });
+  return res.data;
+}
+
+export async function rescheduleBooking(
+  bookingId: string,
+  payload: {
+    start_time: string;
+    end_time: string;
+    vehicle_id?: string;
+    reason?: string;
+  }
+): Promise<Booking> {
+  const res = await apiFetch<Booking>(`/bookings/${bookingId}/reschedule`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
   return res.data;
 }

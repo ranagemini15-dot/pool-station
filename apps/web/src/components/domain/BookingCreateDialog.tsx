@@ -42,6 +42,10 @@ interface BookingCreateDialogProps {
   open: boolean;
   onClose: () => void;
   defaultVehicleId?: string;
+  defaultStartTime?: string;
+  defaultEndTime?: string;
+  defaultDriverMode?: DriverMode;
+  defaultInternalDriverId?: string;
   onSuccess?: () => void;
 }
 
@@ -49,6 +53,10 @@ export function BookingCreateDialog({
   open,
   onClose,
   defaultVehicleId,
+  defaultStartTime,
+  defaultEndTime,
+  defaultDriverMode,
+  defaultInternalDriverId,
   onSuccess,
 }: BookingCreateDialogProps) {
   const { persona, role } = useRole();
@@ -107,8 +115,14 @@ export function BookingCreateDialog({
     tomorrowStart.setHours(9, 0, 0, 0);
     const tomorrowEnd = new Date(tomorrowStart);
     tomorrowEnd.setHours(12, 0, 0, 0);
-    setStartTime((prev) => prev || toLocalDateTimeInputValue(tomorrowStart));
-    setEndTime((prev) => prev || toLocalDateTimeInputValue(tomorrowEnd));
+    setStartTime(defaultStartTime || toLocalDateTimeInputValue(tomorrowStart));
+    setEndTime(defaultEndTime || toLocalDateTimeInputValue(tomorrowEnd));
+    if (defaultDriverMode) {
+      setDriverMode(defaultDriverMode);
+    }
+    if (defaultInternalDriverId !== undefined) {
+      setInternalDriverId(defaultInternalDriverId);
+    }
 
     setLoadingRefs(true);
     const empPromise = isGA
@@ -145,7 +159,16 @@ export function BookingCreateDialog({
         );
       })
       .finally(() => setLoadingRefs(false));
-  }, [open, defaultVehicleId, isGA, persona.id]);
+  }, [
+    open,
+    defaultVehicleId,
+    defaultStartTime,
+    defaultEndTime,
+    defaultDriverMode,
+    defaultInternalDriverId,
+    isGA,
+    persona.id,
+  ]);
 
   // Auto-switch off INTERNAL_DRIVER when tripPurpose becomes PRIBADI
   React.useEffect(() => {
@@ -171,9 +194,16 @@ export function BookingCreateDialog({
     getAvailableDrivers(startRFC, endRFC)
       .then((list) => {
         setDrivers(list);
-        setInternalDriverId((prev) =>
-          prev && list.some((d) => d.driver_id === prev) ? prev : ""
-        );
+        setInternalDriverId((prev) => {
+          if (prev && list.some((d) => d.driver_id === prev)) return prev;
+          if (
+            defaultInternalDriverId &&
+            list.some((d) => d.driver_id === defaultInternalDriverId)
+          ) {
+            return defaultInternalDriverId;
+          }
+          return "";
+        });
       })
       .catch(() => {
         setDrivers([]);

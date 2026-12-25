@@ -109,8 +109,8 @@ func scanVehicle(row pgx.Row) (*Vehicle, error) {
 	return &v, nil
 }
 
-// ListVehicles returns paginated vehicles with optional filters.
-func (r *Repository) ListVehicles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, filter ListVehiclesFilter) ([]Vehicle, int, error) {
+// ListVehicles returns paginated vehicles with optional filters and an optional anti-IDOR scope clause.
+func (r *Repository) ListVehicles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, filter ListVehiclesFilter, scopeClause string, scopeArgs []any) ([]Vehicle, int, error) {
 	conditions := []string{"tenant_id = $1"}
 	args := []any{tenantID}
 	idx := 2
@@ -129,6 +129,11 @@ func (r *Repository) ListVehicles(ctx context.Context, tx pgx.Tx, tenantID uuid.
 		conditions = append(conditions, fmt.Sprintf("ownership_type = $%d::public.vehicle_ownership", idx))
 		args = append(args, filter.OwnershipType)
 		idx++
+	}
+	if strings.TrimSpace(scopeClause) != "" {
+		conditions = append(conditions, scopeClause)
+		args = append(args, scopeArgs...)
+		idx += len(scopeArgs)
 	}
 
 	whereClause := strings.Join(conditions, " AND ")

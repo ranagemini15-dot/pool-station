@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Lock,
   MapPin,
   Shield,
   User,
@@ -18,6 +19,7 @@ import { cn, formatDateTimeID } from "@/lib/utils";
 import {
   type BoardViewMode,
   type PositionedSlot,
+  type TimelineDragMode,
   computeDurationLabel,
   formatReturnETA,
   formatSlotRangeLabel,
@@ -63,6 +65,15 @@ interface TimelineSlotBlockProps {
   returnPoolName?: string;
   bufferMinutes: number;
   now: Date;
+  draggable?: boolean;
+  resizableStart?: boolean;
+  resizableEnd?: boolean;
+  isDragging?: boolean;
+  onDragHandlePointerDown?: (
+    e: React.PointerEvent,
+    mode: TimelineDragMode,
+    slot: PositionedSlot<Booking>
+  ) => void;
   onClick?: (booking: Booking) => void;
   onHoverStart?: (state: TimelineHoverState) => void;
   onHoverEnd?: () => void;
@@ -79,6 +90,11 @@ export function TimelineSlotBlock({
   returnPoolName,
   bufferMinutes,
   now,
+  draggable,
+  resizableStart,
+  resizableEnd,
+  isDragging,
+  onDragHandlePointerDown,
   onClick,
   onHoverStart,
   onHoverEnd,
@@ -100,6 +116,9 @@ export function TimelineSlotBlock({
   const isPending = booking.status === "PENDING_APPROVAL";
   const isApproved = booking.status === "APPROVED";
   const isDone = booking.status === "CHECKED_IN" || booking.status === "COMPLETED";
+  const isLocked = Boolean(
+    booking.is_schedule_locked || booking.driver_ack_status === "CONFIRMED"
+  );
   const crossDay = isCrossDay(start, end);
 
   const showBuffer = bufferWidthPercent > 0;
@@ -154,19 +173,49 @@ export function TimelineSlotBlock({
         top: `${laneTopPx}px`,
         height: `${laneHeightPx}px`,
       }}
-      className="absolute z-10 flex items-stretch"
+      className={cn(
+        "group/slot absolute z-10 flex items-stretch transition-opacity",
+        isDragging && "opacity-40"
+      )}
     >
+      {resizableStart && !continuesBefore && (
+        <div
+          role="separator"
+          aria-label="Geser sisi kiri untuk ubah waktu mulai"
+          title="Geser sisi kiri untuk ubah waktu/hari mulai"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            onDragHandlePointerDown?.(e, "resize-start", slot);
+          }}
+          className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-center rounded-l-md transition-colors hover:bg-primary/25"
+        >
+          <span className="h-5 w-0.5 rounded-full bg-current opacity-0 transition-opacity group-hover/slot:opacity-70" />
+        </div>
+      )}
+
       <button
         type="button"
         onClick={() => onClick?.(booking)}
-        onMouseEnter={(e) => triggerHover(e.currentTarget)}
-        onFocus={(e) => triggerHover(e.currentTarget)}
+        onPointerDown={(e) => {
+          if (!draggable || e.button !== 0) return;
+          onDragHandlePointerDown?.(e, "move", slot);
+        }}
+        onMouseEnter={(e) => {
+          if (!isDragging) triggerHover(e.currentTarget);
+        }}
+        onFocus={(e) => {
+          if (!isDragging) triggerHover(e.currentTarget);
+        }}
         onMouseLeave={() => onHoverEnd?.()}
         onBlur={() => onHoverEnd?.()}
         aria-label={`${booking.booking_code} — ${primaryText} (${formatSlotRangeLabel(start, end)})`}
         style={{ width: `${barShare}%` }}
         className={cn(
           "group flex h-full flex-col justify-center overflow-hidden border px-1.5 text-left transition-all hover:brightness-95 hover:shadow-row-hover focus:outline-none focus:ring-2 focus:ring-ring",
+          draggable && "cursor-grab select-none active:cursor-grabbing",
+          resizableStart && !continuesBefore && "pl-2.5",
+          resizableEnd && !continuesAfter && !showBuffer && "pr-2.5",
           continuesBefore ? "rounded-l-none border-l-2" : "rounded-l-md",
           showBuffer || continuesAfter
             ? "rounded-r-none border-r-0"
@@ -187,6 +236,12 @@ export function TimelineSlotBlock({
             />
           )}
           <DriverIcon mode={booking.driver_mode} />
+          {isLocked && (
+            <Lock
+              className="h-3 w-3 shrink-0 opacity-90"
+              aria-label="Booking terkunci (supir telah konfirmasi)"
+            />
+          )}
           {!compact && isOverdue && (
             <span className="shrink-0 rounded bg-card/20 px-1 py-0 text-[9px] font-bold tracking-wide">
               TELAT
@@ -195,6 +250,16 @@ export function TimelineSlotBlock({
           {!compact && isCheckedOut && !isOverdue && (
             <span className="shrink-0 rounded bg-card/20 px-1 py-0 text-[9px] font-bold tracking-wide">
               DIPAKAI
+            </span>
+          )}
+          {!compact && isApproved && isLocked && (
+            <span className="shrink-0 rounded bg-status-available-soft px-1 py-0 text-[9px] font-bold tracking-wide text-status-available">
+              TERKUNCI
+            </span>
+          )}
+          {!compact && booking.driver_ack_status === "APPEALED" && (
+            <span className="shrink-0 rounded bg-status-maintenance-soft px-1 py-0 text-[9px] font-bold tracking-wide text-status-maintenance">
+              BANDING
             </span>
           )}
           <span className="truncate text-[11px] font-semibold leading-tight">
@@ -217,6 +282,25 @@ export function TimelineSlotBlock({
           style={{ width: `${bufShare}%` }}
           className="bg-buffer-hatch h-full rounded-r-md border border-l-0 border-dashed border-status-booked/45"
         />
+      )}
+
+      {resizableEnd && !continuesAfter && (
+        <div
+          role="separator"
+          aria-label="Geser sisi kanan untuk ubah waktu selesai"
+          title="Geser sisi kanan untuk menambah/mengurangi hari atau waktu"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            onDragHandlePointerDown?.(e, "resize-end", slot);
+          }}
+          style={{
+            left: `calc(${barShare}% - 10px)`,
+          }}
+          className="absolute inset-y-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-center rounded-r-md transition-colors hover:bg-primary/25"
+        >
+          <span className="h-5 w-0.5 rounded-full bg-current opacity-0 transition-opacity group-hover/slot:opacity-70" />
+        </div>
       )}
     </div>
   );
@@ -482,6 +566,20 @@ export function TimelineHoverCard({ state }: TimelineHoverCardProps) {
             <strong>
               {b.pending_step.step_label || b.pending_step.stage_type}
             </strong>
+          </div>
+        )}
+
+        {(b.is_schedule_locked || b.driver_ack_status === "CONFIRMED") && (
+          <div className="flex items-center gap-1.5 rounded-md border border-status-available/35 bg-status-available-soft px-2 py-1 text-[11px] font-medium text-status-available">
+            <Lock className="h-3 w-3 shrink-0" />
+            <span>Terkunci · Supir Sudah Konfirmasi (Terjadwalkan)</span>
+          </div>
+        )}
+
+        {b.driver_ack_status === "APPEALED" && (
+          <div className="flex items-center gap-1.5 rounded-md border border-status-maintenance/35 bg-status-maintenance-soft px-2 py-1 text-[11px] font-semibold text-status-maintenance">
+            <AlertTriangle className="h-3 w-3 shrink-0" />
+            <span>Supir Mengajukan Banding — Tinjau di Jadwal Supir</span>
           </div>
         )}
 

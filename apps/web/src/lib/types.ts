@@ -337,6 +337,14 @@ export interface Booking {
   external_driver_license_expiry?: string;
   status: BookingStatus;
   gate_pass_qr?: string;
+  driver_ack_status?:
+    | "PENDING"
+    | "CONFIRMED"
+    | "APPEALED"
+    | "APPEAL_APPROVED"
+    | "APPEAL_REJECTED";
+  driver_ack_at?: string;
+  is_schedule_locked?: boolean;
   approvals?: BookingApproval[];
   pending_step?: BookingApproval;
   preempted_bookings?: PreemptedBookingSummary[];
@@ -432,6 +440,13 @@ export interface DriverAssignment {
   status: DriverAssignmentStatus;
   notes?: string;
   cancel_reason?: string;
+  driver_ack_status?:
+    | "PENDING"
+    | "CONFIRMED"
+    | "APPEALED"
+    | "APPEAL_APPROVED"
+    | "APPEAL_REJECTED";
+  driver_ack_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -445,6 +460,42 @@ export interface CreateDriverAssignmentPayload {
   start_time: string;
   end_time: string;
   notes?: string;
+}
+
+export type DriverAppealStatus =
+  | "APPEALED"
+  | "APPEAL_APPROVED"
+  | "APPEAL_REJECTED";
+
+export interface DriverAppealItem {
+  id: string;
+  task_kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  task_id: string;
+  task_code: string;
+  task_status: string;
+  driver_id: string;
+  driver_user_id: string;
+  driver_name: string;
+  driver_employee_id: string;
+  requester_name: string;
+  vehicle_label: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+  is_emergency: boolean;
+  ack_status: DriverAppealStatus;
+  appeal_category: string;
+  appeal_reason: string;
+  appealed_at: string;
+  reviewed_by_name?: string;
+  reviewed_at?: string;
+  review_notes?: string;
+}
+
+export interface DriverAppealListResponse {
+  pending_count: number;
+  total: number;
+  items: DriverAppealItem[];
 }
 
 export interface WorkOrder {
@@ -476,6 +527,8 @@ export interface GeofenceAlert {
   message?: string;
   latitude?: number;
   longitude?: number;
+  acknowledged_by?: string | null;
+  acknowledged_at?: string | null;
   created_at: string;
 }
 

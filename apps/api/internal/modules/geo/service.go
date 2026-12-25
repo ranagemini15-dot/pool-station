@@ -233,3 +233,32 @@ func (s *Service) ListAlerts(ctx context.Context, filter ListAlertsFilter) ([]Ge
 	}
 	return items, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: total}, nil
 }
+
+// AcknowledgeAlert marks a geofence alert as acknowledged and logs an immutable audit entry.
+func (s *Service) AcknowledgeAlert(ctx context.Context, alertID uuid.UUID) (*GeofenceAlert, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi pengguna wajib")
+	}
+
+	var updated *GeofenceAlert
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		a, err := s.repo.AcknowledgeAlert(ctx, tx, meta.TenantID, alertID, *meta.UserID)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			return pkg.NewAppError(http.StatusNotFound, "ALERT_NOT_FOUND", "Alert geofence tidak ditemukan")
+		}
+		_ = aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "geo", "GEOFENCE_ALERT_ACKNOWLEDGED", "geo_geofence_alerts", a.ID.String(), nil, a, "Alert dikonfirmasi"))
+		updated = a
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}

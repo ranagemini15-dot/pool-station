@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 
 	"pool-station/api/internal/config"
 	appmw "pool-station/api/internal/middleware"
@@ -19,17 +20,34 @@ import (
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/modules/bkg"
 	"pool-station/api/internal/modules/bkgdoc"
+	"pool-station/api/internal/modules/comm"
 	"pool-station/api/internal/modules/dynmaster"
 	"pool-station/api/internal/modules/emp"
+	"pool-station/api/internal/modules/fleetio"
 	"pool-station/api/internal/modules/flt"
 	"pool-station/api/internal/modules/geo"
 	"pool-station/api/internal/modules/integration"
 	"pool-station/api/internal/modules/ops"
+	"pool-station/api/internal/modules/opsworker"
 	"pool-station/api/internal/modules/rbac"
 	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/sys"
 	"pool-station/api/internal/pkg"
 )
+
+type compositeEventBus struct {
+	webhooks  *integration.Dispatcher
+	workflows *fleetio.Service
+}
+
+func (b *compositeEventBus) DispatchEvent(ctx context.Context, tenantID uuid.UUID, eventName string, payload map[string]any) {
+	if b.webhooks != nil {
+		b.webhooks.DispatchEvent(ctx, tenantID, eventName, payload)
+	}
+	if b.workflows != nil {
+		b.workflows.EvaluateWorkflowsForEvent(ctx, tenantID, eventName, payload)
+	}
+}
 
 func main() {
 	cfg, err := config.Load()
@@ -49,13 +67,17 @@ func main() {
 	sysHandler := sys.NewHandler(sys.NewService(pool, sys.NewRepository()))
 	empHandler := emp.NewHandler(emp.NewService(pool, emp.NewRepository(), cfg.HRISWebhookSecret))
 	fltHandler := flt.NewHandler(flt.NewService(pool, flt.NewRepository()))
-	bkgHandler := bkg.NewHandler(bkg.NewService(pool, bkg.NewRepository()))
+	fleetioService := fleetio.NewService(pool, fleetio.NewRepository())
+	fleetioHandler := fleetio.NewHandler(fleetioService)
+	bkgService := bkg.NewService(pool, bkg.NewRepository())
+	bkgHandler := bkg.NewHandler(bkgService)
 	bkgDocHandler := bkgdoc.NewHandler(pool)
 	if err := os.MkdirAll(cfg.ReportImageDir, 0o755); err != nil {
 		log.Fatalf("init report image dir: %v", err)
 	}
 	sopHandler := sopflow.NewHandlerWithStorage(pool, cfg.ReportImageDir)
-	opsHandler := ops.NewHandler(ops.NewService(pool, ops.NewRepository()))
+	opsService := ops.NewService(pool, ops.NewRepository())
+	opsHandler := ops.NewHandler(opsService)
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
 	audHandler := aud.NewHandler(aud.NewService(pool, aud.NewRepository()))
 	rbacHandler := rbac.NewHandler(rbac.NewService(pool, rbac.NewRepository(), cfg.JWTSecret))
@@ -64,18 +86,30 @@ func main() {
 	intRepo := integration.NewRepository()
 	encKeyBytes := pkg.DeriveAES256Key(cfg.IntegrationEncKey)
 	webhookDispatcher := integration.NewDispatcher(pool, intRepo, encKeyBytes)
-	intHandler := integration.NewHandler(integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey))
+	intService := integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey)
+	intHandler := integration.NewHandler(intService)
+
+	fleetioService.SetEventDispatcher(webhookDispatcher)
+	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService}
+
+	commHandler := comm.NewHandler(pool, encKeyBytes)
+	sopHandler.SetNotifier(commHandler)
+	bkgService.SetEventDispatcher(eventBus)
+	opsService.SetEventDispatcher(eventBus)
 
 	assetRepo := asset.NewRepository()
 	erpOutboxWorker := asset.NewOutboxWorker(pool, assetRepo, encKeyBytes)
 	assetHandler := asset.NewHandler(asset.NewService(pool, assetRepo), erpOutboxWorker)
 
+	opsScheduler := opsworker.NewScheduler(pool, eventBus, intService)
+
 	go webhookDispatcher.StartRetryWorker(rootCtx)
 	go sopHandler.StartWatchdogWorkers(rootCtx)
 	go erpOutboxWorker.Start(rootCtx)
+	go opsScheduler.Start(rootCtx)
 
 	r := chi.NewRouter()
-	r.Use(appmw.CORS)
+	r.Use(appmw.CORSWithConfig(cfg.AppEnv, cfg.CORSAllowedOrigins))
 	r.Use(chimw.RequestID)
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Logger)
@@ -87,9 +121,12 @@ func main() {
 
 	r.Route("/api/v1", func(api chi.Router) {
 		api.Get("/pool/report/image/*", sopHandler.ServeReportImage)
+		// Public SOP v2.7 & Communication endpoints (registered once at startup)
+		sopHandler.RegisterPublicRoutes(api, "")
+		commHandler.RegisterPublicRoutes(api, "")
+
 		// Public health check
 		api.Get("/health", func(w http.ResponseWriter, req *http.Request) {
-			sopHandler.RegisterPublicRoutes(api, "")
 			pingCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
 			defer cancel()
 
@@ -175,7 +212,10 @@ func main() {
 			protected.With(appmw.RequirePermission("custom_field:manage")).Patch("/custom-fields/definitions/{id}", dynHandler.UpdateCustomFieldDef)
 			protected.With(appmw.RequirePermission("custom_field:manage")).Delete("/custom-fields/definitions/{id}", dynHandler.DeleteCustomFieldDef)
 			protected.Get("/custom-fields/values/{entity_type}/{entity_id}", dynHandler.GetCustomFieldValues)
-			protected.Put("/custom-fields/values/{entity_type}/{entity_id}", dynHandler.UpsertCustomFieldValues)
+			protected.With(appmw.RequireAnyPermission("custom_field:manage", "fleet:manage", "booking:create", "maintenance:manage", "master:manage")).Put("/custom-fields/values/{entity_type}/{entity_id}", dynHandler.UpsertCustomFieldValues)
+
+			// 3b. comm: Email SMTP, WhatsApp Gateway & Telegram alerts
+			commHandler.RegisterProtectedRoutes(protected)
 
 			// 4. integration: Connectors, Webhooks, Delivery Logs & Replay
 			protected.With(appmw.RequirePermission("integration:view")).Get("/integrations/connectors", intHandler.ListConnectors)
@@ -239,6 +279,7 @@ func main() {
 			protected.Get("/bookings/{id}/approvals", bkgHandler.ListApprovals)
 			protected.With(appmw.RequireAnyPermission("booking:approve", "booking:override")).Post("/bookings/{id}/approve", bkgHandler.Approve)
 			protected.With(appmw.RequirePermission("booking:dispatch")).Patch("/bookings/{id}/dispatch", bkgHandler.Dispatch)
+			protected.With(appmw.RequireAnyPermission("booking:create", "booking:dispatch", "booking:override")).Patch("/bookings/{id}/reschedule", bkgHandler.Reschedule)
 			protected.With(appmw.RequirePermission("booking:cancel")).Post("/bookings/{id}/cancel", bkgHandler.Cancel)
 			protected.With(appmw.RequirePermission("booking:swap_vehicle")).Post("/bookings/{id}/reassign-vehicle", bkgHandler.ReassignVehicle)
 			protected.With(appmw.Idempotency, appmw.RequirePermission("handover:execute")).Post("/bookings/{id}/check-out", opsHandler.CheckOut)
@@ -248,7 +289,8 @@ func main() {
 
 			protected.Get("/driver-assignments", bkgHandler.ListDriverAssignments)
 			protected.With(appmw.RequirePermission("booking:dispatch")).Post("/driver-assignments", bkgHandler.CreateDriverAssignment)
-			protected.Patch("/driver-assignments/{id}/status", bkgHandler.UpdateDriverAssignmentStatus)
+			protected.With(appmw.RequirePermission("booking:dispatch")).Patch("/driver-assignments/{id}/reschedule", bkgHandler.RescheduleDriverAssignment)
+			protected.With(appmw.RequireAnyPermission("booking:dispatch", "driver:view", "driver:manage")).Patch("/driver-assignments/{id}/status", bkgHandler.UpdateDriverAssignmentStatus)
 
 			// 8. ops: Issue Triage
 			protected.Get("/issues", opsHandler.ListIssues)
@@ -281,6 +323,46 @@ func main() {
 			protected.With(appmw.RequirePermission("master:manage")).Post("/geofences", geoHandler.CreateGeofence)
 			protected.Post("/telemetry/ingest", geoHandler.IngestTelemetry)
 			protected.Get("/geofence-alerts", geoHandler.ListAlerts)
+			protected.With(appmw.RequireAnyPermission("map:view", "fleet:manage", "booking:override", "master:manage")).Post("/geofence-alerts/{id}/acknowledge", geoHandler.AcknowledgeAlert)
+
+			// 10b. fleetio: Tires, Warranties, Lifecycle, Parts, PO (ERP PR_CREATE), True TCO & Fuel Anomalies
+			protected.With(appmw.RequirePermission("fleet:view")).Get("/tires", fleetioHandler.ListTires)
+			protected.With(appmw.RequirePermission("fleet:manage")).Post("/tires", fleetioHandler.CreateTire)
+			protected.With(appmw.RequirePermission("fleet:manage")).Patch("/tires/{id}", fleetioHandler.UpdateTire)
+			protected.With(appmw.RequirePermission("fleet:view")).Get("/tires/{id}/logs", fleetioHandler.ListTireLogs)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/tires/{id}/logs", fleetioHandler.CreateTireLog)
+
+			protected.With(appmw.RequirePermission("fleet:view")).Get("/warranties", fleetioHandler.ListWarranties)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/warranties", fleetioHandler.CreateWarranty)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Patch("/warranties/{id}", fleetioHandler.UpdateWarranty)
+
+			protected.With(appmw.RequirePermission("fleet:view")).Get("/lifecycle-policies", fleetioHandler.ListLifecyclePolicies)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "master:manage")).Post("/lifecycle-policies", fleetioHandler.UpsertLifecyclePolicy)
+			protected.With(appmw.RequirePermission("fleet:view")).Get("/lifecycle-policies/evaluation", fleetioHandler.EvaluateLifecycle)
+
+			protected.With(appmw.RequirePermission("maintenance:view")).Get("/parts", fleetioHandler.ListParts)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/parts", fleetioHandler.CreatePart)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Patch("/parts/{id}/adjust-stock", fleetioHandler.AdjustPartStock)
+
+			protected.With(appmw.RequirePermission("maintenance:view")).Get("/purchase-orders", fleetioHandler.ListPurchaseOrders)
+			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/purchase-orders", fleetioHandler.CreatePurchaseOrder)
+			protected.With(appmw.RequireAnyPermission("maintenance:manage", "erp_sync:manage")).Post("/purchase-orders/{id}/enqueue-erp-pr", fleetioHandler.EnqueuePOToERP)
+
+			protected.With(appmw.RequireAnyPermission("expense:view", "report:view", "fleet:view")).Get("/analytics/tco", fleetioHandler.GetFleetTCO)
+			protected.With(appmw.RequireAnyPermission("fuel:view", "report:view", "fleet:view")).Get("/analytics/fuel-anomalies", fleetioHandler.GetFuelAnomalies)
+			protected.With(appmw.RequireAnyPermission("booking:view", "report:view", "board:view")).Get("/analytics/carpool-matches", fleetioHandler.GetCarpoolMatches)
+			protected.With(appmw.RequireAnyPermission("driver:view", "report:view", "audit:view")).Get("/analytics/driver-scores", fleetioHandler.GetDriverSafetyScores)
+
+			// 10c. Fase C Intelligence: Workflow Automations & Smart Uploads (OCR)
+			protected.With(appmw.RequireAnyPermission("integration:view", "master:view")).Get("/workflows", fleetioHandler.ListWorkflowRules)
+			protected.With(appmw.RequireAnyPermission("integration:manage", "master:manage")).Post("/workflows", fleetioHandler.CreateWorkflowRule)
+			protected.With(appmw.RequireAnyPermission("integration:manage", "master:manage")).Patch("/workflows/{id}", fleetioHandler.UpdateWorkflowRule)
+			protected.With(appmw.RequireAnyPermission("integration:manage", "master:manage")).Delete("/workflows/{id}", fleetioHandler.DeleteWorkflowRule)
+			protected.With(appmw.RequireAnyPermission("integration:view", "master:view")).Post("/workflows/{id}/test", fleetioHandler.TestWorkflowRule)
+
+			protected.With(appmw.RequireAnyPermission("expense:view", "fuel:view", "maintenance:view", "fleet:view")).Get("/smart-uploads", fleetioHandler.ListSmartUploads)
+			protected.With(appmw.RequireAnyPermission("expense:manage", "fuel:manage", "maintenance:manage", "fleet:manage")).Post("/smart-uploads", fleetioHandler.CreateSmartUpload)
+			protected.With(appmw.RequireAnyPermission("expense:manage", "fuel:manage", "maintenance:manage", "fleet:manage")).Post("/smart-uploads/{id}/verify", fleetioHandler.VerifySmartUpload)
 
 			// 11. aud: Read-only audit logs & CSV export
 			protected.With(appmw.RequirePermission("audit:view")).Get("/audit-logs", audHandler.ListAuditLogs)

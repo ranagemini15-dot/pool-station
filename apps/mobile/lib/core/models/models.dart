@@ -282,6 +282,9 @@ class HandoverPayload {
     this.cardBalance,
     this.gps,
     this.notes,
+    this.inspectionDurationSec,
+    this.clientSubmittedAt,
+    this.offlineQueued = false,
   });
 
   final String vehicleQrCode;
@@ -292,6 +295,9 @@ class HandoverPayload {
   final List<String> photoUrls;
   final GpsPointPayload? gps;
   final String? notes;
+  final int? inspectionDurationSec;
+  final String? clientSubmittedAt;
+  final bool offlineQueued;
 
   Map<String, dynamic> toJson() => {
         'vehicle_qr_code': vehicleQrCode,
@@ -302,7 +308,36 @@ class HandoverPayload {
         'photo_urls': photoUrls,
         if (gps != null) 'gps': gps!.toJson(),
         if (notes != null && notes!.isNotEmpty) 'notes': notes,
+        if (inspectionDurationSec != null)
+          'inspection_duration_sec': inspectionDurationSec,
+        if (clientSubmittedAt != null && clientSubmittedAt!.isNotEmpty)
+          'client_submitted_at': clientSubmittedAt,
+        'offline_queued': offlineQueued,
       };
+
+  factory HandoverPayload.fromJson(Map<String, dynamic> json) {
+    final rawChecklist = json['checklist_result'] as Map<String, dynamic>? ?? {};
+    final rawPhotos = json['photo_urls'] as List<dynamic>? ?? const [];
+    final rawGps = json['gps'] as Map<String, dynamic>?;
+    return HandoverPayload(
+      vehicleQrCode: (json['vehicle_qr_code'] ?? '').toString(),
+      odometerKm: (json['odometer_km'] as num?)?.toInt() ?? 0,
+      fuelLevelPct: (json['fuel_level_pct'] as num?)?.toInt() ?? 0,
+      cardBalance: (json['card_balance'] as num?)?.toDouble(),
+      checklistResult: rawChecklist.map((k, v) => MapEntry(k, v == true)),
+      photoUrls: rawPhotos.map((e) => e.toString()).toList(),
+      gps: rawGps != null
+          ? GpsPointPayload(
+              latitude: (rawGps['latitude'] as num?)?.toDouble() ?? 0,
+              longitude: (rawGps['longitude'] as num?)?.toDouble() ?? 0,
+            )
+          : null,
+      notes: json['notes']?.toString(),
+      inspectionDurationSec: (json['inspection_duration_sec'] as num?)?.toInt(),
+      clientSubmittedAt: json['client_submitted_at']?.toString(),
+      offlineQueued: json['offline_queued'] == true,
+    );
+  }
 }
 
 class CreateIncidentPayload {

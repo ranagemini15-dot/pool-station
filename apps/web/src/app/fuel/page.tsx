@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
   Fuel,
@@ -15,6 +16,7 @@ import {
   getFleetCards,
   getVehicles,
 } from "@/lib/api";
+import { getFuelAnomalies, type FuelAnalyticsResponse } from "@/lib/fleetio-api";
 import type { Booking, FleetCard, Vehicle } from "@/lib/types";
 import { formatCurrencyIDR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,7 @@ function FuelContent() {
   const [cards, setCards] = React.useState<FleetCard[]>([]);
   const [bookings, setBookings] = React.useState<Booking[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [analytics, setAnalytics] = React.useState<FuelAnalyticsResponse | null>(null);
   const [search, setSearch] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
@@ -55,14 +58,16 @@ function FuelContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [cList, bRes, vRes] = await Promise.all([
+      const [cList, bRes, vRes, anRes] = await Promise.all([
         getFleetCards(),
         getBookings({ limit: 100 }),
         getVehicles({ limit: 100 }),
+        getFuelAnomalies().catch(() => null),
       ]);
       setCards(cList);
       setBookings(bRes.items);
       setVehicles(vRes.items);
+      setAnalytics(anRes);
       if (bRes.items.length > 0) {
         setBookingId((prev) => prev || bRes.items[0].id);
       }
@@ -184,6 +189,42 @@ function FuelContent() {
           loading={loading}
         />
       </div>
+
+      {analytics && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <AlertTriangle className="h-4 w-4 text-status-due-soon" />
+                  Efisiensi BBM & Deteksi Anomali
+                </CardTitle>
+                <CardDescription>
+                  Rata-rata armada: <strong className="tabular-nums text-foreground">{analytics.fleet_avg_km_per_liter.toFixed(1)} km/L</strong> · Total BBM:{" "}
+                  <strong className="tabular-nums text-foreground">{formatCurrencyIDR(analytics.total_fuel_cost)}</strong>
+                </CardDescription>
+              </div>
+              <StatusBadge
+                status={analytics.anomaly_count > 0 ? "OVERDUE" : "AVAILABLE"}
+                label={analytics.anomaly_count > 0 ? `${analytics.anomaly_count} Anomali` : "Normal"}
+              />
+            </div>
+          </CardHeader>
+          {analytics.anomalies.length > 0 && (
+            <CardContent className="grid gap-2 sm:grid-cols-2">
+              {analytics.anomalies.slice(0, 6).map((an) => (
+                <div key={an.id} className="rounded-lg border border-status-overdue/25 bg-status-overdue-soft p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-foreground tabular-nums">{an.plate_number}</span>
+                    <StatusBadge status={an.severity === "HIGH" ? "CRITICAL" : "DUE_SOON"} label={an.anomaly_type} />
+                  </div>
+                  <p className="text-foreground/90">{an.description}</p>
+                </div>
+              ))}
+            </CardContent>
+          )}
+        </Card>
+      )}
 
       {successMsg && (
         <div className="flex items-center gap-2 rounded-xl border border-status-available/30 bg-status-available-soft px-4 py-3 text-sm text-status-available">

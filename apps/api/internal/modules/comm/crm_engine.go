@@ -30,7 +30,8 @@ lower = strings.ToLower(base)
 if !strings.HasSuffix(lower, "/api/v1") {
 base += "/api/v1"
 }
-return ba}
+return base
+}
 
 func resolveCRMAuthKeys(cfg SettingsRecord) (numberKey, apiKey string) {
 sess := strings.TrimSpace(cfg.WaSessionName)

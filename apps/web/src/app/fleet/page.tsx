@@ -22,9 +22,9 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
 import { EntityDetailRail } from "@/components/domain/EntityDetailRail";
 import { VehicleMedicalHistoryDrawer } from "@/components/domain/VehicleMedicalHistoryDrawer";
-import { useRole } from "@/components/domain/RoleContext";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
-export default function FleetPage() {
+function FleetContent() {
   const router = useRouter();
   const { activePoolId, can } = useRole();
 
@@ -428,5 +428,13 @@ export default function FleetPage() {
         }}
       />
     </div>
+  );
+}
+
+export default function FleetPage() {
+  return (
+    <RouteGuard permission="view:fleet">
+      <FleetContent />
+    </RouteGuard>
   );
 }

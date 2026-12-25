@@ -11,13 +11,14 @@ import (
 
 // Config holds application configuration loaded from environment variables.
 type Config struct {
-	AppEnv            string
-	AppPort           string
-	DBURL             string
-	JWTSecret         string
-	HRISWebhookSecret string
-	IntegrationEncKey string
-	ReportImageDir    string
+	AppEnv             string
+	AppPort            string
+	DBURL              string
+	JWTSecret          string
+	HRISWebhookSecret  string
+	IntegrationEncKey  string
+	ReportImageDir     string
+	CORSAllowedOrigins []string
 }
 
 // Load reads .env (if present) and parses required environment variables.
@@ -34,6 +35,13 @@ func Load() (*Config, error) {
 		HRISWebhookSecret: strings.TrimSpace(os.Getenv("HRIS_WEBHOOK_SECRET")),
 		IntegrationEncKey: strings.TrimSpace(os.Getenv("INTEGRATION_ENC_KEY")),
 		ReportImageDir:    getEnv("REPORT_IMAGE_DIR", "pool/report/image"),
+	}
+	if rawOrigins := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); rawOrigins != "" {
+		for _, part := range strings.Split(rawOrigins, ",") {
+			if origin := strings.TrimSpace(part); origin != "" {
+				cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)
+			}
+		}
 	}
 
 	if cfg.DBURL == "" {
@@ -53,9 +61,13 @@ func Load() (*Config, error) {
 		}
 	}
 
-	if cfg.JWTSecret == "" && cfg.AppEnv == "development" {
-		cfg.JWTSecret = "pool-station-dev-jwt-secret-change-me"
-		log.Printf("WARNING: JWT_SECRET belum diset; menggunakan secret fallback mode development")
+	if cfg.JWTSecret == "" {
+		if cfg.AppEnv == "development" {
+			cfg.JWTSecret = "pool-station-dev-jwt-secret-change-me"
+			log.Printf("WARNING: JWT_SECRET belum diset; menggunakan secret fallback mode development")
+		} else {
+			return nil, errors.New("JWT_SECRET environment variable is required in non-development mode")
+		}
 	}
 
 	return cfg, nil

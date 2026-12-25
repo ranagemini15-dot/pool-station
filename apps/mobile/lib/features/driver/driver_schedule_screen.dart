@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -85,7 +86,9 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTokens.available,
-          content: Text('Penugasan $label dikonfirmasi. Selamat bertugas!'),
+          content: Text(
+            'Penugasan $label dikonfirmasi — status Terjadwalkan & terkunci di jadwal Anda.',
+          ),
         ),
       );
       await _load();
@@ -356,7 +359,9 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  driverAckLabel(wf.driverAckStatus),
+                  wf.isDriverConfirmed && wf.bookingStatus == 'APPROVED'
+                      ? 'TERJADWALKAN · TERKUNCI'
+                      : driverAckLabel(wf.driverAckStatus),
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
@@ -404,6 +409,23 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                   fontSize: 11,
                   color: AppTokens.textPrimary,
                 ),
+              ),
+            ),
+          ],
+          if (wf.isReadyToStartTask || wf.isOnTrip) ...[
+            const SizedBox(height: AppTokens.s2),
+            FilledButton.tonalIcon(
+              onPressed: () => context.go('/driver/tasks'),
+              icon: Icon(
+                wf.isOnTrip
+                    ? Icons.timer_rounded
+                    : Icons.play_arrow_rounded,
+                size: 16,
+              ),
+              label: Text(
+                wf.isOnTrip
+                    ? 'Lihat Perjalanan & Timer Aktif'
+                    : 'Hari-H Tiba — Buka Mulai Tugas',
               ),
             ),
           ],
@@ -496,7 +518,9 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  driverAckLabel(da.driverAckStatus),
+                  da.isDriverConfirmed && da.isScheduled
+                      ? 'TERJADWALKAN · TERKUNCI'
+                      : driverAckLabel(da.driverAckStatus),
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
@@ -544,6 +568,23 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                   fontSize: 11,
                   color: AppTokens.textPrimary,
                 ),
+              ),
+            ),
+          ],
+          if (da.isReadyToStartTask || da.isInProgress) ...[
+            const SizedBox(height: AppTokens.s2),
+            FilledButton.tonalIcon(
+              onPressed: () => context.go('/driver/tasks'),
+              icon: Icon(
+                da.isInProgress
+                    ? Icons.timer_rounded
+                    : Icons.play_arrow_rounded,
+                size: 16,
+              ),
+              label: Text(
+                da.isInProgress
+                    ? 'Lihat Perjalanan & Timer Aktif'
+                    : 'Hari-H Tiba — Buka Mulai Tugas',
               ),
             ),
           ],

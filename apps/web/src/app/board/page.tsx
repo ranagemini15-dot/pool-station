@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
@@ -13,8 +14,10 @@ import {
   ChevronRight,
   Clock,
   Eye,
+  Lock,
   Maximize2,
   Minimize2,
+  Plus,
   RefreshCw,
   ShieldAlert,
   XCircle,
@@ -31,6 +34,7 @@ import {
   getTenantPolicies,
   getVehicles,
   getWorkOrders,
+  rescheduleBooking,
 } from "@/lib/api";
 import type {
   Booking,
@@ -42,16 +46,23 @@ import type {
 } from "@/lib/types";
 import {
   type BoardViewMode,
+  type PositionedSlot,
+  type TimelineDragMode,
   type VehicleReturnStatus,
+  buildSlotDefaultRange,
+  computeDraggedRange,
   computeDurationLabel,
   computeVehicleReturnStatus,
   formatReturnETA,
   formatShortDay2ID,
   formatShortDayID,
+  formatSlotRangeLabel,
   getBoardWindow,
   isSameLocalDay,
   isWeekendDay,
+  parseLocalDate,
   projectBookingsToLanes,
+  projectIntervalToTrack,
   projectWorkOrders,
   shiftAnchorDate,
 } from "@/lib/board-timeline";
@@ -171,8 +182,106 @@ function BoardContent() {
   const [createVehicleId, setCreateVehicleId] = React.useState<
     string | undefined
   >();
+  const [createDefaultRange, setCreateDefaultRange] = React.useState<{
+    start: string;
+    end: string;
+  } | null>(null);
   const [emgOpen, setEmgOpen] = React.useState(false);
   const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
+
+  const [dragState, setDragState] = React.useState<{
+    booking: Booking;
+    mode: TimelineDragMode;
+    origStart: Date;
+    origEnd: Date;
+    origVehicleId: string;
+    targetVehicleId: string;
+    pointerStartX: number;
+    pointerStartY: number;
+    trackWidth: number;
+    hasMoved: boolean;
+    previewStart: Date;
+    previewEnd: Date;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+  const [savingReschedule, setSavingReschedule] = React.useState(false);
+  const suppressNextClickRef = React.useRef(false);
+  const dragStateRef = React.useRef(dragState);
+  dragStateRef.current = dragState;
+
+  const isAdminGA = role === "SUPER_ADMIN" || role === "ADMIN_GA";
+  const canCreateBooking = !isKiosk && can("action:create_booking");
+
+  const getBookingDragCaps = React.useCallback(
+    (b: Booking) => {
+      if (isKiosk || savingReschedule) {
+        return { move: false, resizeStart: false, resizeEnd: false };
+      }
+      const isLocked = Boolean(
+        b.is_schedule_locked || b.driver_ack_status === "CONFIRMED"
+      );
+      const isOwnerPending =
+        b.requester_id === persona.id && b.status === "PENDING_APPROVAL";
+      if (isAdminGA) {
+        if (b.status === "CHECKED_OUT") {
+          return { move: false, resizeStart: false, resizeEnd: true };
+        }
+        if (isLocked) {
+          return { move: false, resizeStart: false, resizeEnd: false };
+        }
+        if (b.status === "PENDING_APPROVAL" || b.status === "APPROVED") {
+          return { move: true, resizeStart: true, resizeEnd: true };
+        }
+      } else if (isOwnerPending && !isLocked) {
+        return { move: true, resizeStart: true, resizeEnd: true };
+      }
+      return { move: false, resizeStart: false, resizeEnd: false };
+    },
+    [isKiosk, savingReschedule, isAdminGA, persona.id]
+  );
+
+  const openCreateAtSlot = React.useCallback(
+    (vehicleId: string, date: Date, hour?: number) => {
+      const range = buildSlotDefaultRange(date, viewMode, hour);
+      setCreateVehicleId(vehicleId);
+      setCreateDefaultRange({ start: range.startLocal, end: range.endLocal });
+      setCreateOpen(true);
+    },
+    [viewMode]
+  );
+
+  const handleDragHandlePointerDown = React.useCallback(
+    (
+      e: React.PointerEvent,
+      mode: TimelineDragMode,
+      slot: PositionedSlot<Booking>
+    ) => {
+      const trackEl = (e.currentTarget as HTMLElement).closest(
+        "[data-vehicle-row-id]"
+      ) as HTMLElement | null;
+      const trackWidth = trackEl?.getBoundingClientRect().width || 800;
+      const origStart = new Date(slot.item.start_time);
+      const origEnd = new Date(slot.item.end_time);
+      setDragState({
+        booking: slot.item,
+        mode,
+        origStart,
+        origEnd,
+        origVehicleId: slot.item.vehicle_id,
+        targetVehicleId: slot.item.vehicle_id,
+        pointerStartX: e.clientX,
+        pointerStartY: e.clientY,
+        trackWidth,
+        hasMoved: false,
+        previewStart: origStart,
+        previewEnd: origEnd,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    },
+    []
+  );
 
   React.useEffect(() => {
     setPoolFilter(activePoolId);
@@ -287,6 +396,125 @@ function BoardContent() {
     () => new Map(employees.map((e) => [e.id, e.full_name])),
     [employees]
   );
+
+  // Global pointer listeners for interactive drag-to-move and drag-to-resize on the board
+  const dragActive = dragState !== null;
+  React.useEffect(() => {
+    if (!dragActive) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const curr = dragStateRef.current;
+      if (!curr) return;
+      const dx = e.clientX - curr.pointerStartX;
+      const dy = e.clientY - curr.pointerStartY;
+      const moved = curr.hasMoved || Math.hypot(dx, dy) >= 5;
+      if (!moved) return;
+
+      if (!curr.hasMoved) {
+        setHoverState(null);
+      }
+
+      const rawDeltaMs = (dx / Math.max(1, curr.trackWidth)) * boardWindow.totalMs;
+      const nextRange = computeDraggedRange(
+        curr.origStart,
+        curr.origEnd,
+        curr.mode,
+        rawDeltaMs,
+        viewMode
+      );
+
+      let nextVehicleId = curr.origVehicleId;
+      if (curr.mode === "move" && isAdminGA) {
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        for (const el of els) {
+          const rowId = (el as HTMLElement).getAttribute?.(
+            "data-vehicle-row-id"
+          );
+          if (rowId) {
+            const targetVeh = vehicles.find((veh) => veh.id === rowId);
+            if (
+              targetVeh &&
+              targetVeh.is_active &&
+              targetVeh.status !== "OUT_OF_SERVICE"
+            ) {
+              nextVehicleId = rowId;
+            }
+            break;
+          }
+        }
+      }
+
+      setDragState({
+        ...curr,
+        hasMoved: true,
+        previewStart: nextRange.start,
+        previewEnd: nextRange.end,
+        targetVehicleId: nextVehicleId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDragState(null);
+      }
+    };
+
+    const handleUp = async () => {
+      const curr = dragStateRef.current;
+      setDragState(null);
+      if (!curr || !curr.hasMoved) return;
+
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 150);
+
+      const timeChanged =
+        Math.abs(curr.previewStart.getTime() - curr.origStart.getTime()) >=
+          60_000 ||
+        Math.abs(curr.previewEnd.getTime() - curr.origEnd.getTime()) >= 60_000;
+      const vehChanged = curr.targetVehicleId !== curr.origVehicleId;
+      if (!timeChanged && !vehChanged) return;
+
+      setSavingReschedule(true);
+      setErrorMsg(null);
+      setInfoMsg(null);
+      try {
+        await rescheduleBooking(curr.booking.id, {
+          start_time: curr.previewStart.toISOString(),
+          end_time: curr.previewEnd.toISOString(),
+          vehicle_id: vehChanged ? curr.targetVehicleId : undefined,
+        });
+        const newVeh = vehicles.find((x) => x.id === curr.targetVehicleId);
+        setInfoMsg(
+          `Jadwal ${curr.booking.booking_code} diperbarui ke ${formatSlotRangeLabel(
+            curr.previewStart,
+            curr.previewEnd
+          )}${vehChanged && newVeh ? ` · Unit ${newVeh.plate_number}` : ""}.`
+        );
+        await loadBoard();
+      } catch (err) {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? err.message
+            : "Gagal memperbarui jadwal booking. Pastikan tidak bentrok dengan jadwal lain atau bengkel."
+        );
+      } finally {
+        setSavingReschedule(false);
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [dragActive, boardWindow.totalMs, viewMode, isAdminGA, vehicles, loadBoard]);
 
   const poolMap = React.useMemo(
     () => new Map(pools.map((p) => [p.id, p])),
@@ -1192,47 +1420,109 @@ function BoardContent() {
 
                       {/* Timeline Track */}
                       <div
+                        data-vehicle-row-id={v.id}
                         style={{ minHeight: `${rowHeightPx}px` }}
-                        className="relative bg-card"
+                        className={cn(
+                          "relative bg-card transition-colors",
+                          dragState?.hasMoved &&
+                            dragState.targetVehicleId === v.id &&
+                            dragState.targetVehicleId !==
+                              dragState.origVehicleId &&
+                            "bg-accent/30 ring-2 ring-inset ring-primary/60"
+                        )}
                       >
-                        {/* Background vertical grid */}
+                        {/* Background vertical grid (interactive click-to-book cells) */}
                         {viewMode === "day" && (
                           <div
                             style={{
                               gridTemplateColumns: "repeat(24, minmax(0, 1fr))",
                             }}
-                            className="pointer-events-none absolute inset-0 grid"
+                            className="absolute inset-0 grid"
                           >
-                            {DAY_HOURS.map((hour) => (
-                              <div
-                                key={hour}
-                                className={cn(
-                                  "border-r border-border/50 last:border-r-0",
-                                  (hour < 6 || hour >= 20) && "bg-muted/45"
-                                )}
-                              />
-                            ))}
+                            {DAY_HOURS.map((hour) => {
+                              const rowBookable =
+                                canCreateBooking &&
+                                v.is_active &&
+                                v.status !== "OUT_OF_SERVICE";
+                              const dayDate = parseLocalDate(selectedDate);
+                              const cellLabel = `${String(hour).padStart(2, "0")}:00`;
+                              return rowBookable ? (
+                                <button
+                                  key={hour}
+                                  type="button"
+                                  title={`Klik untuk buat booking ${v.plate_number} · ${selectedDate} pukul ${cellLabel}`}
+                                  aria-label={`Buat booking ${v.plate_number} jam ${cellLabel}`}
+                                  onClick={() =>
+                                    openCreateAtSlot(v.id, dayDate, hour)
+                                  }
+                                  className={cn(
+                                    "group/cell flex items-start justify-center border-r border-border/50 pt-1 transition-colors last:border-r-0 hover:bg-accent/65 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-primary/50",
+                                    (hour < 6 || hour >= 20) && "bg-muted/45"
+                                  )}
+                                >
+                                  <Plus className="h-3 w-3 text-primary opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                </button>
+                              ) : (
+                                <div
+                                  key={hour}
+                                  className={cn(
+                                    "pointer-events-none border-r border-border/50 last:border-r-0",
+                                    (hour < 6 || hour >= 20) && "bg-muted/45"
+                                  )}
+                                />
+                              );
+                            })}
                           </div>
                         )}
 
                         {viewMode === "week" && (
-                          <div className="pointer-events-none absolute inset-0 grid grid-cols-7">
-                            {boardWindow.days.map((day) => (
-                              <div
-                                key={toLocalDateInputValue(day)}
-                                className={cn(
-                                  "relative border-r border-border/60 last:border-r-0",
-                                  isSameLocalDay(day, nowTick)
-                                    ? "bg-accent/35"
-                                    : isWeekendDay(day)
-                                      ? "bg-muted/55"
-                                      : ""
-                                )}
-                              >
-                                {/* Faint 12:00 noon divider */}
-                                <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-border/50" />
-                              </div>
-                            ))}
+                          <div className="absolute inset-0 grid grid-cols-7">
+                            {boardWindow.days.map((day) => {
+                              const dateKey = toLocalDateInputValue(day);
+                              const rowBookable =
+                                canCreateBooking &&
+                                v.is_active &&
+                                v.status !== "OUT_OF_SERVICE";
+                              return rowBookable ? (
+                                <button
+                                  key={dateKey}
+                                  type="button"
+                                  title={`Klik untuk buat booking ${v.plate_number} · ${formatShortDayID(day)} (08:00–17:00)`}
+                                  aria-label={`Buat booking ${v.plate_number} tanggal ${formatShortDayID(day)}`}
+                                  onClick={() => openCreateAtSlot(v.id, day)}
+                                  className={cn(
+                                    "group/cell relative flex items-start justify-end border-r border-border/60 p-1 transition-colors last:border-r-0 hover:bg-accent/60 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-primary/50",
+                                    isSameLocalDay(day, nowTick)
+                                      ? "bg-accent/35"
+                                      : isWeekendDay(day)
+                                        ? "bg-muted/55"
+                                        : ""
+                                  )}
+                                >
+                                  {/* Faint 12:00 noon divider */}
+                                  <div className="pointer-events-none absolute inset-y-0 left-1/2 border-l border-dashed border-border/50" />
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-card/90 px-1 py-0.5 text-[10px] font-medium text-primary opacity-0 shadow-sm transition-opacity group-hover/cell:opacity-100">
+                                    <Plus className="h-2.5 w-2.5" />
+                                    Booking
+                                  </span>
+                                </button>
+                              ) : (
+                                <div
+                                  key={dateKey}
+                                  className={cn(
+                                    "pointer-events-none relative border-r border-border/60 last:border-r-0",
+                                    isSameLocalDay(day, nowTick)
+                                      ? "bg-accent/35"
+                                      : isWeekendDay(day)
+                                        ? "bg-muted/55"
+                                        : ""
+                                  )}
+                                >
+                                  {/* Faint 12:00 noon divider */}
+                                  <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-border/50" />
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -1241,21 +1531,46 @@ function BoardContent() {
                             style={{
                               gridTemplateColumns: `repeat(${boardWindow.days.length}, minmax(0, 1fr))`,
                             }}
-                            className="pointer-events-none absolute inset-0 grid"
+                            className="absolute inset-0 grid"
                           >
-                            {boardWindow.days.map((day) => (
-                              <div
-                                key={toLocalDateInputValue(day)}
-                                className={cn(
-                                  "border-r border-border/50 last:border-r-0",
-                                  isSameLocalDay(day, nowTick)
-                                    ? "bg-accent/35"
-                                    : isWeekendDay(day)
-                                      ? "bg-muted/55"
-                                      : ""
-                                )}
-                              />
-                            ))}
+                            {boardWindow.days.map((day) => {
+                              const dateKey = toLocalDateInputValue(day);
+                              const rowBookable =
+                                canCreateBooking &&
+                                v.is_active &&
+                                v.status !== "OUT_OF_SERVICE";
+                              return rowBookable ? (
+                                <button
+                                  key={dateKey}
+                                  type="button"
+                                  title={`Klik untuk buat booking ${v.plate_number} · ${formatShortDay2ID(day)} (08:00–17:00)`}
+                                  aria-label={`Buat booking ${v.plate_number} tanggal ${formatShortDay2ID(day)}`}
+                                  onClick={() => openCreateAtSlot(v.id, day)}
+                                  className={cn(
+                                    "group/cell flex items-start justify-center border-r border-border/50 pt-1 transition-colors last:border-r-0 hover:bg-accent/65 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-primary/50",
+                                    isSameLocalDay(day, nowTick)
+                                      ? "bg-accent/35"
+                                      : isWeekendDay(day)
+                                        ? "bg-muted/55"
+                                        : ""
+                                  )}
+                                >
+                                  <Plus className="h-3 w-3 text-primary opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                </button>
+                              ) : (
+                                <div
+                                  key={dateKey}
+                                  className={cn(
+                                    "pointer-events-none border-r border-border/50 last:border-r-0",
+                                    isSameLocalDay(day, nowTick)
+                                      ? "bg-accent/35"
+                                      : isWeekendDay(day)
+                                        ? "bg-muted/55"
+                                        : ""
+                                  )}
+                                />
+                              );
+                            })}
                           </div>
                         )}
 
@@ -1292,6 +1607,10 @@ function BoardContent() {
                           const laneTopPx =
                             TRACK_PAD_Y_PX +
                             slot.lane * (LANE_HEIGHT_PX + LANE_GAP_PX);
+                          const caps = getBookingDragCaps(slot.item);
+                          const isBeingDragged =
+                            Boolean(dragState?.hasMoved) &&
+                            dragState?.booking.id === slot.item.id;
 
                           return (
                             <TimelineSlotBlock
@@ -1308,9 +1627,17 @@ function BoardContent() {
                               returnPoolName={returnPool?.name}
                               bufferMinutes={bufferMinutes}
                               now={nowTick}
+                              draggable={caps.move}
+                              resizableStart={caps.resizeStart}
+                              resizableEnd={caps.resizeEnd}
+                              isDragging={isBeingDragged}
+                              onDragHandlePointerDown={
+                                handleDragHandlePointerDown
+                              }
                               onHoverStart={setHoverState}
                               onHoverEnd={() => setHoverState(null)}
                               onClick={(b) => {
+                                if (suppressNextClickRef.current) return;
                                 setHoverState(null);
                                 setActionError(null);
                                 setPiiData(null);
@@ -1321,20 +1648,48 @@ function BoardContent() {
                           );
                         })}
 
-                        {slots.length === 0 && woSlots.length === 0 && (
-                          <div className="flex h-full items-center justify-center">
-                            {can("action:create_booking") && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCreateVehicleId(v.id);
-                                  setCreateOpen(true);
+                        {/* Live Drag / Resize Preview Bar */}
+                        {dragState?.hasMoved &&
+                          dragState.targetVehicleId === v.id &&
+                          (() => {
+                            const preview = projectIntervalToTrack(
+                              dragState.previewStart,
+                              dragState.previewEnd,
+                              boardWindow
+                            );
+                            if (!preview) return null;
+                            return (
+                              <div
+                                style={{
+                                  left: `${preview.leftPercent}%`,
+                                  width: `${preview.widthPercent}%`,
+                                  top: `${TRACK_PAD_Y_PX}px`,
+                                  height: `${LANE_HEIGHT_PX}px`,
                                 }}
-                                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-subtle transition-colors hover:bg-accent hover:text-primary"
+                                className="pointer-events-none absolute z-30 flex flex-col justify-center overflow-hidden rounded-md border-2 border-primary bg-primary/20 px-2 text-primary shadow-md"
                               >
-                                Bebas jadwal — Buat Booking
-                              </button>
-                            )}
+                                <span className="truncate text-[11px] font-bold leading-tight">
+                                  {dragState.booking.booking_code}
+                                </span>
+                                <span className="truncate text-[10px] font-medium tabular-nums leading-tight">
+                                  {formatSlotRangeLabel(
+                                    dragState.previewStart,
+                                    dragState.previewEnd
+                                  )}
+                                </span>
+                              </div>
+                            );
+                          })()}
+
+                        {slots.length === 0 && woSlots.length === 0 && (
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            {canCreateBooking &&
+                              v.is_active &&
+                              v.status !== "OUT_OF_SERVICE" && (
+                                <span className="rounded-lg bg-card/85 px-2.5 py-0.5 text-[11px] font-medium text-muted-subtle">
+                                  Bebas jadwal — klik kolom tanggal untuk buat booking
+                                </span>
+                              )}
                           </div>
                         )}
                       </div>
@@ -1389,6 +1744,44 @@ function BoardContent() {
           Waktu Sekarang
         </span>
       </div>
+
+      {!isKiosk && (
+        <p className="text-[11px] text-muted-foreground">
+          Tip interaktif: klik kolom tanggal/jam kosong untuk membuat booking baru ·
+          drag blok jadwal untuk memindahkan (reschedule) · geser tepi kiri/kanan blok untuk menambah atau mengurangi durasi/hari.
+        </p>
+      )}
+
+      {/* Floating Drag Preview Badge */}
+      {dragState?.hasMoved && (
+        <div
+          style={{
+            left: `${Math.min(dragState.clientX + 14, 1280)}px`,
+            top: `${Math.max(12, dragState.clientY - 56)}px`,
+          }}
+          className="pointer-events-none fixed z-50 rounded-lg bg-tooltip-dark px-3 py-2 text-[11px] text-primary-foreground shadow-card-overlap"
+        >
+          <p className="font-semibold">
+            {dragState.mode === "move"
+              ? "Pindahkan Jadwal"
+              : dragState.mode === "resize-start"
+                ? "Ubah Waktu Mulai"
+                : "Ubah Waktu Selesai"}{" "}
+            · {dragState.booking.booking_code}
+          </p>
+          <p className="tabular-nums opacity-90">
+            {formatSlotRangeLabel(dragState.previewStart, dragState.previewEnd)}{" "}
+            ({computeDurationLabel(dragState.previewStart, dragState.previewEnd)})
+          </p>
+          {dragState.targetVehicleId !== dragState.origVehicleId && (
+            <p className="font-medium text-accent">
+              → Pindah ke unit{" "}
+              {vehicles.find((x) => x.id === dragState.targetVehicleId)
+                ?.plate_number || "-"}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Floating Hover Detail Card */}
       <TimelineHoverCard state={hoverState} />
@@ -1568,6 +1961,32 @@ function BoardContent() {
                   {selectedBooking.gate_pass_qr || "-"}
                 </p>
               </div>
+              {(selectedBooking.is_schedule_locked ||
+                selectedBooking.driver_ack_status === "CONFIRMED") && (
+                <div className="col-span-2 flex items-center gap-2 rounded-lg border border-status-available/35 bg-status-available-soft px-3 py-2 text-[11px] font-semibold text-status-available">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Booking Terkunci · Supir Sudah Konfirmasi (Terjadwalkan)
+                    {selectedBooking.driver_ack_at
+                      ? ` · ${formatDateTimeID(selectedBooking.driver_ack_at)}`
+                      : ""}
+                  </span>
+                </div>
+              )}
+              {selectedBooking.driver_ack_status === "APPEALED" && (
+                <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-maintenance/40 bg-status-maintenance-soft px-3 py-2 text-[11px] font-semibold text-status-maintenance">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Supir mengajukan banding atas penugasan ini
+                  </span>
+                  <Link
+                    href="/drivers/schedule?tab=appeals"
+                    className="underline hover:opacity-80"
+                  >
+                    Tinjau Banding →
+                  </Link>
+                </div>
+              )}
               {selectedReadyAt && (
                 <div className="col-span-2 flex items-center gap-1.5 border-t border-border pt-2 text-[11px] text-muted-foreground tabular-nums">
                   <Clock className="h-3.5 w-3.5 text-status-booked shrink-0" />
@@ -1749,8 +2168,13 @@ function BoardContent() {
 
       <BookingCreateDialog
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => {
+          setCreateOpen(false);
+          setCreateDefaultRange(null);
+        }}
         defaultVehicleId={createVehicleId}
+        defaultStartTime={createDefaultRange?.start}
+        defaultEndTime={createDefaultRange?.end}
         onSuccess={loadBoard}
       />
 

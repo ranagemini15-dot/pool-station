@@ -44,6 +44,9 @@ type Booking struct {
 	WaiverAcceptedAt            *time.Time                   `json:"waiver_accepted_at,omitempty"`
 	Status                      string                       `json:"status"`
 	GatePassQR                  *string                      `json:"gate_pass_qr,omitempty"`
+	DriverAckStatus             *string                      `json:"driver_ack_status,omitempty"`
+	DriverAckAt                 *time.Time                   `json:"driver_ack_at,omitempty"`
+	IsScheduleLocked            bool                         `json:"is_schedule_locked"`
 	Approvals                   []BookingApproval            `json:"approvals,omitempty"`
 	PendingStep                 *BookingApproval             `json:"pending_step,omitempty"`
 	PreemptedBookings           []PreemptedBookingSummary    `json:"preempted_bookings,omitempty"`
@@ -250,4 +253,12 @@ type DispatchBookingResponse struct {
 	Approval    *BookingApproval       `json:"approval,omitempty"`
 	PendingStep *BookingApproval       `json:"pending_step,omitempty"`
 	Approvals   []BookingApproval      `json:"approvals,omitempty"`
+}
+
+// RescheduleBookingRequest is the JSON payload for PATCH /api/v1/bookings/{id}/reschedule.
+type RescheduleBookingRequest struct {
+	StartTime time.Time  `json:"start_time"`
+	EndTime   time.Time  `json:"end_time"`
+	VehicleID *uuid.UUID `json:"vehicle_id,omitempty"`
+	Reason    *string    `json:"reason,omitempty"`
 }
