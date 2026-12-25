@@ -138,7 +138,10 @@ func (h *Handler) GetDocumentPayload(w http.ResponseWriter, r *http.Request) {
 	var payload *PrintDocumentPayload
 	err = pkg.WithTenantTx(r.Context(), h.pool, meta.TenantID, func(tx pgx.Tx) error {
 		actorName := "System User"
-		actorRole := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-User-Role")))
+		actorRole := strings.ToUpper(strings.TrimSpace(meta.UserRole))
+		if actorRole == "" {
+			actorRole = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-User-Role")))
+		}
 		if meta.UserID != nil && *meta.UserID != uuid.Nil {
 			var dbName, dbRole string
 			if qErr := tx.QueryRow(r.Context(),

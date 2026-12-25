@@ -188,18 +188,24 @@ export interface SopAuthContext {
 }
 
 export function buildSopHeaders(auth: SopAuthContext): Record<string, string> {
-  const p = (auth.persona ?? {}) as Record<string, unknown>;
-  const userId = String(
-    p.id ?? p.userId ?? p.user_id ?? "33333333-3333-3333-3333-333333333302"
-  );
-  const userRole = String(p.role ?? "ADMIN_GA").toUpperCase();
-  return {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Tenant-ID": auth.tenantId || "11111111-1111-1111-1111-111111111111",
-    "X-User-ID": userId,
-    "X-User-Role": userRole,
     "X-Platform": "WEB",
   };
+  if (typeof window !== "undefined") {
+    try {
+      const token =
+        window.localStorage.getItem("pool_station_access_token") ||
+        window.localStorage.getItem("access_token");
+      if (token && token.trim()) {
+        headers.Authorization = `Bearer ${token.trim()}`;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return headers;
 }
 
 export function extractPersonaRole(persona: unknown): string {

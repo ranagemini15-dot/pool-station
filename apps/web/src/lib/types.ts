@@ -886,3 +886,132 @@ export interface CreateExpensePayload {
   billed_to: "COMPANY" | "PERSONAL";
   receipt_url?: string;
 }
+
+export interface MaintenanceChecklistItem {
+  code: string;
+  label: string;
+  category?: string;
+  is_required: boolean;
+  checked?: boolean;
+  note?: string;
+}
+
+export type MaintenanceProgramType =
+  | "OIL_CHANGE"
+  | "PERIODIC_SERVICE"
+  | "TIRE_REPLACEMENT"
+  | "MONTHLY_INSPECTION"
+  | "ANNUAL_SERVICE"
+  | "RENTAL_MAINTENANCE"
+  | "CONTRACT_RENEWAL";
+
+export type MaintenanceProgramStatus =
+  | "SCHEDULED"
+  | "DUE_SOON"
+  | "OVERDUE"
+  | "VENDOR_COORDINATING"
+  | "IN_SERVICE"
+  | "COMPLETED"
+  | "PAUSED";
+
+export interface MaintenanceProgram {
+  id: string;
+  tenant_id: string;
+  vehicle_id: string;
+  plate_number?: string;
+  vehicle_name?: string;
+  ownership_type?: string;
+  current_odometer_km?: number;
+  program_type: MaintenanceProgramType;
+  title: string;
+  cadence_type: "MONTHLY" | "ANNUAL" | "ODOMETER" | "HYBRID" | "CONTRACT_END";
+  interval_months?: number | null;
+  interval_km?: number | null;
+  reminder_days_before: number;
+  reminder_km_before: number;
+  responsibility: "INTERNAL_GA" | "RENTAL_VENDOR";
+  vendor_id?: string | null;
+  vendor_name?: string | null;
+  requires_replacement_unit: boolean;
+  checklist_items: MaintenanceChecklistItem[];
+  last_done_date?: string | null;
+  last_done_km?: number | null;
+  next_due_date?: string | null;
+  next_due_km?: number | null;
+  status: MaintenanceProgramStatus;
+  computed_status: MaintenanceProgramStatus;
+  days_until_due?: number | null;
+  km_until_due?: number | null;
+  vendor_ticket_ref?: string | null;
+  notes?: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VehicleMedicalTimelineItem {
+  id: string;
+  source: "MEDICAL_RECORD" | "WORK_ORDER" | "ISSUE" | "INCIDENT" | "DOCUMENT";
+  event_type: string;
+  event_date: string;
+  title: string;
+  description?: string;
+  status?: string;
+  odometer_km?: number | null;
+  provider_name?: string;
+  responsibility?: string;
+  covered_by_rental: boolean;
+  cost_amount: number;
+  replacement_unit?: string;
+  checklist_result?: MaintenanceChecklistItem[];
+}
+
+export interface VehicleHealthSummary {
+  health_score: number;
+  overdue_programs: number;
+  due_soon_programs: number;
+  coordinating_count: number;
+  open_issues: number;
+  open_work_orders: number;
+  total_cost_ytd: number;
+  rental_days_remaining?: number | null;
+  rental_contract_alert?: "OK" | "H60" | "H30" | "EXPIRED";
+  km_quota_used_pct?: number | null;
+}
+
+export interface VehicleMedicalHistoryResponse {
+  vehicle: Vehicle;
+  vendor_name?: string | null;
+  health_summary: VehicleHealthSummary;
+  programs: MaintenanceProgram[];
+  timeline: VehicleMedicalTimelineItem[];
+}
+
+export interface CompleteMaintenanceProgramPayload {
+  performed_date: string;
+  odometer_km?: number;
+  provider_name: string;
+  covered_by_rental: boolean;
+  cost_amount: number;
+  summary: string;
+  findings?: string;
+  checklist_result?: MaintenanceChecklistItem[];
+  replacement_plate?: string;
+  new_contract_no?: string;
+  new_contract_end_date?: string;
+  next_recommended_date?: string;
+  next_recommended_km?: number;
+}
+
+export interface CreateVehicleMedicalRecordPayload {
+  record_type: string;
+  performed_date: string;
+  odometer_km?: number;
+  provider_name: string;
+  responsibility: "INTERNAL_GA" | "RENTAL_VENDOR";
+  covered_by_rental: boolean;
+  cost_amount: number;
+  summary: string;
+  findings?: string;
+  replacement_plate?: string;
+}

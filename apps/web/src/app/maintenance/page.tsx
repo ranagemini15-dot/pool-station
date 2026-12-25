@@ -5,6 +5,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import {
   AlertCircle,
   CalendarClock,
+  HeartPulse,
   Plus,
   ReceiptText,
   RefreshCw,
@@ -47,6 +48,7 @@ import {
   validateDynamicFields,
 } from "@/components/domain/DynamicFieldRenderer";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
+import { VehicleMedicalHistoryDrawer } from "@/components/domain/VehicleMedicalHistoryDrawer";
 
 function MaintenanceContent() {
   const { can } = useRole();
@@ -61,6 +63,7 @@ function MaintenanceContent() {
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const [detail, setDetail] = React.useState<WorkOrderDetail | null>(null);
+  const [medicalVehId, setMedicalVehId] = React.useState<string | null>(null);
   const [itemType, setItemType] =
     React.useState<WorkOrderItem["item_type"]>("LABOR");
   const [itemDesc, setItemDesc] = React.useState("");
@@ -452,7 +455,17 @@ function MaintenanceContent() {
                     {formatNumberID(v.next_service_km ?? 0)} km
                   </p>
                 </div>
-                <StatusBadge status="DUE_SOON" label="Perlu Servis" />
+                <div className="flex flex-col items-end gap-2">
+                  <StatusBadge status="DUE_SOON" label="Perlu Servis" />
+                  <Button
+                    size="sm"
+                    variant="outline-teal"
+                    onClick={() => setMedicalVehId(v.id)}
+                  >
+                    <HeartPulse className="h-3.5 w-3.5" />
+                    Rekam Medis
+                  </Button>
+                </div>
               </Card>
             ))
           )}
@@ -762,6 +775,12 @@ function MaintenanceContent() {
           />
         </form>
       </DrawerModal>
+      <VehicleMedicalHistoryDrawer
+        vehicleId={medicalVehId}
+        onClose={() => setMedicalVehId(null)}
+        onUpdated={loadData}
+        canManage={can("action:manage_wo")}
+      />
     </div>
   );
 }

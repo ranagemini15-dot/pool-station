@@ -77,16 +77,14 @@ function buildHeaders(auth: DocAuthHeaders): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Tenant-ID": auth.tenantId,
-    "X-User-ID": auth.userId,
-    "X-User-Role": auth.userRole,
     "X-Platform": "WEB",
   };
   if (typeof window !== "undefined") {
     const token =
       window.localStorage.getItem("pool_station_access_token") ||
       window.localStorage.getItem("access_token");
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (token && token.trim()) {
+      headers.Authorization = `Bearer ${token.trim()}`;
     }
   }
   return headers;

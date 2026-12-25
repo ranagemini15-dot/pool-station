@@ -3,18 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
+import '../../core/services/driver_gps_tracker_service.dart';
 import '../../core/state/session_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
-
-const List<(String, String, String)> _kDemoMobileAccounts = [
-  ('Supir Asep', 'EMP-006', 'DRIVER'),
-  ('Security Dadan', 'EMP-004', 'SECURITY'),
-  ('Approver Dewi', 'EMP-003', 'APPROVER'),
-  ('Admin GA Budi', 'EMP-002', 'ADMIN_GA'),
-  ('Super Admin Rana', 'EMP-001', 'SUPER_ADMIN'),
-  ('Karyawan Siti', 'EMP-005', 'USER'),
-];
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -29,7 +21,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
   bool _submitting = false;
-  bool _showDemo = true;
   String? _errorMsg;
 
   @override
@@ -57,6 +48,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             identifier: idVal,
             password: pwVal,
           );
+      ref.read(driverGpsTrackerProvider.notifier).resetIdleStatus();
       await ref.read(sessionProvider.notifier).loginSuccess(res);
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -189,7 +181,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
                               labelText: 'Email atau NIK Karyawan',
-                              hintText: 'Contoh: EMP-006 atau email kantor',
+                              hintText: 'Contoh: EMP-0006 atau email kantor',
                               prefixIcon: Icon(Icons.badge_outlined, size: 20),
                             ),
                             validator: (v) => (v == null || v.trim().isEmpty)
@@ -257,80 +249,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                 ),
               ],
-            ),
-
-            // Quick Dev Demo Accounts
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppTokens.s4),
-              child: AppCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    InkWell(
-                      onTap: () => setState(() => _showDemo = !_showDemo),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppTokens.s4,
-                          vertical: AppTokens.s3,
-                        ),
-                        child: Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Akun Uji Cepat (6 Role RBAC)',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTokens.textPrimary,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              _showDemo
-                                  ? Icons.keyboard_arrow_up_rounded
-                                  : Icons.keyboard_arrow_down_rounded,
-                              color: AppTokens.textMuted,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (_showDemo) ...[
-                      const Divider(height: 1),
-                      Padding(
-                        padding: const EdgeInsets.all(AppTokens.s3),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final acc in _kDemoMobileAccounts)
-                              ActionChip(
-                                backgroundColor: AppTokens.subtle,
-                                side: const BorderSide(color: AppTokens.border),
-                                label: Text(
-                                  '${acc.$1} (${acc.$3})',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppTokens.textPrimary,
-                                  ),
-                                ),
-                                onPressed: _submitting
-                                    ? null
-                                    : () {
-                                        _identifierCtrl.text = acc.$2;
-                                        _passwordCtrl.text = 'poolstation123';
-                                        _submit(acc.$2, 'poolstation123');
-                                      },
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
             ),
             const SizedBox(height: AppTokens.s6),
           ],

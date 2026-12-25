@@ -90,12 +90,22 @@ WITH raw_emp AS (
         e.emp_id,
         e.emp_oid::text AS emp_oid,
         COALESCE(NULLIF(TRIM(e.emp_nik_new), ''), NULLIF(TRIM(e.emp_nik_old), ''), e.emp_id::text) AS employee_id,
-        TRIM(REGEXP_REPLACE(
-            COALESCE(e.emp_fname, '') || ' ' ||
-            COALESCE(e.emp_mname, '') || ' ' ||
-            COALESCE(e.emp_lname, ''),
-            '\s+', ' ', 'g'
-        )) AS full_name,
+        TRIM(COALESCE(e.emp_fname, '')) AS emp_fname,
+        NULLIF(TRIM(COALESCE(e.emp_mname, '')), '') AS emp_mname,
+        COALESCE(
+            NULLIF(TRIM(REGEXP_REPLACE(
+                COALESCE(e.emp_fname, '') ||
+                CASE
+                    WHEN NULLIF(TRIM(COALESCE(e.emp_lname, '')), '') IS NOT NULL
+                     AND POSITION(LOWER(TRIM(e.emp_lname)) IN LOWER(COALESCE(e.emp_fname, ''))) = 0
+                    THEN ' ' || TRIM(e.emp_lname)
+                    ELSE ''
+                END,
+                '\s+', ' ', 'g'
+            )), ''),
+            NULLIF(TRIM(COALESCE(e.emp_mname, '')), ''),
+            e.emp_id::text
+        ) AS full_name,
         COALESCE(NULLIF(NULLIF(TRIM(e.emp_email), ''), '-'), NULLIF(NULLIF(TRIM(e.emp_email_alt), ''), '-')) AS raw_email,
         REGEXP_REPLACE(
             COALESCE(NULLIF(TRIM(e.emp_hp_wa), ''), NULLIF(TRIM(e.emp_hp), ''), ''),
@@ -162,6 +172,8 @@ final_emp AS (
         emp_id,
         emp_oid,
         employee_id,
+        emp_fname,
+        emp_mname,
         full_name,
         CASE
             WHEN valid_email IS NOT NULL AND email_dup_cnt = 1 THEN valid_email
@@ -209,7 +221,7 @@ final_emp AS (
     FROM counted
 )
 SELECT
-    emp_id, emp_oid, employee_id, full_name,
+    emp_id, emp_oid, employee_id, emp_fname, emp_mname, full_name,
     email, email_raw, email_is_fallback, email_is_duplicate,
     phone, phone_is_duplicate,
     emp_en_id, en_code, entity_name, emp_area_id,
@@ -235,6 +247,7 @@ LIMIT %s OFFSET %s`, directorCond, strings.Join(where, " AND "), limitPlaceholde
 	for rows.Next() {
 		var (
 			it                                                       Employee
+			middleName                                               sql.NullString
 			emailRaw, phone, enCode, entityName                      sql.NullString
 			direktorat, divisi, departemen, jobTitle                 sql.NullString
 			jabatanName, pangkatName, workGroup                      sql.NullString
@@ -243,7 +256,7 @@ LIMIT %s OFFSET %s`, directorCond, strings.Join(where, " AND "), limitPlaceholde
 			tglMasuk, tglKeluar, updatedAt                           sql.NullTime
 		)
 		if err := rows.Scan(
-			&it.EmpID, &it.EmpOID, &it.EmployeeID, &it.FullName,
+			&it.EmpID, &it.EmpOID, &it.EmployeeID, &it.FirstName, &middleName, &it.FullName,
 			&it.Email, &emailRaw, &it.EmailIsFallback, &it.EmailIsDuplicate,
 			&phone, &it.PhoneIsDuplicate,
 			&enID, &enCode, &entityName, &areaID,
@@ -257,6 +270,7 @@ LIMIT %s OFFSET %s`, directorCond, strings.Join(where, " AND "), limitPlaceholde
 		); err != nil {
 			return nil, false, err
 		}
+		it.MiddleName = nullStr(middleName)
 		it.EmailRaw = nullStr(emailRaw)
 		it.Phone = nullStr(phone)
 		it.EmpEnID = nullInt(enID)
@@ -322,12 +336,22 @@ WITH raw_drv AS (
     SELECT
         e.emp_id,
         COALESCE(NULLIF(TRIM(e.emp_nik_new), ''), NULLIF(TRIM(e.emp_nik_old), ''), e.emp_id::text) AS employee_id,
-        TRIM(REGEXP_REPLACE(
-            COALESCE(e.emp_fname, '') || ' ' ||
-            COALESCE(e.emp_mname, '') || ' ' ||
-            COALESCE(e.emp_lname, ''),
-            '\s+', ' ', 'g'
-        )) AS full_name,
+        TRIM(COALESCE(e.emp_fname, '')) AS emp_fname,
+        NULLIF(TRIM(COALESCE(e.emp_mname, '')), '') AS emp_mname,
+        COALESCE(
+            NULLIF(TRIM(REGEXP_REPLACE(
+                COALESCE(e.emp_fname, '') ||
+                CASE
+                    WHEN NULLIF(TRIM(COALESCE(e.emp_lname, '')), '') IS NOT NULL
+                     AND POSITION(LOWER(TRIM(e.emp_lname)) IN LOWER(COALESCE(e.emp_fname, ''))) = 0
+                    THEN ' ' || TRIM(e.emp_lname)
+                    ELSE ''
+                END,
+                '\s+', ' ', 'g'
+            )), ''),
+            NULLIF(TRIM(COALESCE(e.emp_mname, '')), ''),
+            e.emp_id::text
+        ) AS full_name,
         REGEXP_REPLACE(
             COALESCE(NULLIF(TRIM(e.emp_hp_wa), ''), NULLIF(TRIM(e.emp_hp), ''), ''),
             '[^0-9]', '', 'g'
@@ -378,6 +402,8 @@ WITH raw_drv AS (
 SELECT
     emp_id,
     employee_id,
+    emp_fname,
+    emp_mname,
     full_name,
     CASE
         WHEN raw_phone_digits = '' THEN NULL
@@ -403,6 +429,7 @@ ORDER BY emp_en_id, emp_id`, strings.Join(where, " AND "))
 	for rows.Next() {
 		var (
 			it                                Driver
+			middleName                        sql.NullString
 			phone, enCode, entityName         sql.NullString
 			direktorat, divisi, departemen    sql.NullString
 			posisiEmp, posisiHR, workGroup    sql.NullString
@@ -410,7 +437,7 @@ ORDER BY emp_en_id, emp_id`, strings.Join(where, " AND "))
 			updatedAt                         sql.NullTime
 		)
 		if err := rows.Scan(
-			&it.EmpID, &it.EmployeeID, &it.FullName, &phone,
+			&it.EmpID, &it.EmployeeID, &it.FirstName, &middleName, &it.FullName, &phone,
 			&enID, &enCode, &entityName, &areaID,
 			&direktorat, &divisi, &departemen,
 			&posisiEmp, &posisiHR,
@@ -419,6 +446,7 @@ ORDER BY emp_en_id, emp_id`, strings.Join(where, " AND "))
 		); err != nil {
 			return nil, err
 		}
+		it.MiddleName = nullStr(middleName)
 		it.Phone = nullStr(phone)
 		it.EmpEnID = nullInt(enID)
 		it.EnCode = nullStr(enCode)
@@ -747,12 +775,20 @@ WITH RECURSIVE active_emp AS (
     SELECT
         e.emp_id,
         COALESCE(NULLIF(TRIM(e.emp_nik_new), ''), NULLIF(TRIM(e.emp_nik_old), ''), e.emp_id::text) AS employee_id,
-        TRIM(REGEXP_REPLACE(
-            COALESCE(e.emp_fname, '') || ' ' ||
-            COALESCE(e.emp_mname, '') || ' ' ||
-            COALESCE(e.emp_lname, ''),
-            '\s+', ' ', 'g'
-        )) AS full_name,
+        COALESCE(
+            NULLIF(TRIM(REGEXP_REPLACE(
+                COALESCE(e.emp_fname, '') ||
+                CASE
+                    WHEN NULLIF(TRIM(COALESCE(e.emp_lname, '')), '') IS NOT NULL
+                     AND POSITION(LOWER(TRIM(e.emp_lname)) IN LOWER(COALESCE(e.emp_fname, ''))) = 0
+                    THEN ' ' || TRIM(e.emp_lname)
+                    ELSE ''
+                END,
+                '\s+', ' ', 'g'
+            )), ''),
+            NULLIF(TRIM(COALESCE(e.emp_mname, '')), ''),
+            e.emp_id::text
+        ) AS full_name,
         e.emp_en_id,
         e.emp_hirarki,
         e.emp_jabatan,

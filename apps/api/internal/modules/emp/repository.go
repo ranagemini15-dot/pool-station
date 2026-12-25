@@ -172,9 +172,35 @@ func (r *Repository) GetBufferMinutes(ctx context.Context, tx pgx.Tx, tenantID u
 	return buf, nil
 }
 
-// ListDrivers returns all active internal drivers registered for the tenant.
+const activeDriverRoleFilter = `
+	u.status = 'ACTIVE'::public.employee_status
+	AND EXISTS (
+		SELECT 1
+		FROM sys_user_scopes sc
+		WHERE sc.tenant_id = u.tenant_id
+		  AND sc.user_id = u.id
+		  AND UPPER(sc.role_code) = 'DRIVER'
+		  AND sc.is_active = TRUE
+	)
+`
+
+// EnsureDriverProfile idempotently creates or re-enables an emp_driver row without overwriting sim_type or home_pool_id.
+func (r *Repository) EnsureDriverProfile(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO emp_driver (tenant_id, user_id, is_available)
+		VALUES ($1, $2, TRUE)
+		ON CONFLICT (tenant_id, user_id) DO UPDATE
+		SET is_available = TRUE
+	`, tenantID, userID)
+	if err != nil {
+		return fmt.Errorf("ensure driver profile: %w", err)
+	}
+	return nil
+}
+
+// ListDrivers returns all active internal drivers registered for the tenant (single source of truth: role DRIVER).
 func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]AvailableDriver, error) {
-	const query = `
+	query := `
 		SELECT
 			d.id AS driver_id,
 			u.id AS user_id,
@@ -188,7 +214,7 @@ func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 		FROM emp_driver d
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
 		WHERE d.tenant_id = $1
-		  AND u.status = 'ACTIVE'::public.employee_status
+		  AND ` + activeDriverRoleFilter + `
 		ORDER BY u.full_name ASC
 	`
 
@@ -226,7 +252,7 @@ func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 // Regular SHIFT and normal weekend/holiday OFF rows do NOT block availability;
 // only LEAVE/SICK/PERMIT, ALPA/mangkir OFF rows, active pool bookings, or active driver-only assignments block.
 func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, start, end, blockedEnd time.Time) ([]AvailableDriver, error) {
-	const query = `
+	query := `
 		SELECT
 			d.id AS driver_id,
 			u.id AS user_id,
@@ -261,7 +287,7 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
 		WHERE d.tenant_id = $1
 		  AND d.is_available = true
-		  AND u.status = 'ACTIVE'::public.employee_status
+		  AND ` + activeDriverRoleFilter + `
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM emp_driver_schedules s
@@ -448,14 +474,15 @@ func (r *Repository) AutoOffboardEmployee(ctx context.Context, tx pgx.Tx, tenant
 	return tag.RowsAffected(), drvTag.RowsAffected() > 0, nil
 }
 
-// FindDriverIDByEmployeeCode looks up emp_driver.id via emp_user.employee_id.
+// FindDriverIDByEmployeeCode looks up emp_driver.id via emp_user.employee_id for active DRIVER role users.
 func (r *Repository) FindDriverIDByEmployeeCode(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, employeeID string) (uuid.UUID, bool, error) {
-	const query = `
+	query := `
 		SELECT d.id
 		FROM emp_driver d
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
-		WHERE d.tenant_id = $1 AND u.employee_id = $2
-	`
+		WHERE d.tenant_id = $1
+		  AND u.employee_id = $2
+		  AND ` + activeDriverRoleFilter
 	var driverID uuid.UUID
 	err := tx.QueryRow(ctx, query, tenantID, employeeID).Scan(&driverID)
 	if err != nil {
@@ -529,7 +556,7 @@ func (r *Repository) UpsertDriverSchedule(ctx context.Context, tx pgx.Tx, tenant
 
 // ListDriverSchedules returns HRIS driver schedules joined with employee metadata.
 func (r *Repository) ListDriverSchedules(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, filter ListDriverSchedulesFilter) ([]DriverScheduleView, int, error) {
-	conditions := []string{"s.tenant_id = $1"}
+	conditions := []string{"s.tenant_id = $1", activeDriverRoleFilter}
 	args := []any{tenantID}
 	idx := 2
 
@@ -546,7 +573,14 @@ func (r *Repository) ListDriverSchedules(ctx context.Context, tx pgx.Tx, tenantI
 
 	whereClause := strings.Join(conditions, " AND ")
 	var total int
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM emp_driver_schedules s WHERE %s`, whereClause), args...).Scan(&total); err != nil {
+	countSQL := fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM emp_driver_schedules s
+		INNER JOIN emp_driver d ON d.id = s.driver_id AND d.tenant_id = s.tenant_id
+		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
+		WHERE %s
+	`, whereClause)
+	if err := tx.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count driver schedules: %w", err)
 	}
 

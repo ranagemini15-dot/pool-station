@@ -562,6 +562,15 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       statusLabel: reason,
     );
   }
+
+  /// Bersihkan label idle sisa logout saat pengguna baru masuk kembali.
+  void resetIdleStatus() {
+    if (state.isTracking) return;
+    state = state.copyWith(
+      clearWarning: true,
+      statusLabel: 'Siaga (GPS non-aktif di luar perjalanan)',
+    );
+  }
 }
 
 final driverGpsTrackerProvider =

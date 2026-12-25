@@ -18,6 +18,8 @@ type Employee struct {
 	EmpID               int64    `json:"emp_id"`
 	EmpOID              string   `json:"emp_oid"`
 	EmployeeID          string   `json:"employee_id"`
+	FirstName           string   `json:"emp_fname"`
+	MiddleName          *string  `json:"emp_mname,omitempty"`
 	FullName            string   `json:"full_name"`
 	Email               string   `json:"email"`
 	EmailRaw            *string  `json:"email_raw"`
@@ -55,6 +57,8 @@ type Employee struct {
 type Driver struct {
 	EmpID          int64   `json:"emp_id"`
 	EmployeeID     string  `json:"employee_id"`
+	FirstName      string  `json:"emp_fname"`
+	MiddleName     *string `json:"emp_mname,omitempty"`
 	FullName       string  `json:"full_name"`
 	Phone          *string `json:"phone"`
 	EmpEnID        *int64  `json:"emp_en_id"`

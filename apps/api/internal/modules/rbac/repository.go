@@ -465,10 +465,31 @@ ORDER BY rp.permission_code ASC
 // ============================================================================
 
 const scopeSelectCols = `
+s.id, s.tenant_id, s.user_id, s.role_code, s.role_id, s.scope_type, s.pool_id,
+s.department_code, s.ownership_type, s.permissions_json, s.scope_filter_json,
+s.denied_permissions_json, s.valid_from, s.valid_until, s.is_active,
+COALESCE(NULLIF(TRIM(a.password_hash), '') IS NOT NULL, FALSE) AS has_password,
+s.created_at, s.updated_at
+`
+
+const scopeReturningCols = `
 id, tenant_id, user_id, role_code, role_id, scope_type, pool_id,
 department_code, ownership_type, permissions_json, scope_filter_json,
-denied_permissions_json, valid_from, valid_until, is_active, created_at, updated_at
+denied_permissions_json, valid_from, valid_until, is_active,
+COALESCE((SELECT NULLIF(TRIM(a.password_hash), '') IS NOT NULL FROM sys_user_accounts a WHERE a.tenant_id = sys_user_scopes.tenant_id AND a.user_id = sys_user_scopes.user_id), FALSE) AS has_password,
+created_at, updated_at
 `
+
+// EnsureDriverProfile idempotently creates or re-enables an emp_driver row without overwriting sim_type or home_pool_id.
+func (r *Repository) EnsureDriverProfile(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+INSERT INTO emp_driver (tenant_id, user_id, is_available)
+VALUES ($1, $2, TRUE)
+ON CONFLICT (tenant_id, user_id) DO UPDATE
+SET is_available = TRUE
+`, tenantID, userID)
+	return err
+}
 
 func scanScope(row pgx.Row) (*UserScope, error) {
 	var (
@@ -480,7 +501,7 @@ func scanScope(row pgx.Row) (*UserScope, error) {
 	if err := row.Scan(
 		&s.ID, &s.TenantID, &s.UserID, &s.RoleCode, &s.RoleID, &s.ScopeType, &s.PoolID,
 		&s.DepartmentCode, &s.OwnershipType, &rawPerms, &rawFilter, &rawDenied,
-		&s.ValidFrom, &s.ValidUntil, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+		&s.ValidFrom, &s.ValidUntil, &s.IsActive, &s.HasPassword, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -500,30 +521,36 @@ func scanScope(row pgx.Row) (*UserScope, error) {
 }
 
 func (r *Repository) ListScopes(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, f UserScopeFilter) ([]UserScope, error) {
-	conds := []string{"tenant_id = $1"}
+	conds := []string{"s.tenant_id = $1"}
 	args := []any{tenantID}
 	idx := 2
 	if f.UserID != nil {
-		conds = append(conds, fmt.Sprintf("user_id = $%d", idx))
+		conds = append(conds, fmt.Sprintf("s.user_id = $%d", idx))
 		args = append(args, *f.UserID)
 		idx++
 	}
 	if f.RoleCode != "" {
-		conds = append(conds, fmt.Sprintf("role_code = $%d", idx))
+		conds = append(conds, fmt.Sprintf("s.role_code = $%d", idx))
 		args = append(args, f.RoleCode)
 		idx++
 	}
 	if f.ScopeType != "" {
-		conds = append(conds, fmt.Sprintf("scope_type = $%d", idx))
+		conds = append(conds, fmt.Sprintf("s.scope_type = $%d", idx))
 		args = append(args, f.ScopeType)
 		idx++
 	}
 	if f.IsActive != nil {
-		conds = append(conds, fmt.Sprintf("is_active = $%d", idx))
+		conds = append(conds, fmt.Sprintf("s.is_active = $%d", idx))
 		args = append(args, *f.IsActive)
 	}
 
-	q := fmt.Sprintf(`SELECT %s FROM sys_user_scopes WHERE %s ORDER BY created_at DESC`, scopeSelectCols, strings.Join(conds, " AND "))
+	q := fmt.Sprintf(`
+SELECT %s
+FROM sys_user_scopes s
+LEFT JOIN sys_user_accounts a ON a.tenant_id = s.tenant_id AND a.user_id = s.user_id
+WHERE %s
+ORDER BY s.created_at DESC
+`, scopeSelectCols, strings.Join(conds, " AND "))
 	rows, err := tx.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list user scopes: %w", err)
@@ -546,7 +573,12 @@ func (r *Repository) GetScopeByID(ctx context.Context, tx pgx.Tx, tenantID, id u
 	if forUpdate {
 		lock = " FOR UPDATE"
 	}
-	q := fmt.Sprintf(`SELECT %s FROM sys_user_scopes WHERE tenant_id = $1 AND id = $2%s`, scopeSelectCols, lock)
+	q := fmt.Sprintf(`
+SELECT %s
+FROM sys_user_scopes s
+LEFT JOIN sys_user_accounts a ON a.tenant_id = s.tenant_id AND a.user_id = s.user_id
+WHERE s.tenant_id = $1 AND s.id = $2%s
+`, scopeSelectCols, lock)
 	sc, err := scanScope(tx.QueryRow(ctx, q, tenantID, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -585,7 +617,7 @@ $7, $8, $9::jsonb, $10::jsonb,
 $11::jsonb, $12, $13, $14
 )
 RETURNING %s
-`, scopeSelectCols)
+`, scopeReturningCols)
 	return scanScope(tx.QueryRow(
 		ctx, q, tenantID, req.UserID, req.RoleCode, roleID, req.ScopeType, req.PoolID,
 		req.DepartmentCode, req.OwnershipType, permsJSON, filterJSON, deniedJSON,
@@ -619,7 +651,7 @@ SET role_code = $3, role_id = $4, scope_type = $5, pool_id = $6,
     valid_from = $12, valid_until = $13, is_active = $14, updated_at = NOW()
 WHERE tenant_id = $1 AND id = $2
 RETURNING %s
-`, scopeSelectCols)
+`, scopeReturningCols)
 	return scanScope(tx.QueryRow(
 		ctx, q, s.TenantID, s.ID, s.RoleCode, s.RoleID, s.ScopeType, s.PoolID,
 		s.DepartmentCode, s.OwnershipType, permsJSON, filterJSON, deniedJSON,

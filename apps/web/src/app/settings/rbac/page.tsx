@@ -12,7 +12,7 @@ import {
   Shield,
   ShieldCheck,
 } from "lucide-react";
-import { DEFAULT_TENANT_ID, DEV_PERSONAS } from "@/lib/api";
+import { DEFAULT_TENANT_ID } from "@/lib/api";
 import {
   ALL_ROLES,
   CANONICAL_PERMISSION_CODES,
@@ -51,6 +51,7 @@ import { useRole } from "@/components/domain/RoleContext";
 
 export default function RbacSettingsPage() {
   const {
+    authUser,
     persona,
     role,
     roles: activeRoles,
@@ -59,7 +60,6 @@ export default function RbacSettingsPage() {
     deniedPermissions,
     authSource,
     can,
-    switchPersona,
     refreshAuthMe,
   } = useRole();
 
@@ -445,59 +445,46 @@ export default function RbacSettingsPage() {
 
       {tab === "reference" && (
         <div className="space-y-5">
-          {/* Active Dev Auth Headers */}
+          {/* Active RBAC Session Info (Read-Only) */}
           <Card>
             <CardHeader className="pb-3">
               <div className="flex items-center gap-2">
                 <Shield className="h-4 w-4 text-primary" />
-                <CardTitle>Header Autentikasi Aktif (Mode Dev)</CardTitle>
+                <CardTitle>Identitas & Sesi RBAC Aktif</CardTitle>
               </div>
               <CardDescription>
-                Header berikut ditolak otomatis oleh backend (401) saat APP_ENV bukan development.
+                Seluruh request terautentikasi menggunakan Bearer JWT dari sesi login aktif (tanpa pengalihan role dev).
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-lg border border-border bg-muted p-3">
-                  <p className="text-muted-foreground">X-Tenant-ID</p>
+                  <p className="text-muted-foreground">Pengguna Aktif</p>
+                  <p className="mt-1 truncate font-semibold text-foreground">
+                    {authUser?.full_name || persona.name || "-"}
+                  </p>
+                  <p className="truncate font-mono text-[10px] text-muted-foreground">
+                    {authUser?.employee_id || "-"}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-muted p-3">
+                  <p className="text-muted-foreground">Role Aktif</p>
+                  <p className="mt-1 truncate font-mono font-semibold text-primary">
+                    {activeRoles.length > 0 ? activeRoles.join(", ") : role}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-muted p-3">
+                  <p className="text-muted-foreground">Tenant ID</p>
                   <p className="mt-1 truncate font-mono font-semibold text-foreground tabular-nums">
                     {DEFAULT_TENANT_ID}
                   </p>
                 </div>
                 <div className="rounded-lg border border-border bg-muted p-3">
-                  <p className="text-muted-foreground">X-User-ID</p>
-                  <p className="mt-1 truncate font-mono font-semibold text-foreground tabular-nums">
-                    {persona.id}
+                  <p className="text-muted-foreground">Status Otorisasi</p>
+                  <p className="mt-1 font-mono font-semibold text-foreground tabular-nums">
+                    {authSource === "backend" ? "JWT /auth/me" : "Offline"} · v{permVersion}
                   </p>
                 </div>
-                <div className="rounded-lg border border-border bg-muted p-3">
-                  <p className="text-muted-foreground">X-User-Role</p>
-                  <p className="mt-1 font-mono font-semibold text-primary">
-                    {role}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-muted p-3">
-                  <p className="text-muted-foreground">X-Platform</p>
-                  <p className="mt-1 font-mono font-semibold text-foreground">
-                    WEB
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-xs text-muted-foreground">
-                  Uji sebagai:
-                </span>
-                {DEV_PERSONAS.map((p) => (
-                  <Button
-                    key={p.id}
-                    size="sm"
-                    variant={p.role === role ? "default" : "outline"}
-                    onClick={() => switchPersona(p.id)}
-                  >
-                    {p.role}
-                  </Button>
-                ))}
               </div>
             </CardContent>
           </Card>

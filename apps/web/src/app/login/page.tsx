@@ -6,8 +6,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   ArrowRight,
-  ChevronDown,
-  ChevronUp,
   Eye,
   EyeOff,
   KeyRound,
@@ -15,22 +13,16 @@ import {
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
-import { homeRouteForRole, saveAuthSession } from "@/lib/auth";
+import {
+  homeRouteForRole,
+  resolvePrimaryRole,
+  saveAuthSession,
+} from "@/lib/auth";
 import { loginWithPassword, RbacApiError } from "@/lib/rbac-api";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useRole } from "@/components/domain/RoleContext";
-
-const DEMO_ACCOUNTS = [
-  { label: "Super Admin", identifier: "EMP-001", name: "Rana Admin", role: "SUPER_ADMIN" },
-  { label: "Admin GA", identifier: "EMP-002", name: "Budi Santoso", role: "ADMIN_GA" },
-  { label: "Approver", identifier: "EMP-003", name: "Dewi Kartika", role: "APPROVER" },
-  { label: "Security Gate", identifier: "EMP-004", name: "Dadan Security", role: "SECURITY" },
-  { label: "Supir Internal", identifier: "EMP-006", name: "Asep Supriatna", role: "DRIVER" },
-  { label: "Karyawan", identifier: "EMP-005", name: "Siti Rahma", role: "USER" },
-];
 
 function LoginContent() {
   const router = useRouter();
@@ -41,7 +33,6 @@ function LoginContent() {
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPw, setShowPw] = React.useState(false);
-  const [showDemo, setShowDemo] = React.useState(true);
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
@@ -77,10 +68,11 @@ function LoginContent() {
         accessToken: res.access_token,
         refreshToken: res.refresh_token,
         user: res.user,
+        roles: res.roles,
       });
       applyLoginSession(res);
 
-      const primaryRole = res.roles[0] || res.user.role || "USER";
+      const primaryRole = resolvePrimaryRole(res.roles, res.user.role);
       const target =
         nextPath && nextPath.startsWith("/") && !nextPath.startsWith("/login")
           ? nextPath
@@ -226,46 +218,6 @@ function LoginContent() {
               {submitting ? "Memverifikasi..." : "Masuk"}
             </Button>
           </form>
-
-          {/* Collapsible Demo Accounts for RBAC Testing */}
-          <Card className="mt-6 overflow-hidden border-border bg-muted/40">
-            <button
-              type="button"
-              onClick={() => setShowDemo((v) => !v)}
-              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-muted/80"
-            >
-              <span>Akun Uji Cepat (6 Role RBAC)</span>
-              {showDemo ? (
-                <ChevronUp className="h-4 w-4 text-muted-foreground" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              )}
-            </button>
-            {showDemo && (
-              <div className="grid grid-cols-2 gap-1.5 border-t border-border p-2.5">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.role}
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => {
-                      setIdentifier(acc.identifier);
-                      setPassword("poolstation123");
-                      void doLogin(acc.identifier, "poolstation123");
-                    }}
-                    className="rounded-lg border border-border bg-card px-2.5 py-2 text-left transition-colors hover:border-primary/40 hover:bg-accent/50"
-                  >
-                    <p className="text-[11px] font-bold text-foreground">
-                      {acc.label}
-                    </p>
-                    <p className="truncate font-mono text-[10px] text-muted-foreground">
-                      {acc.identifier} · {acc.name}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            )}
-          </Card>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { getActivePersona, getActiveTenantId } from "./api";
+import { getActiveTenantId } from "./api";
 import {
   clearAuthSession,
   getStoredAccessToken,
@@ -98,6 +98,7 @@ export interface RbacUserScopeV2 {
   valid_from?: string | null;
   valid_until?: string | null;
   is_active: boolean;
+  has_password?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -116,6 +117,7 @@ export interface SaveRbacUserScopeInput {
   valid_until?: string | null;
   clear_validity?: boolean;
   is_active?: boolean;
+  password?: string;
 }
 
 export interface RbacDelegationV2 {
@@ -209,10 +211,6 @@ function buildHeaders(): Record<string, string> {
   const token = getStoredAccessToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
-  } else {
-    const persona = getActivePersona();
-    headers["X-User-ID"] = persona.id;
-    headers["X-User-Role"] = persona.role;
   }
   return headers;
 }
@@ -299,6 +297,7 @@ async function rbacRequest<T>(
 function normalizeScope(s: RbacUserScopeV2): RbacUserScopeV2 {
   return {
     ...s,
+    has_password: Boolean(s.has_password),
     permissions_json: Array.isArray(s.permissions_json) ? s.permissions_json : [],
     denied_permissions_json: Array.isArray(s.denied_permissions_json)
       ? s.denied_permissions_json

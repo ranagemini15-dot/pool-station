@@ -2,14 +2,24 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, Edit3, Plus, RefreshCw } from "lucide-react";
+import {
+  AlertCircle,
+  CalendarClock,
+  Edit3,
+  HeartPulse,
+  Plus,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 import {
   ApiClientError,
+  applyStandardMaintenancePrograms,
   createFleetCard,
   createRentalVendor,
   createVehicle,
   createVehicleDocument,
   getFleetCards,
+  getMaintenancePrograms,
   getPools,
   getRentalVendors,
   getVehicleDocuments,
@@ -20,14 +30,16 @@ import {
 import type {
   CustomFieldDef,
   FleetCard,
+  MaintenanceProgram,
   Pool,
   RentalVendor,
   Vehicle,
   VehicleCategory,
   VehicleDocument,
 } from "@/lib/types";
-import { formatCurrencyIDR, formatNumberID } from "@/lib/utils";
+import { cn, formatCurrencyIDR, formatNumberID } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/DataTable";
 import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
@@ -39,8 +51,9 @@ import {
   DynamicFieldRenderer,
   validateDynamicFields,
 } from "@/components/domain/DynamicFieldRenderer";
+import { VehicleMedicalHistoryDrawer } from "@/components/domain/VehicleMedicalHistoryDrawer";
 
-type TabKey = "vehicles" | "documents" | "cards" | "vendors";
+type TabKey = "vehicles" | "maintenance" | "documents" | "cards" | "vendors";
 
 function daysUntil(dateStr: string): number {
   const target = new Date(`${dateStr}T00:00:00`).getTime();
@@ -58,8 +71,13 @@ function FleetMasterContent() {
   const [vendors, setVendors] = React.useState<RentalVendor[]>([]);
   const [docs, setDocs] = React.useState<Array<VehicleDocument & { plate: string }>>([]);
   const [cards, setCards] = React.useState<FleetCard[]>([]);
+  const [programs, setPrograms] = React.useState<MaintenanceProgram[]>([]);
+  const [pmRespFilter, setPmRespFilter] = React.useState("");
+  const [pmOwnFilter, setPmOwnFilter] = React.useState("");
+  const [medicalVehId, setMedicalVehId] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [okMsg, setOkMsg] = React.useState<string | null>(null);
 
   // Vehicle modal state
   const [vehModal, setVehModal] = React.useState(false);
@@ -71,7 +89,14 @@ function FleetMasterContent() {
   const [ownership, setOwnership] = React.useState<"OWNED" | "RENTED">("OWNED");
   const [vehPoolId, setVehPoolId] = React.useState("");
   const [vehVendorId, setVehVendorId] = React.useState("");
+  const [contractNo, setContractNo] = React.useState("");
+  const [contractStart, setContractStart] = React.useState("");
   const [contractEnd, setContractEnd] = React.useState("");
+  const [monthlyRent, setMonthlyRent] = React.useState("");
+  const [kmQuota, setKmQuota] = React.useState("");
+  const [serviceIntervalKm, setServiceIntervalKm] = React.useState("10000");
+  const [nextServiceKm, setNextServiceKm] = React.useState("");
+  const [nextServiceDate, setNextServiceDate] = React.useState("");
   const [vehStatus, setVehStatus] = React.useState("AVAILABLE");
   const [allowPersonal, setAllowPersonal] = React.useState(true);
   const [allowExternal, setAllowExternal] = React.useState(true);
@@ -108,16 +133,18 @@ function FleetMasterContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [vehRes, poolList, vendorList, cardList] = await Promise.all([
+      const [vehRes, poolList, vendorList, cardList, pmList] = await Promise.all([
         getVehicles({ limit: 100 }),
         getPools(),
         getRentalVendors(),
         getFleetCards(),
+        getMaintenancePrograms().catch(() => [] as MaintenanceProgram[]),
       ]);
       setVehicles(vehRes.items);
       setPools(poolList);
       setVendors(vendorList);
       setCards(cardList);
+      setPrograms(pmList);
 
       const docArrays = await Promise.all(
         vehRes.items.map((v) =>
@@ -151,7 +178,14 @@ function FleetMasterContent() {
     setOwnership("OWNED");
     setVehPoolId(pools[0]?.id ?? "");
     setVehVendorId("");
+    setContractNo("");
+    setContractStart("");
     setContractEnd("");
+    setMonthlyRent("");
+    setKmQuota("");
+    setServiceIntervalKm("10000");
+    setNextServiceKm("");
+    setNextServiceDate("");
     setVehStatus("AVAILABLE");
     setAllowPersonal(true);
     setAllowExternal(true);
@@ -168,7 +202,14 @@ function FleetMasterContent() {
     setOwnership(v.ownership_type);
     setVehPoolId(v.current_pool_id ?? "");
     setVehVendorId(v.vendor_id ?? "");
+    setContractNo(v.contract_no ?? "");
+    setContractStart(v.contract_start_date ?? "");
     setContractEnd(v.contract_end_date ?? "");
+    setMonthlyRent(v.monthly_rental_cost ? String(v.monthly_rental_cost) : "");
+    setKmQuota(v.km_quota_limit ? String(v.km_quota_limit) : "");
+    setServiceIntervalKm(String(v.service_interval_km || 10000));
+    setNextServiceKm(v.next_service_km ? String(v.next_service_km) : "");
+    setNextServiceDate(v.next_service_date ?? "");
     setVehStatus(v.status);
     setAllowPersonal(v.allow_personal_trip);
     setAllowExternal(v.allow_external_driver);
@@ -193,7 +234,14 @@ function FleetMasterContent() {
           current_pool_id: vehPoolId || null,
           status: vehStatus,
           vendor_id: vehVendorId || null,
+          contract_no: contractNo.trim() || null,
+          contract_start_date: contractStart || null,
           contract_end_date: contractEnd || null,
+          monthly_rental_cost: monthlyRent ? Number(monthlyRent) : undefined,
+          km_quota_limit: kmQuota ? Number(kmQuota) : null,
+          service_interval_km: serviceIntervalKm ? Number(serviceIntervalKm) : undefined,
+          next_service_km: nextServiceKm ? Number(nextServiceKm) : null,
+          next_service_date: nextServiceDate || null,
           allow_personal_trip: allowPersonal,
           allow_external_driver: allowExternal,
         });
@@ -206,7 +254,14 @@ function FleetMasterContent() {
           ownership_type: ownership,
           current_pool_id: vehPoolId || null,
           vendor_id: ownership === "RENTED" && vehVendorId ? vehVendorId : null,
+          contract_no: ownership === "RENTED" && contractNo.trim() ? contractNo.trim() : null,
+          contract_start_date: ownership === "RENTED" && contractStart ? contractStart : null,
           contract_end_date: ownership === "RENTED" && contractEnd ? contractEnd : null,
+          monthly_rental_cost: ownership === "RENTED" && monthlyRent ? Number(monthlyRent) : undefined,
+          km_quota_limit: ownership === "RENTED" && kmQuota ? Number(kmQuota) : null,
+          service_interval_km: serviceIntervalKm ? Number(serviceIntervalKm) : 10000,
+          next_service_km: nextServiceKm ? Number(nextServiceKm) : null,
+          next_service_date: nextServiceDate || null,
           status: vehStatus,
           allow_personal_trip: allowPersonal,
           allow_external_driver: allowExternal,
@@ -343,18 +398,156 @@ function FleetMasterContent() {
         id: "actions",
         header: "Aksi",
         enableSorting: false,
-        cell: ({ row }) =>
-          canEdit ? (
-            <Button size="sm" variant="ghost" onClick={() => openEditVehicle(row.original)}>
-              <Edit3 className="h-3.5 w-3.5" />
-              Edit
+        cell: ({ row }) => (
+          <div className="flex items-center gap-1">
+            <Button
+              size="sm"
+              variant="outline-teal"
+              onClick={() => setMedicalVehId(row.original.id)}
+            >
+              <HeartPulse className="h-3.5 w-3.5" />
+              Rekam Medis
             </Button>
-          ) : (
-            <span className="text-xs text-muted-subtle">Read-only</span>
-          ),
+            {canEdit && (
+              <Button size="sm" variant="ghost" onClick={() => openEditVehicle(row.original)}>
+                <Edit3 className="h-3.5 w-3.5" />
+                Edit
+              </Button>
+            )}
+          </div>
+        ),
       },
     ],
     [canEdit, poolMap, vendorMap]
+  );
+
+  const filteredPrograms = React.useMemo(() => {
+    return programs.filter((p) => {
+      if (pmRespFilter && p.responsibility !== pmRespFilter) return false;
+      if (pmOwnFilter && p.ownership_type !== pmOwnFilter) return false;
+      return true;
+    });
+  }, [programs, pmRespFilter, pmOwnFilter]);
+
+  const pmStats = React.useMemo(() => {
+    return {
+      overdue: programs.filter((p) => p.computed_status === "OVERDUE").length,
+      dueSoon: programs.filter((p) => p.computed_status === "DUE_SOON").length,
+      coordinating: programs.filter((p) => p.computed_status === "VENDOR_COORDINATING").length,
+      contractH60: programs.filter(
+        (p) =>
+          p.program_type === "CONTRACT_RENEWAL" &&
+          (p.computed_status === "DUE_SOON" || p.computed_status === "OVERDUE")
+      ).length,
+    };
+  }, [programs]);
+
+  const pmColumns = React.useMemo<ColumnDef<MaintenanceProgram, unknown>[]>(
+    () => [
+      {
+        accessorKey: "plate_number",
+        header: "Unit",
+        cell: ({ row }) => (
+          <div>
+            <p className="font-mono text-xs font-bold text-primary tabular-nums">
+              {row.original.plate_number || "-"}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {row.original.ownership_type} · {row.original.vehicle_name}
+            </p>
+          </div>
+        ),
+      },
+      {
+        accessorKey: "title",
+        header: "Program Perawatan / Kontrak",
+        cell: ({ row }) => (
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">
+              {row.original.title}
+            </p>
+            <p className="text-[10px] text-muted-foreground">
+              {row.original.checklist_items.length} poin ceklis ·{" "}
+              {row.original.cadence_type}
+            </p>
+          </div>
+        ),
+      },
+      {
+        accessorKey: "responsibility",
+        header: "Tanggung Jawab",
+        cell: ({ row }) => (
+          <div className="space-y-0.5">
+            <span className="inline-flex rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-primary">
+              {row.original.responsibility === "RENTAL_VENDOR"
+                ? "Vendor Rental"
+                : "Internal GA"}
+            </span>
+            {row.original.vendor_name && (
+              <p className="text-[10px] text-muted-foreground">
+                {row.original.vendor_name}
+              </p>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: "due",
+        header: "Target Berikutnya",
+        cell: ({ row }) => (
+          <div className="text-xs font-mono tabular-nums">
+            <p className="font-semibold text-foreground">
+              {row.original.next_due_date || "-"}
+            </p>
+            {row.original.next_due_km ? (
+              <p className="text-[10px] text-muted-foreground">
+                {formatNumberID(row.original.next_due_km)} km
+              </p>
+            ) : null}
+          </div>
+        ),
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row }) => {
+          const st = row.original.computed_status;
+          const badgeClass =
+            st === "OVERDUE"
+              ? "bg-status-overdue-soft text-status-overdue"
+              : st === "DUE_SOON"
+                ? "bg-status-due-soon-soft text-status-due-soon"
+                : st === "VENDOR_COORDINATING"
+                  ? "bg-status-booked-soft text-status-booked"
+                  : "bg-status-available-soft text-status-available";
+          return (
+            <span
+              className={cn(
+                "inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                badgeClass
+              )}
+            >
+              {st}
+            </span>
+          );
+        },
+      },
+      {
+        id: "act",
+        header: "Aksi",
+        cell: ({ row }) => (
+          <Button
+            size="sm"
+            variant="accent"
+            onClick={() => setMedicalVehId(row.original.vehicle_id)}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            Kerjakan / Detail
+          </Button>
+        ),
+      },
+    ],
+    []
   );
 
   const docColumns = React.useMemo<ColumnDef<VehicleDocument & { plate: string }, unknown>[]>(
@@ -538,6 +731,7 @@ function FleetMasterContent() {
         {(
           [
             ["vehicles", `Unit Kendaraan (${vehicles.length})`],
+            ["maintenance", `Perawatan & Kontrak (${programs.length})`],
             ["documents", `Dokumen Legal (${docs.length})`],
             ["cards", `Kartu Armada (${cards.length})`],
             ["vendors", `Vendor Rental (${vendors.length})`],
@@ -561,7 +755,104 @@ function FleetMasterContent() {
         </div>
       )}
 
+      {okMsg && (
+        <div className="rounded-md border border-status-available/30 bg-status-available-soft px-3.5 py-2.5 text-sm font-medium text-status-available">
+          {okMsg}
+        </div>
+      )}
+
       {tab === "vehicles" && <DataTable columns={vehicleColumns} data={vehicles} loading={loading} />}
+      {tab === "maintenance" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Card className="p-3.5">
+              <p className="text-xs text-muted-foreground">Terlewat (Overdue)</p>
+              <p className="mt-1 font-heading text-2xl font-bold text-status-overdue tabular-nums">
+                {pmStats.overdue}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-xs text-muted-foreground">Segera (Due Soon)</p>
+              <p className="mt-1 font-heading text-2xl font-bold text-status-due-soon tabular-nums">
+                {pmStats.dueSoon}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-xs text-muted-foreground">Koordinasi Vendor Rental</p>
+              <p className="mt-1 font-heading text-2xl font-bold text-status-booked tabular-nums">
+                {pmStats.coordinating}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-xs text-muted-foreground">Kontrak Rental H-60</p>
+              <p className="mt-1 font-heading text-2xl font-bold text-primary tabular-nums">
+                {pmStats.contractH60}
+              </p>
+            </Card>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Select
+                className="h-9 w-48 text-xs"
+                value={pmRespFilter}
+                onChange={(e) => setPmRespFilter(e.target.value)}
+              >
+                <option value="">Semua Tanggung Jawab</option>
+                <option value="INTERNAL_GA">Internal GA</option>
+                <option value="RENTAL_VENDOR">Vendor Rental</option>
+              </Select>
+              <Select
+                className="h-9 w-40 text-xs"
+                value={pmOwnFilter}
+                onChange={(e) => setPmOwnFilter(e.target.value)}
+              >
+                <option value="">Semua Kepemilikan</option>
+                <option value="OWNED">OWNED</option>
+                <option value="RENTED">RENTED</option>
+              </Select>
+            </div>
+            {canEdit && (
+              <Button
+                size="sm"
+                variant="outline-teal"
+                disabled={saving || vehicles.length === 0}
+                onClick={async () => {
+                  setSaving(true);
+                  setErrorMsg(null);
+                  try {
+                    await Promise.all(
+                      vehicles.map((v) => applyStandardMaintenancePrograms(v.id))
+                    );
+                    setOkMsg(
+                      "Paket ceklis perawatan standar (Oli, Servis, Ban, Bulanan/Tahunan & Kontrak Rental) diterapkan ke seluruh armada."
+                    );
+                    await loadAll();
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof ApiClientError
+                        ? err.message
+                        : "Gagal menerapkan paket standar."
+                    );
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Terapkan Standar ke Semua Unit
+              </Button>
+            )}
+          </div>
+
+          <DataTable
+            columns={pmColumns}
+            data={filteredPrograms}
+            loading={loading}
+            emptyMessage="Belum ada jadwal perawatan rutin. Klik Terapkan Standar ke Semua Unit."
+          />
+        </div>
+      )}
       {tab === "documents" && <DataTable columns={docColumns} data={docs} loading={loading} emptyMessage="Belum ada dokumen legal tercatat." />}
       {tab === "cards" && <DataTable columns={cardColumns} data={cards} loading={loading} emptyMessage="Belum ada kartu E-Toll / BBM." />}
       {tab === "vendors" && <DataTable columns={vendorColumns} data={vendors} loading={loading} emptyMessage="Belum ada vendor rental." />}
@@ -637,20 +928,56 @@ function FleetMasterContent() {
               </Select>
             </div>
           </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="space-y-1">
+              <Label>Interval Servis (KM)</Label>
+              <Input type="number" min={1000} className="font-mono tabular-nums" value={serviceIntervalKm} onChange={(e) => setServiceIntervalKm(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label>Servis Berikut (KM)</Label>
+              <Input type="number" min={0} className="font-mono tabular-nums" value={nextServiceKm} onChange={(e) => setNextServiceKm(e.target.value)} placeholder="Opsional" />
+            </div>
+            <div className="space-y-1">
+              <Label>Jadwal Servis</Label>
+              <Input type="date" value={nextServiceDate} onChange={(e) => setNextServiceDate(e.target.value)} />
+            </div>
+          </div>
           {ownership === "RENTED" && (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Vendor Rental</Label>
-                <Select value={vehVendorId} onChange={(e) => setVehVendorId(e.target.value)}>
-                  <option value="">-- Pilih Vendor --</option>
-                  {vendors.map((v) => (
-                    <option key={v.id} value={v.id}>{v.name}</option>
-                  ))}
-                </Select>
+            <div className="space-y-3 rounded-lg border border-status-booked/30 bg-status-booked-soft p-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Vendor Rental</Label>
+                  <Select value={vehVendorId} onChange={(e) => setVehVendorId(e.target.value)}>
+                    <option value="">-- Pilih Vendor --</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>{v.name}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>No. Kontrak</Label>
+                  <Input value={contractNo} onChange={(e) => setContractNo(e.target.value)} placeholder="PO-RNT-..." />
+                </div>
               </div>
-              <div className="space-y-1">
-                <Label>Akhir Kontrak</Label>
-                <Input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Mulai Kontrak</Label>
+                  <Input type="date" value={contractStart} onChange={(e) => setContractStart(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Akhir Kontrak</Label>
+                  <Input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Biaya Sewa / Bulan (Rp)</Label>
+                  <Input type="number" min={0} className="font-mono tabular-nums" value={monthlyRent} onChange={(e) => setMonthlyRent(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Kuota KM Kontrak</Label>
+                  <Input type="number" min={0} className="font-mono tabular-nums" value={kmQuota} onChange={(e) => setKmQuota(e.target.value)} placeholder="Contoh: 100000" />
+                </div>
               </div>
             </div>
           )}
@@ -796,6 +1123,12 @@ function FleetMasterContent() {
           </div>
         </form>
       </DrawerModal>
+      <VehicleMedicalHistoryDrawer
+        vehicleId={medicalVehId}
+        onClose={() => setMedicalVehId(null)}
+        onUpdated={loadAll}
+        canManage={canEdit}
+      />
     </div>
   );
 }

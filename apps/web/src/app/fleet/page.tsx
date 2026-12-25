@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, CarFront, Database, RefreshCw } from "lucide-react";
+import { AlertCircle, CarFront, Database, HeartPulse, RefreshCw } from "lucide-react";
 import {
   ApiClientError,
   getPools,
@@ -21,6 +21,7 @@ import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
 import { EntityDetailRail } from "@/components/domain/EntityDetailRail";
+import { VehicleMedicalHistoryDrawer } from "@/components/domain/VehicleMedicalHistoryDrawer";
 import { useRole } from "@/components/domain/RoleContext";
 
 export default function FleetPage() {
@@ -38,6 +39,7 @@ export default function FleetPage() {
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [selectedVehicle, setSelectedVehicle] = React.useState<Vehicle | null>(null);
+  const [medicalVehId, setMedicalVehId] = React.useState<string | null>(null);
   const [bookingOpen, setBookingOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -307,19 +309,29 @@ export default function FleetPage() {
         }
         size="md"
         footer={
-          selectedVehicle &&
-          can("action:create_booking") && (
-            <Button
-              variant="accent"
-              disabled={
-                !selectedVehicle.is_active ||
-                selectedVehicle.status === "MAINTENANCE" ||
-                selectedVehicle.status === "OUT_OF_SERVICE"
-              }
-              onClick={() => setBookingOpen(true)}
-            >
-              Ajukan Booking Unit Ini
-            </Button>
+          selectedVehicle && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline-teal"
+                onClick={() => setMedicalVehId(selectedVehicle.id)}
+              >
+                <HeartPulse className="h-4 w-4" />
+                Rekam Medis & PM
+              </Button>
+              {can("action:create_booking") && (
+                <Button
+                  variant="accent"
+                  disabled={
+                    !selectedVehicle.is_active ||
+                    selectedVehicle.status === "MAINTENANCE" ||
+                    selectedVehicle.status === "OUT_OF_SERVICE"
+                  }
+                  onClick={() => setBookingOpen(true)}
+                >
+                  Ajukan Booking Unit Ini
+                </Button>
+              )}
+            </div>
           )
         }
       >
@@ -398,6 +410,13 @@ export default function FleetPage() {
           </div>
         )}
       </DrawerModal>
+
+      <VehicleMedicalHistoryDrawer
+        vehicleId={medicalVehId}
+        onClose={() => setMedicalVehId(null)}
+        onUpdated={loadData}
+        canManage={can("action:edit_master")}
+      />
 
       <BookingCreateDialog
         open={bookingOpen}

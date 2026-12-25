@@ -202,50 +202,37 @@ class UserSession {
   }
 }
 
-const Map<AppRole, UserSession> kSeedSessions = {
-  AppRole.superAdmin: UserSession(
-    userId: '33333333-3333-3333-3333-333333333301',
-    fullName: 'Rana Admin',
-    employeeId: 'EMP-001',
-    role: AppRole.superAdmin,
-  ),
-  AppRole.adminGa: UserSession(
-    userId: '33333333-3333-3333-3333-333333333302',
-    fullName: 'Budi Santoso',
-    employeeId: 'EMP-002',
-    role: AppRole.adminGa,
-  ),
-  AppRole.approver: UserSession(
-    userId: '33333333-3333-3333-3333-333333333303',
-    fullName: 'Dewi Kartika',
-    employeeId: 'EMP-003',
-    role: AppRole.approver,
-  ),
-  AppRole.security: UserSession(
-    userId: '33333333-3333-3333-3333-333333333304',
-    fullName: 'Dadan Security',
-    employeeId: 'EMP-004',
-    role: AppRole.security,
-  ),
-  AppRole.driver: UserSession(
-    userId: '33333333-3333-3333-3333-333333333306',
-    fullName: 'Asep Supriatna',
-    employeeId: 'EMP-006',
-    role: AppRole.driver,
-  ),
-  AppRole.user: UserSession(
-    userId: '33333333-3333-3333-3333-333333333305',
-    fullName: 'Siti Rahma',
-    employeeId: 'EMP-005',
-    role: AppRole.user,
-  ),
-};
+const List<AppRole> _kRolePrecedence = [
+  AppRole.superAdmin,
+  AppRole.adminGa,
+  AppRole.approver,
+  AppRole.security,
+  AppRole.driver,
+];
+
+AppRole resolvePrimaryAppRole(List<String> roles, String? fallbackRole) {
+  final parsed = <AppRole>{};
+  for (final raw in roles) {
+    final r = AppRole.tryParse(raw);
+    if (r != null) parsed.add(r);
+  }
+  final fb = AppRole.tryParse(fallbackRole);
+  if (fb != null) parsed.add(fb);
+
+  for (final preferred in _kRolePrecedence) {
+    if (parsed.contains(preferred)) return preferred;
+  }
+  return AppRole.user;
+}
 
 class SessionNotifier extends Notifier<UserSession> {
   @override
   UserSession build() {
     Future.microtask(_restoreFromStorage);
-    return kSeedSessions[AppRole.user]!.copyWith(
+    return const UserSession(
+      userId: '',
+      fullName: '',
+      role: AppRole.user,
       isAuthenticated: false,
       authHydrated: false,
     );
@@ -293,9 +280,7 @@ class SessionNotifier extends Notifier<UserSession> {
   }
 
   Future<void> loginSuccess(AuthLoginResult res) async {
-    final primaryRoleStr =
-        res.roles.isNotEmpty ? res.roles.first : res.primaryRole;
-    final matchedRole = AppRole.tryParse(primaryRoleStr) ?? AppRole.user;
+    final matchedRole = resolvePrimaryAppRole(res.roles, res.primaryRole);
 
     state = UserSession(
       userId: res.userId,
@@ -346,18 +331,11 @@ class SessionNotifier extends Notifier<UserSession> {
     } catch (_) {
       // ignore
     }
-    state = kSeedSessions[AppRole.user]!.copyWith(
+    state = const UserSession(
+      userId: '',
+      fullName: '',
+      role: AppRole.user,
       isAuthenticated: false,
-      authHydrated: true,
-      clearAccessToken: true,
-      clearRefreshToken: true,
-      clearEffectivePermissions: true,
-    );
-  }
-
-  void switchRole(AppRole role) {
-    state = kSeedSessions[role]!.copyWith(
-      isAuthenticated: state.isAuthenticated,
       authHydrated: true,
     );
   }
@@ -365,9 +343,7 @@ class SessionNotifier extends Notifier<UserSession> {
   void applyAuthMe(AuthMeModel me) {
     if (me.userId.isNotEmpty && me.userId != state.userId) return;
 
-    final matchedRole = AppRole.tryParse(me.primaryRole) ??
-        AppRole.tryParse(me.roles.firstOrNull) ??
-        state.role;
+    final matchedRole = resolvePrimaryAppRole(me.roles, me.primaryRole);
     state = state.copyWith(
       fullName: me.fullName.isNotEmpty ? me.fullName : state.fullName,
       email: me.email.isNotEmpty ? me.email : state.email,
@@ -398,6 +374,37 @@ class SessionNotifier extends Notifier<UserSession> {
       state = state.copyWith(clearAccessToken: true);
     } else {
       state = state.copyWith(accessToken: clean);
+    }
+  }
+
+  Future<void> updateTokens({
+    required String accessToken,
+    required String refreshToken,
+  }) async {
+    state = state.copyWith(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kMobileSessionKey,
+        jsonEncode(<String, dynamic>{
+          'access_token': accessToken,
+          'refresh_token': refreshToken,
+          'user_id': state.userId,
+          'employee_id': state.employeeId,
+          'full_name': state.fullName,
+          'email': state.email,
+          'department': state.department,
+          'role': state.role.apiValue,
+          'roles': state.roles,
+          'permissions': state.effectivePermissions ?? const <String>[],
+          'perm_version': state.permVersion,
+        }),
+      );
+    } catch (_) {
+      // ignore storage errors
     }
   }
 }

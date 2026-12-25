@@ -291,6 +291,28 @@ func (r *Repository) UpsertSyncedDriver(ctx context.Context, tx pgx.Tx, tenantID
 	return createdID, true, nil
 }
 
+// EnsureDriverUserScope memastikan setiap supir aktif dari HRIS memiliki scope DRIVER aktif di sys_user_scopes untuk login aplikasi mobile driver.
+func (r *Repository) EnsureDriverUserScope(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO sys_user_scopes (
+			tenant_id, user_id, role_code, role_id, scope_type,
+			permissions_json, scope_filter_json, denied_permissions_json, is_active
+		)
+		SELECT $1, $2, 'DRIVER', r.id, 'ALL_TENANT',
+		       '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, TRUE
+		FROM (SELECT 1) AS _seed
+		LEFT JOIN sys_roles r ON r.tenant_id = $1 AND UPPER(r.code) = 'DRIVER'
+		WHERE NOT EXISTS (
+			SELECT 1 FROM sys_user_scopes sc
+			WHERE sc.tenant_id = $1
+			  AND sc.user_id = $2
+			  AND UPPER(sc.role_code) = 'DRIVER'
+			  AND sc.is_active = TRUE
+		)
+	`, tenantID, userID)
+	return err
+}
+
 // UpsertSyncedDriverSchedule melakukan upsert idempoten ke emp_driver_schedules berdasarkan hris_ref_id.
 func (r *Repository) UpsertSyncedDriverSchedule(
 	ctx context.Context,

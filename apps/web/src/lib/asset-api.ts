@@ -1,4 +1,5 @@
-import { getActivePersona, getActiveTenantId } from "./api";
+import { getActiveTenantId } from "./api";
+import { getStoredAccessToken } from "./auth";
 
 const DEFAULT_API_BASE = "http://localhost:8080/api/v1";
 
@@ -255,27 +256,16 @@ function makeIdempotencyKey(prefix: string): string {
 }
 
 function buildHeaders(extra?: Record<string, string>): Record<string, string> {
-  const persona = getActivePersona();
   const headers: Record<string, string> = {
     Accept: "application/json",
     "Content-Type": "application/json",
     "X-Tenant-ID": getActiveTenantId(),
-    "X-User-ID": persona.id,
-    "X-User-Role": persona.role,
     "X-Platform": "WEB",
   };
 
-  if (typeof window !== "undefined") {
-    try {
-      const token =
-        window.localStorage.getItem("pool_station_access_token") ||
-        window.localStorage.getItem("access_token");
-      if (token && token.trim()) {
-        headers.Authorization = `Bearer ${token.trim()}`;
-      }
-    } catch {
-      // ignore storage errors
-    }
+  const token = getStoredAccessToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
   return { ...headers, ...(extra ?? {}) };
 }

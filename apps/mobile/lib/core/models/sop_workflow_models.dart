@@ -114,6 +114,11 @@ class SopWorkflowModel {
     this.preCheckoutOdometerKm,
     this.preCheckoutFuelPct,
     this.preCheckoutEtollBalance,
+    this.preCheckoutGraceMinutes = 60,
+    this.preCheckoutEarliestAt,
+    this.canStartPreCheckout = true,
+    this.preCheckoutLockedReason,
+    this.canStartPostCheckin = false,
     this.gateCheckoutAt,
     this.gateReturnedAt,
     this.postCheckinCompletedAt,
@@ -152,6 +157,11 @@ class SopWorkflowModel {
   final int? preCheckoutOdometerKm;
   final int? preCheckoutFuelPct;
   final double? preCheckoutEtollBalance;
+  final int preCheckoutGraceMinutes;
+  final DateTime? preCheckoutEarliestAt;
+  final bool canStartPreCheckout;
+  final String? preCheckoutLockedReason;
+  final bool canStartPostCheckin;
   final DateTime? gateCheckoutAt;
   final DateTime? gateReturnedAt;
   final DateTime? postCheckinCompletedAt;
@@ -242,6 +252,34 @@ class SopWorkflowModel {
       preCheckoutOdometerKm: _sopOptInt(json['pre_checkout_odometer_km']),
       preCheckoutFuelPct: _sopOptInt(json['pre_checkout_fuel_pct']),
       preCheckoutEtollBalance: _sopOptDouble(json['pre_checkout_etoll_balance']),
+      preCheckoutGraceMinutes: () {
+        final v = json['pre_checkout_grace_minutes'];
+        if (v == null) return 60;
+        return _sopInt(v);
+      }(),
+      preCheckoutEarliestAt: _sopDate(json['pre_checkout_earliest_at']),
+      canStartPreCheckout: () {
+        if (json.containsKey('can_start_pre_checkout')) {
+          return json['can_start_pre_checkout'] == true;
+        }
+        if (_sopStr(json['booking_status']) != 'APPROVED' ||
+            _sopDate(json['pre_checkout_completed_at']) != null) {
+          return false;
+        }
+        if (json['is_emergency'] == true) return true;
+        final st = _sopDate(json['start_time']);
+        if (st == null) return true;
+        return !DateTime.now().isBefore(st.subtract(const Duration(minutes: 60)));
+      }(),
+      preCheckoutLockedReason: _sopOptStr(json['pre_checkout_locked_reason']),
+      canStartPostCheckin: () {
+        if (json.containsKey('can_start_post_checkin')) {
+          return json['can_start_post_checkin'] == true;
+        }
+        return _sopStr(json['booking_status']) == 'CHECKED_OUT' &&
+            _sopDate(json['gate_returned_at']) != null &&
+            _sopDate(json['post_checkin_completed_at']) == null;
+      }(),
       gateCheckoutAt: _sopDate(json['gate_checkout_at']),
       gateReturnedAt: _sopDate(json['gate_returned_at']),
       postCheckinCompletedAt: _sopDate(json['post_checkin_completed_at']),

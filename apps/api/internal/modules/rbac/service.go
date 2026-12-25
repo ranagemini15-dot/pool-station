@@ -339,8 +339,8 @@ func (s *Service) ChangePassword(ctx context.Context, req ChangePasswordRequest)
 	if !ok || meta.TenantID == uuid.Nil || meta.UserID == nil {
 		return pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi diperlukan")
 	}
-	if len(strings.TrimSpace(req.NewPassword)) < 6 {
-		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 6 karakter")
+	if len(strings.TrimSpace(req.NewPassword)) < 8 {
+		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 8 karakter")
 	}
 
 	return pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
@@ -379,8 +379,8 @@ func (s *Service) AdminSetUserPassword(ctx context.Context, targetUserID uuid.UU
 	if !ok || meta.TenantID == uuid.Nil {
 		return pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
 	}
-	if len(strings.TrimSpace(req.NewPassword)) < 6 {
-		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 6 karakter")
+	if len(strings.TrimSpace(req.NewPassword)) < 8 {
+		return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 8 karakter")
 	}
 
 	return pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
@@ -697,6 +697,10 @@ func (s *Service) CreateScope(ctx context.Context, req CreateUserScopeRequest) (
 		isActive = *req.IsActive
 	}
 
+	if req.Password != nil && strings.TrimSpace(*req.Password) != "" && len(strings.TrimSpace(*req.Password)) < 8 {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password awal minimal 8 karakter")
+	}
+
 	var created *UserScope
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
 		var roleID *uuid.UUID
@@ -706,9 +710,27 @@ func (s *Service) CreateScope(ctx context.Context, req CreateUserScopeRequest) (
 			rid := role.ID
 			roleID = &rid
 		}
+		if req.Password != nil && strings.TrimSpace(*req.Password) != "" {
+			hashed, err := pkg.HashPassword(strings.TrimSpace(*req.Password))
+			if err != nil {
+				return err
+			}
+			if err := s.repo.SetUserPasswordHash(ctx, tx, meta.TenantID, req.UserID, hashed); err != nil {
+				return err
+			}
+			_ = aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+				ctx, "rbac", "USER_PASSWORD_SET", "sys_user_accounts", req.UserID.String(),
+				nil, map[string]any{"password": "[REDACTED]"}, "Set password awal saat tambah akses & role",
+			))
+		}
 		sc, err := s.repo.CreateScope(ctx, tx, meta.TenantID, roleID, req, isActive)
 		if err != nil {
 			return mapPgConstraintError(err)
+		}
+		if strings.EqualFold(req.RoleCode, "DRIVER") && isActive {
+			if err := s.repo.EnsureDriverProfile(ctx, tx, meta.TenantID, req.UserID); err != nil {
+				return err
+			}
 		}
 		_ = s.repo.BumpPermVersion(ctx, tx, meta.TenantID, req.UserID)
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "USER_SCOPE_CREATED", "sys_user_scopes", sc.ID.String(), nil, sc, "")); err != nil {
@@ -802,10 +824,32 @@ func (s *Service) UpdateScope(ctx context.Context, id uuid.UUID, req UpdateUserS
 		if err := validateScopeInput(next.RoleCode, next.ScopeType, next.PoolID, next.DepartmentCode, next.OwnershipType, next.ValidFrom, next.ValidUntil); err != nil {
 			return err
 		}
+		if req.Password != nil && strings.TrimSpace(*req.Password) != "" {
+			plain := strings.TrimSpace(*req.Password)
+			if len(plain) < 8 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "Password baru minimal 8 karakter")
+			}
+			hashed, err := pkg.HashPassword(plain)
+			if err != nil {
+				return err
+			}
+			if err := s.repo.SetUserPasswordHash(ctx, tx, meta.TenantID, next.UserID, hashed); err != nil {
+				return err
+			}
+			_ = aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
+				ctx, "rbac", "USER_PASSWORD_RESET", "sys_user_accounts", next.UserID.String(),
+				nil, map[string]any{"password": "[REDACTED]"}, "Update password saat ubah akses & role",
+			))
+		}
 
 		after, err := s.repo.UpdateScope(ctx, tx, next)
 		if err != nil {
 			return mapPgConstraintError(err)
+		}
+		if strings.EqualFold(after.RoleCode, "DRIVER") && after.IsActive {
+			if err := s.repo.EnsureDriverProfile(ctx, tx, meta.TenantID, after.UserID); err != nil {
+				return err
+			}
 		}
 		_ = s.repo.BumpPermVersion(ctx, tx, meta.TenantID, after.UserID)
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "USER_SCOPE_UPDATED", "sys_user_scopes", id.String(), before, after, "")); err != nil {
@@ -1125,6 +1169,25 @@ func validateScopeInput(roleCode, scopeType string, poolID *uuid.UUID, dept *str
 	return nil
 }
 
+func rolePrecedence(role string) int {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case "SUPER_ADMIN":
+		return 0
+	case "ADMIN_GA":
+		return 1
+	case "APPROVER":
+		return 2
+	case "SECURITY":
+		return 3
+	case "DRIVER":
+		return 4
+	case "USER":
+		return 6
+	default:
+		return 5
+	}
+}
+
 func collectRoles(primary string, scopes []UserScope) []string {
 	seen := make(map[string]struct{})
 	if primary != "" {
@@ -1139,7 +1202,13 @@ func collectRoles(primary string, scopes []UserScope) []string {
 	for r := range seen {
 		out = append(out, r)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		pi, pj := rolePrecedence(out[i]), rolePrecedence(out[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 

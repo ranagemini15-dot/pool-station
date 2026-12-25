@@ -220,6 +220,10 @@ func (s *Service) SyncEmployeeFromWebhook(ctx context.Context, payload HrisEmplo
 			if err != nil {
 				return err
 			}
+		} else if strings.EqualFold(saved.Role, "DRIVER") {
+			if err := s.repo.EnsureDriverProfile(ctx, tx, tenantID, saved.ID); err != nil {
+				return err
+			}
 		}
 
 		var before any

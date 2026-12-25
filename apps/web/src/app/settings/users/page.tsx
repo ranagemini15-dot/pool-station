@@ -8,6 +8,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Pencil,
@@ -130,6 +132,9 @@ function UsersSettingsContent() {
   const [scDeniedPerms, setScDeniedPerms] = React.useState<string[]>([]);
   const [scAdvancedOpen, setScAdvancedOpen] = React.useState(false);
   const [scIsActive, setScIsActive] = React.useState(true);
+  const [scPassword, setScPassword] = React.useState("");
+  const [scConfirmPassword, setScConfirmPassword] = React.useState("");
+  const [scShowPassword, setScShowPassword] = React.useState(false);
   const [deleteScopeTarget, setDeleteScopeTarget] =
     React.useState<RbacUserScopeV2 | null>(null);
 
@@ -350,6 +355,9 @@ function UsersSettingsContent() {
     setScDeniedPerms([]);
     setScAdvancedOpen(false);
     setScIsActive(true);
+    setScPassword("");
+    setScConfirmPassword("");
+    setScShowPassword(false);
     setScopeOpen(true);
   };
 
@@ -377,6 +385,9 @@ function UsersSettingsContent() {
       sc.permissions_json.length > 0 || sc.denied_permissions_json.length > 0
     );
     setScIsActive(sc.is_active);
+    setScPassword("");
+    setScConfirmPassword("");
+    setScShowPassword(false);
     setScopeOpen(true);
   }, []);
 
@@ -404,6 +415,19 @@ function UsersSettingsContent() {
       return;
     }
 
+    const trimmedPw = scPassword.trim();
+    const trimmedConfirmPw = scConfirmPassword.trim();
+    if (trimmedPw.length > 0 || trimmedConfirmPw.length > 0) {
+      if (trimmedPw.length < 8) {
+        setErrorMsg("Password login minimal 8 karakter.");
+        return;
+      }
+      if (scPassword !== scConfirmPassword) {
+        setErrorMsg("Konfirmasi password tidak cocok.");
+        return;
+      }
+    }
+
     const scopeFilter: Record<string, unknown> = {};
     if (scType === "POOL" && scFilterOwnerships.length > 0) {
       scopeFilter.ownership_types = scFilterOwnerships;
@@ -426,19 +450,30 @@ function UsersSettingsContent() {
       valid_until: null,
       clear_validity: true,
       is_active: scIsActive,
+      ...(trimmedPw.length > 0 ? { password: trimmedPw } : {}),
     };
 
     setSaving(true);
     try {
       if (editingScopeId) {
         await updateUserScopeV2(editingScopeId, payload);
-        flashSuccess("Akses & role pengguna berhasil diperbarui.");
+        if (trimmedPw.length > 0) {
+          flashSuccess("Akses & role pengguna serta password login berhasil diperbarui.");
+        } else {
+          flashSuccess("Akses & role pengguna berhasil diperbarui.");
+        }
       } else {
         await createUserScopeV2({
           user_id: scUser,
           ...payload,
         });
-        flashSuccess("Karyawan berhasil diberi akses role permanen (ikut status HRIS).");
+        if (trimmedPw.length > 0) {
+          flashSuccess("Karyawan berhasil diberi akses role permanen & password login telah ditetapkan (bcrypt).");
+        } else if (scRole === "DRIVER") {
+          flashSuccess("Karyawan berhasil diberi role DRIVER & profil supir otomatis disinkronkan.");
+        } else {
+          flashSuccess("Karyawan berhasil diberi akses role permanen (ikut status HRIS).");
+        }
       }
       setScopeOpen(false);
       await loadData();
@@ -773,9 +808,22 @@ function UsersSettingsContent() {
           const emp = empObjMap.get(row.original.user_id);
           const empActive = !emp || emp.status === "ACTIVE";
           const active = row.original.is_active && empActive;
+          const hasPw = Boolean(row.original.has_password);
           return (
-            <div className="space-y-0.5">
-              <StatusBadge status={active ? "ACTIVE" : "INACTIVE"} />
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <StatusBadge status={active ? "ACTIVE" : "INACTIVE"} />
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold",
+                    hasPw
+                      ? "bg-status-available-soft text-status-available"
+                      : "bg-status-due-soon-soft text-status-due-soon"
+                  )}
+                >
+                  {hasPw ? "Password Kustom" : "Default (Belum Diatur)"}
+                </span>
+              </div>
               <p className="text-[10px] text-muted-foreground">
                 {active ? "Mengikuti HRIS" : empActive ? "Dinonaktifkan" : "Nonaktif di HRIS"}
               </p>
@@ -1631,6 +1679,63 @@ function UsersSettingsContent() {
             )}
           </div>
 
+          {/* Optional Initial / Reset Password inside Create & Edit Drawer */}
+          <div className="space-y-3 rounded-xl border border-border bg-muted/50 p-3.5">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-primary" />
+              <span className="text-xs font-semibold text-foreground">
+                Password Login Akun (Opsional)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="sc-password">
+                  {editingScopeId ? "Password Baru" : "Password Awal"}
+                </Label>
+                <div className="relative">
+                  <Input
+                    id="sc-password"
+                    type={scShowPassword ? "text" : "password"}
+                    value={scPassword}
+                    onChange={(e) => setScPassword(e.target.value)}
+                    minLength={scPassword.length > 0 ? 8 : undefined}
+                    autoComplete="new-password"
+                    className="pr-9"
+                    placeholder="Minimal 8 karakter"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setScShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                    aria-label="Tampilkan atau sembunyikan password"
+                  >
+                    {scShowPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="sc-password-confirm">Konfirmasi Password</Label>
+                <Input
+                  id="sc-password-confirm"
+                  type={scShowPassword ? "text" : "password"}
+                  value={scConfirmPassword}
+                  onChange={(e) => setScConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Ulangi password"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {editingScopeId
+                ? "Kosongkan jika tidak ingin mengubah password login saat ini."
+                : "Kosongkan untuk memakai password awal standar (NIK karyawan atau poolstation123), atau isi minimal 8 karakter untuk langsung menetapkan password login."}
+            </p>
+          </div>
+
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
             <input
               type="checkbox"
@@ -2078,8 +2183,8 @@ function UsersSettingsContent() {
         open={Boolean(pwTarget)}
         onClose={() => setPwTarget(null)}
         onConfirm={async () => {
-          if (!pwTarget || adminNewPw.trim().length < 6) {
-            setErrorMsg("Password baru minimal 6 karakter.");
+          if (!pwTarget || adminNewPw.trim().length < 8) {
+            setErrorMsg("Password baru minimal 8 karakter.");
             return;
           }
           setSaving(true);
@@ -2089,6 +2194,7 @@ function UsersSettingsContent() {
             flashSuccess(`Password untuk ${pwTarget.name} berhasil diatur.`);
             setPwTarget(null);
             setAdminNewPw("");
+            await loadData();
           } catch (err) {
             setErrorMsg(formatErr(err, "Gagal mengatur password pengguna."));
           } finally {
@@ -2097,7 +2203,7 @@ function UsersSettingsContent() {
         }}
         loading={saving}
         title={`Atur Password — ${pwTarget?.name ?? ""}`}
-        description="Masukkan password baru minimal 6 karakter. Aksi ini tercatat di audit log."
+        description="Masukkan password baru minimal 8 karakter. Aksi ini tercatat di audit log."
         confirmLabel="Simpan Password"
       >
         <div className="space-y-1.5">
@@ -2105,7 +2211,7 @@ function UsersSettingsContent() {
           <Input
             id="admin-new-pw"
             type="password"
-            placeholder="Minimal 6 karakter"
+            placeholder="Minimal 8 karakter"
             value={adminNewPw}
             onChange={(e) => setAdminNewPw(e.target.value)}
             required

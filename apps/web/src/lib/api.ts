@@ -24,7 +24,6 @@ import type {
   CustomFieldDef,
   CustomFieldEntityType,
   CustomFieldValue,
-  DevPersona,
   DispatchBookingPayload,
   DriverAssignment,
   DriverScheduleView,
@@ -65,46 +64,6 @@ export const API_BASE_URL =
 export const DEFAULT_TENANT_ID =
   process.env.NEXT_PUBLIC_TENANT_ID || "11111111-1111-1111-1111-111111111111";
 
-export const DEV_PERSONAS: DevPersona[] = [
-  {
-    id: "33333333-3333-3333-3333-333333333301",
-    name: "Rana Super Admin",
-    role: "SUPER_ADMIN",
-    label: "Rana (SUPER_ADMIN)",
-  },
-  {
-    id: "33333333-3333-3333-3333-333333333302",
-    name: "Budi Santoso",
-    role: "ADMIN_GA",
-    label: "Budi Santoso (ADMIN_GA)",
-  },
-  {
-    id: "33333333-3333-3333-3333-333333333303",
-    name: "Dewi Kartika",
-    role: "APPROVER",
-    label: "Dewi Kartika (APPROVER)",
-  },
-  {
-    id: "33333333-3333-3333-3333-333333333304",
-    name: "Dadan Security",
-    role: "SECURITY",
-    label: "Dadan Security (SECURITY)",
-  },
-  {
-    id: "33333333-3333-3333-3333-333333333306",
-    name: "Asep Supriatna",
-    role: "DRIVER",
-    label: "Asep Supriatna (DRIVER)",
-  },
-  {
-    id: "33333333-3333-3333-3333-333333333305",
-    name: "Siti Rahma",
-    role: "USER",
-    label: "Siti Rahma (USER)",
-  },
-];
-
-const PERSONA_STORAGE_KEY = "pool_station_dev_persona_id";
 const TENANT_STORAGE_KEY = "pool_station_dev_tenant_id";
 
 export function getActiveTenantId(): string {
@@ -121,24 +80,6 @@ export function setActiveTenantId(tenantId: string): string {
     );
   }
   return cleaned;
-}
-
-export function getActivePersona(): DevPersona {
-  if (typeof window === "undefined") return DEV_PERSONAS[0];
-  const savedId = window.localStorage.getItem(PERSONA_STORAGE_KEY);
-  return DEV_PERSONAS.find((p) => p.id === savedId) ?? DEV_PERSONAS[0];
-}
-
-export function setActivePersona(personaId: string): DevPersona {
-  const persona =
-    DEV_PERSONAS.find((p) => p.id === personaId) ?? DEV_PERSONAS[0];
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(PERSONA_STORAGE_KEY, persona.id);
-    window.dispatchEvent(
-      new CustomEvent("pool-station:persona-changed", { detail: persona })
-    );
-  }
-  return persona;
 }
 
 export class ApiClientError extends Error {
@@ -179,10 +120,6 @@ export async function apiFetch<T>(
     headers["X-Tenant-ID"] = tenantId;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
-    } else {
-      const persona = getActivePersona();
-      headers["X-User-ID"] = persona.id;
-      headers["X-User-Role"] = persona.role;
     }
   }
 
@@ -1575,21 +1512,23 @@ export async function exportAuditLogsCSV(params?: {
   from?: string;
   to?: string;
 }): Promise<void> {
-  const persona = getActivePersona();
   const tenantId = getActiveTenantId();
+  const token = getStoredAccessToken();
   const qs = buildQuery({
     module: params?.module,
     action: params?.action,
     from: params?.from,
     to: params?.to,
   });
+  const headers: Record<string, string> = {
+    "X-Tenant-ID": tenantId,
+    "X-Platform": "WEB",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   const res = await fetch(`${API_BASE_URL}/audit-logs/export${qs}`, {
-    headers: {
-      "X-Tenant-ID": tenantId,
-      "X-User-ID": persona.id,
-      "X-User-Role": persona.role,
-      "X-Platform": "WEB",
-    },
+    headers,
   });
   if (!res.ok) {
     throw new ApiClientError(res.status, "EXPORT_FAILED", "Gagal mengekspor CSV audit log.");
@@ -1613,5 +1552,85 @@ export async function getBookingPII(
   const res = await apiFetch<BookingPIIRecord>(
     `/bookings/${bookingId}/pii-access${qs}`
   );
+  return res.data;
+}
+
+export async function getVehicleMedicalHistory(vehicleId: string) {
+  const res = await apiFetch<import("./types").VehicleMedicalHistoryResponse>(
+    `/vehicles/${vehicleId}/medical-history`
+  );
+  return res.data;
+}
+
+export async function getMaintenancePrograms(params?: {
+  vehicle_id?: string;
+  ownership_type?: string;
+  responsibility?: string;
+  status?: string;
+}) {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    ownership_type: params?.ownership_type,
+    responsibility: params?.responsibility,
+    status: params?.status,
+  });
+  const res = await apiFetch<import("./types").MaintenanceProgram[]>(
+    `/maintenance-programs${qs}`
+  );
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+export async function applyStandardMaintenancePrograms(vehicleId: string) {
+  const res = await apiFetch<import("./types").MaintenanceProgram[]>(
+    `/vehicles/${vehicleId}/maintenance-programs/apply-standard`,
+    { method: "POST" }
+  );
+  return {
+    items: Array.isArray(res.data) ? res.data : [],
+    message: res.message,
+  };
+}
+
+export async function updateMaintenanceProgram(
+  id: string,
+  payload: Partial<{
+    title: string;
+    next_due_date: string;
+    next_due_km: number;
+    status: string;
+    vendor_ticket_ref: string;
+    notes: string;
+    is_active: boolean;
+  }>
+) {
+  const res = await apiFetch<import("./types").MaintenanceProgram>(
+    `/maintenance-programs/${id}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function completeMaintenanceProgram(
+  id: string,
+  payload: import("./types").CompleteMaintenanceProgramPayload
+) {
+  const res = await apiFetch<unknown>(`/maintenance-programs/${id}/complete`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createVehicleMedicalRecord(
+  vehicleId: string,
+  payload: import("./types").CreateVehicleMedicalRecordPayload
+) {
+  const res = await apiFetch<unknown>(`/vehicles/${vehicleId}/medical-records`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }

@@ -147,6 +147,7 @@ type UserScope struct {
 	ValidFrom             *time.Time     `json:"valid_from,omitempty"`
 	ValidUntil            *time.Time     `json:"valid_until,omitempty"`
 	IsActive              bool           `json:"is_active"`
+	HasPassword           bool           `json:"has_password"`
 	CreatedAt             time.Time      `json:"created_at"`
 	UpdatedAt             time.Time      `json:"updated_at"`
 }
@@ -166,6 +167,7 @@ type CreateUserScopeRequest struct {
 	ValidUntil            *time.Time     `json:"valid_until,omitempty"`
 	ClearValidity         bool           `json:"clear_validity,omitempty"`
 	IsActive              *bool          `json:"is_active,omitempty"`
+	Password              *string        `json:"password,omitempty"`
 }
 
 // UpdateUserScopeRequest is the payload for PATCH /api/v1/users/scopes/{id}.
@@ -182,6 +184,7 @@ type UpdateUserScopeRequest struct {
 	ValidUntil            *time.Time     `json:"valid_until,omitempty"`
 	ClearValidity         bool           `json:"clear_validity,omitempty"`
 	IsActive              *bool          `json:"is_active,omitempty"`
+	Password              *string        `json:"password,omitempty"`
 }
 
 // UserScopeFilter holds filters for GET /api/v1/users/scopes.

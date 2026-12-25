@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, Plus, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { AlertCircle, CalendarClock, Plus, RefreshCw } from "lucide-react";
 import {
   ApiClientError,
   createRentalVendor,
@@ -168,6 +169,30 @@ function VendorsContent() {
         <div className="flex items-start gap-2 rounded-md border border-status-overdue/30 bg-status-overdue-soft px-3.5 py-2.5 text-sm text-status-overdue">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {vehicles.some((v) => {
+        if (!v.contract_end_date) return false;
+        const days = Math.ceil(
+          (new Date(`${v.contract_end_date}T00:00:00`).getTime() -
+            new Date().setHours(0, 0, 0, 0)) /
+            86400000
+        );
+        return days <= 60;
+      }) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-due-soon/30 bg-status-due-soon-soft px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-status-due-soon font-medium">
+            <CalendarClock className="h-4 w-4 shrink-0" />
+            <span>
+              Terdapat unit sewa dengan masa kontrak berakhir ≤ 60 hari. Segera lakukan evaluasi & persiapan perpanjangan kontrak.
+            </span>
+          </div>
+          <Link href="/master/fleet">
+            <Button size="sm" variant="outline-teal">
+              Kelola Perawatan & Kontrak
+            </Button>
+          </Link>
         </div>
       )}
 

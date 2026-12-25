@@ -649,7 +649,7 @@ function DriverScheduleContent() {
             {kpis.total}
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Seluruh supir aktif (Seeder + HRIS)
+            Aktif &amp; memiliki User Scope DRIVER (Mobile)
           </p>
         </Card>
 
@@ -783,6 +783,10 @@ function DriverScheduleContent() {
                     </div>
 
                     <div className="space-y-1 text-xs">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
+                        <UserCheck className="h-3 w-3" />
+                        Mobile Driver Aktif
+                      </span>
                       <p className="line-clamp-2 text-muted-foreground">
                         {detail}
                       </p>

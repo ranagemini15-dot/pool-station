@@ -46,7 +46,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  DEV_PERSONAS,
   getBookings,
   getGeofenceAlerts,
   getHealth,

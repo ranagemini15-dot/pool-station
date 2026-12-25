@@ -213,7 +213,15 @@ func main() {
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/replacement", fltHandler.LinkReplacement)
 			protected.Get("/vehicles/{id}/documents", fltHandler.ListVehicleDocuments)
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/documents", fltHandler.CreateVehicleDocument)
+			protected.Get("/vehicles/{id}/medical-history", fltHandler.GetVehicleMedicalHistory)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/medical-records", fltHandler.CreateVehicleMedicalRecord)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs", fltHandler.CreateMaintenanceProgram)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs/apply-standard", fltHandler.ApplyStandardMaintenancePrograms)
 			protected.Get("/vehicles/{id}/location", geoHandler.GetVehicleLocation)
+
+			protected.Get("/maintenance-programs", fltHandler.ListMaintenancePrograms)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Patch("/maintenance-programs/{id}", fltHandler.UpdateMaintenanceProgram)
+			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/maintenance-programs/{id}/complete", fltHandler.CompleteMaintenanceProgram)
 
 			protected.Get("/rental-vendors", fltHandler.ListRentalVendors)
 			protected.With(appmw.RequirePermission("vendor:manage")).Post("/rental-vendors", fltHandler.CreateRentalVendor)

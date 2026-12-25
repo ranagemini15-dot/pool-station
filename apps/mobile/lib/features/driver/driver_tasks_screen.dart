@@ -175,61 +175,6 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     return 'data:image/jpeg;base64,${base64Encode(bytes)}';
   }
 
-  Widget _buildPhotoStrip({
-    required List<String> photos,
-    required bool disabled,
-    required void Function(int index) onRemove,
-  }) {
-    return SizedBox(
-      height: 72,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: photos.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (_, idx) {
-          final raw = photos[idx];
-          final comma = raw.indexOf(',');
-          final bytes = base64Decode(
-            comma >= 0 ? raw.substring(comma + 1) : raw,
-          );
-          return Stack(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppTokens.rSm),
-                child: Image.memory(
-                  bytes,
-                  width: 72,
-                  height: 72,
-                  fit: BoxFit.cover,
-                ),
-              ),
-              Positioned(
-                top: 2,
-                right: 2,
-                child: Material(
-                  color: AppTokens.tooltipDark,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: disabled ? null : () => onRemove(idx),
-                    child: const Padding(
-                      padding: EdgeInsets.all(3),
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 14,
-                        color: AppTokens.surface,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
   Future<void> _updateAssignmentStatus(
     DriverAssignmentModel assignment,
     String nextStatus,
@@ -490,7 +435,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     for (final ci in wf.checklistItems) {
       checklist[ci.code] = true;
     }
-    final photos = <String>[];
+    final sidePhotos = <String, String>{};
     bool submitting = false;
     String? sheetErr;
 
@@ -638,52 +583,30 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         ],
                       ],
                       const SizedBox(height: AppTokens.s2),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Foto Kamera Wajib (${photos.length} foto)',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppTokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: submitting
-                                ? null
-                                : () async {
-                                    try {
-                                      final dataUrl =
-                                          await _captureCameraPhotoDataUrl();
-                                      if (dataUrl != null) {
-                                        setSheetState(() {
-                                          photos.add(dataUrl);
-                                          sheetErr = null;
-                                        });
-                                      }
-                                    } catch (e) {
-                                      setSheetState(
-                                        () => sheetErr = 'Kamera gagal: $e',
-                                      );
-                                    }
-                                  },
-                            icon:
-                                const Icon(Icons.camera_alt_rounded, size: 16),
-                            label: const Text('Ambil Foto'),
-                          ),
-                        ],
+                      _FourSidePhotoGrid(
+                        title: wf.isEmergency
+                            ? 'Foto Kondisi (Break-Glass: min. 1 sisi, disarankan 4)'
+                            : 'Foto 4 Sisi Kendaraan Wajib (${sidePhotos.length}/4)',
+                        photos: sidePhotos,
+                        disabled: submitting,
+                        onCapture: (slot) async {
+                          try {
+                            final dataUrl = await _captureCameraPhotoDataUrl();
+                            if (dataUrl != null) {
+                              setSheetState(() {
+                                sidePhotos[slot] = dataUrl;
+                                sheetErr = null;
+                              });
+                            }
+                          } catch (e) {
+                            setSheetState(
+                              () => sheetErr = 'Kamera gagal: $e',
+                            );
+                          }
+                        },
+                        onRemove: (slot) =>
+                            setSheetState(() => sidePhotos.remove(slot)),
                       ),
-                      if (photos.isNotEmpty) ...[
-                        const SizedBox(height: AppTokens.s2),
-                        _buildPhotoStrip(
-                          photos: photos,
-                          disabled: submitting,
-                          onRemove: (idx) =>
-                              setSheetState(() => photos.removeAt(idx)),
-                        ),
-                      ],
                       if (sheetErr != null) ...[
                         const SizedBox(height: AppTokens.s2),
                         Text(
@@ -708,10 +631,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   );
                                   return;
                                 }
-                                if (photos.isEmpty) {
+                                final photoList = sidePhotos.values.toList();
+                                final minPhotos = wf.isEmergency ? 1 : 4;
+                                if (photoList.length < minPhotos) {
                                   setSheetState(
-                                    () => sheetErr =
-                                        'Wajib ambil minimal 1 foto kamera (bodi/spidometer) sebelum QR keluar terbit.',
+                                    () => sheetErr = wf.isEmergency
+                                        ? 'Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.'
+                                        : 'Wajib lengkapi 4 foto kendaraan (Depan, Belakang, Sisi Kiri, Sisi Kanan) sebelum QR keluar terbit.',
                                   );
                                   return;
                                 }
@@ -733,7 +659,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                                 etollCtrl.text.trim()) ??
                                             0,
                                         checklist: checklist,
-                                        photoUrls: photos,
+                                        photoUrls: photoList,
                                       );
                                   if (ctx.mounted) Navigator.of(ctx).pop(true);
                                 } on ApiException catch (e) {
@@ -791,7 +717,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     final notesCtrl = TextEditingController();
     final issueTitleCtrl = TextEditingController();
     double fuelPct = (wf.preCheckoutFuelPct ?? 70).toDouble().clamp(0, 100);
-    final photos = <String>[];
+    final sidePhotos = <String, String>{};
     bool reportIssue = false;
     String issueCategory = 'BODY';
     String issuePriority = 'MEDIUM';
@@ -892,52 +818,29 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         activeColor: AppTokens.primary,
                         onChanged: (v) => setSheetState(() => fuelPct = v),
                       ),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Foto Kondisi Akhir Wajib (${photos.length} foto)',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppTokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: submitting
-                                ? null
-                                : () async {
-                                    try {
-                                      final dataUrl =
-                                          await _captureCameraPhotoDataUrl();
-                                      if (dataUrl != null) {
-                                        setSheetState(() {
-                                          photos.add(dataUrl);
-                                          sheetErr = null;
-                                        });
-                                      }
-                                    } catch (e) {
-                                      setSheetState(
-                                        () => sheetErr = 'Kamera gagal: $e',
-                                      );
-                                    }
-                                  },
-                            icon:
-                                const Icon(Icons.camera_alt_rounded, size: 16),
-                            label: const Text('Foto Kamera'),
-                          ),
-                        ],
+                      _FourSidePhotoGrid(
+                        title:
+                            'Foto Akhir 4 Sisi Kendaraan (${sidePhotos.length}/4)',
+                        photos: sidePhotos,
+                        disabled: submitting,
+                        onCapture: (slot) async {
+                          try {
+                            final dataUrl = await _captureCameraPhotoDataUrl();
+                            if (dataUrl != null) {
+                              setSheetState(() {
+                                sidePhotos[slot] = dataUrl;
+                                sheetErr = null;
+                              });
+                            }
+                          } catch (e) {
+                            setSheetState(
+                              () => sheetErr = 'Kamera gagal: $e',
+                            );
+                          }
+                        },
+                        onRemove: (slot) =>
+                            setSheetState(() => sidePhotos.remove(slot)),
                       ),
-                      if (photos.isNotEmpty) ...[
-                        const SizedBox(height: AppTokens.s2),
-                        _buildPhotoStrip(
-                          photos: photos,
-                          disabled: submitting,
-                          onRemove: (idx) =>
-                              setSheetState(() => photos.removeAt(idx)),
-                        ),
-                      ],
                       const SizedBox(height: AppTokens.s2),
                       TextField(
                         controller: notesCtrl,
@@ -1098,10 +1001,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   );
                                   return;
                                 }
-                                if (photos.isEmpty) {
+                                final photoList = sidePhotos.values.toList();
+                                final minPhotos = wf.isEmergency ? 1 : 4;
+                                if (photoList.length < minPhotos) {
                                   setSheetState(
-                                    () => sheetErr =
-                                        'Wajib ambil minimal 1 foto kondisi akhir kendaraan di parkiran.',
+                                    () => sheetErr = wf.isEmergency
+                                        ? 'Wajib ambil minimal 1 foto kondisi akhir kendaraan di parkiran.'
+                                        : 'Wajib lengkapi 4 foto akhir (Depan, Belakang, Sisi Kiri, Sisi Kanan) di parkiran.',
                                   );
                                   return;
                                 }
@@ -1126,7 +1032,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                     etollBalance: double.tryParse(
                                             etollCtrl.text.trim()) ??
                                         0,
-                                    photoUrls: photos,
+                                    photoUrls: photoList,
                                     notes: notesCtrl.text.trim(),
                                   );
 
@@ -1143,7 +1049,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                         priority: issuePriority,
                                         isUnsafeToDrive: isUnsafeToDrive,
                                         odometerKm: odo,
-                                        photoUrls: photos,
+                                        photoUrls: photoList,
                                       );
                                       msg =
                                           'Inspeksi akhir & laporan issue terkirim! Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
@@ -2102,11 +2008,31 @@ class _DriverWorkflowCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: const Text(
-                    'DARURAT BREAK-GLASS',
+                    'BREAK-GLASS DARURAT',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
                       color: AppTokens.overdue,
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTokens.primarySoft,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'SOP NORMAL (H-${wf.preCheckoutGraceMinutes}m)',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppTokens.primary,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -2149,13 +2075,68 @@ class _DriverWorkflowCard extends StatelessWidget {
             child: Divider(height: 1),
           ),
 
-          // Tahap 1: Wajib Cek Kondisi Awal + Kamera sebelum QR Keluar Terbit
-          if (wf.needsPreCheckout)
-            FilledButton.icon(
-              onPressed: onPreCheckout,
-              icon: const Icon(Icons.camera_alt_rounded, size: 18),
-              label: const Text('1. Cek Kondisi Awal (Kamera Wajib)'),
-            ),
+          // Enterprise 5-stage SOP stepper
+          _SopFiveStageStepper(wf: wf),
+          const SizedBox(height: AppTokens.s3),
+
+          // Tahap 1: Wajib Cek Kondisi Awal + Foto 4 Sisi (terkunci sebelum grace time kecuali Break-Glass)
+          if (wf.needsPreCheckout) ...[
+            if (!wf.canStartPreCheckout) ...[
+              Container(
+                padding: const EdgeInsets.all(AppTokens.s3),
+                margin: const EdgeInsets.only(bottom: AppTokens.s2),
+                decoration: BoxDecoration(
+                  color: AppTokens.dueSoonSoft,
+                  borderRadius: BorderRadius.circular(AppTokens.rSm),
+                  border: Border.all(
+                    color: AppTokens.dueSoon.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.schedule_rounded,
+                      size: 16,
+                      color: AppTokens.maintenance,
+                    ),
+                    const SizedBox(width: AppTokens.s2),
+                    Expanded(
+                      child: Text(
+                        wf.preCheckoutLockedReason ??
+                            'Dibuka mulai ${fmtDateTime(wf.preCheckoutEarliestAt)} (H-${wf.preCheckoutGraceMinutes} mnt sebelum berangkat).',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppTokens.textPrimary,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.lock_clock_rounded, size: 18),
+                label: const Text('Belum Masuk Waktu Persiapan'),
+              ),
+            ] else
+              FilledButton.icon(
+                onPressed: onPreCheckout,
+                icon: Icon(
+                  wf.isEmergency
+                      ? Icons.flash_on_rounded
+                      : Icons.camera_alt_rounded,
+                  size: 18,
+                ),
+                label: Text(
+                  wf.isEmergency
+                      ? '1. Persiapan Cepat Break-Glass'
+                      : '1. Mulai Persiapan & Ceklis (Foto 4 Sisi)',
+                ),
+              ),
+          ],
 
           // Tahap 2: QR Gate Pass aktif -> tunjukkan ke Pos Security
           if (wf.readyForGate && qrBytes != null) ...[
@@ -2243,7 +2224,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppTokens.rSm),
               ),
               child: Text(
-                'Sedang dalam perjalanan. Saat tiba kembali di pool, minta Pos Security memindai Stiker QR mobil (${wf.vehicleQrCode}) agar GPS berhenti otomatis.',
+                'Menunggu scan gerbang masuk oleh Pos Security (QR unit: ${wf.vehicleQrCode}) sebelum inspeksi akhir dibuka. GPS berhenti otomatis saat mobil dipindai masuk.',
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -2274,7 +2255,7 @@ class _DriverWorkflowCard extends StatelessWidget {
           ],
 
           // Tahap 4: Mobil sudah masuk gerbang -> isi inspeksi akhir di parkiran
-          if (wf.needsPostCheckin) ...[
+          if (wf.canStartPostCheckin) ...[
             _buildKeyReturnCountdown(wf),
             Row(
               children: [
@@ -2283,7 +2264,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                   child: FilledButton.icon(
                     onPressed: onPostCheckin,
                     icon: const Icon(Icons.fact_check_rounded, size: 18),
-                    label: const Text('Isi Inspeksi Akhir'),
+                    label: const Text('4. Isi Inspeksi Akhir & Foto 4 Sisi'),
                   ),
                 ),
                 const SizedBox(width: AppTokens.s2),
@@ -2308,7 +2289,7 @@ class _DriverWorkflowCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppTokens.rSm),
               ),
               child: const Text(
-                'Inspeksi akhir tersimpan. Segera serahkan Kunci, STNK & Kartu E-Toll ke Pos Security agar tugas ditutup (COMPLETED).',
+                'Menunggu Pos Security konfirmasi serah kunci fisik (STNK & E-Toll) agar tugas berstatus SELESAI.',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
@@ -2621,6 +2602,239 @@ class _PendingAckHeroCard extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SopFiveStageStepper extends StatelessWidget {
+  const _SopFiveStageStepper({required this.wf});
+
+  final SopWorkflowModel wf;
+
+  int get _activeStep {
+    if (wf.bookingStatus == 'COMPLETED' || wf.keysReturnedAt != null) return 5;
+    if (wf.postCheckinCompletedAt != null) return 4;
+    if (wf.gateReturnedAt != null) return 3;
+    if (wf.bookingStatus == 'CHECKED_OUT' || wf.gateCheckoutAt != null) return 2;
+    if (wf.preCheckoutCompletedAt != null) return 1;
+    return 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const stages = ['Persiapan', 'Pos Keluar', 'Jalan', 'Pos Masuk', 'Selesai'];
+    final current = _activeStep;
+
+    return Row(
+      children: [
+        for (var i = 0; i < stages.length; i++) ...[
+          Expanded(
+            child: Column(
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: i < current
+                        ? AppTokens.available
+                        : i == current
+                            ? AppTokens.primary
+                            : AppTokens.subtle,
+                    border: Border.all(
+                      color: i < current
+                          ? AppTokens.available
+                          : i == current
+                              ? AppTokens.primary
+                              : AppTokens.border,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: i < current
+                      ? const Icon(
+                          Icons.check_rounded,
+                          size: 12,
+                          color: AppTokens.surface,
+                        )
+                      : Text(
+                          '${i + 1}',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: i == current
+                                ? AppTokens.surface
+                                : AppTokens.textMuted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  stages[i],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight:
+                        i == current ? FontWeight.w800 : FontWeight.w600,
+                    color: i < current
+                        ? AppTokens.available
+                        : i == current
+                            ? AppTokens.primary
+                            : AppTokens.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (i < stages.length - 1)
+            Container(
+              width: 10,
+              height: 2,
+              margin: const EdgeInsets.only(bottom: 14),
+              color: i < current ? AppTokens.available : AppTokens.border,
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _FourSidePhotoGrid extends StatelessWidget {
+  const _FourSidePhotoGrid({
+    required this.title,
+    required this.photos,
+    required this.disabled,
+    required this.onCapture,
+    required this.onRemove,
+  });
+
+  final String title;
+  final Map<String, String> photos;
+  final bool disabled;
+  final Future<void> Function(String slot) onCapture;
+  final void Function(String slot) onRemove;
+
+  static const List<(String, String)> _slots = [
+    ('FRONT', 'Depan'),
+    ('BACK', 'Belakang'),
+    ('LEFT', 'Sisi Kiri'),
+    ('RIGHT', 'Sisi Kanan'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: AppTokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: AppTokens.s2),
+        GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: 2,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 1.55,
+          children: [
+            for (final slot in _slots) _buildSlot(slot.$1, slot.$2),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSlot(String key, String label) {
+    final raw = photos[key];
+    if (raw != null && raw.isNotEmpty) {
+      final comma = raw.indexOf(',');
+      final bytes = base64Decode(comma >= 0 ? raw.substring(comma + 1) : raw);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppTokens.rSm),
+            child: Image.memory(bytes, fit: BoxFit.cover),
+          ),
+          Positioned(
+            left: 4,
+            bottom: 4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppTokens.tooltipDark,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: AppTokens.surface,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: Material(
+              color: AppTokens.tooltipDark,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: disabled ? null : () => onRemove(key),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 13,
+                    color: AppTokens.surface,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppTokens.rSm),
+      onTap: disabled ? null : () => onCapture(key),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTokens.subtle,
+          borderRadius: BorderRadius.circular(AppTokens.rSm),
+          border: Border.all(color: AppTokens.border),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.add_a_photo_outlined,
+              size: 20,
+              color: AppTokens.primary,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppTokens.textSecondary,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	qrcode "github.com/skip2/go-qrcode"
+
+	"pool-station/api/internal/middleware"
 )
 
 type Handler struct {
@@ -118,6 +120,14 @@ func (h *Handler) withTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(
 }
 
 func (h *Handler) resolveTenant(ctx context.Context, r *http.Request) (uuid.UUID, string, string, error) {
+	if meta, ok := middleware.GetRequestMeta(ctx); ok && meta.TenantID != uuid.Nil {
+		var code, name string
+		err := h.pool.QueryRow(ctx, `SELECT code, name FROM sys_tenants WHERE id = $1 AND is_active = TRUE`, meta.TenantID).Scan(&code, &name)
+		if err == nil {
+			return meta.TenantID, code, name, nil
+		}
+	}
+
 	hdr := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
 	if id, err := uuid.Parse(hdr); err == nil {
 		var code, name string
@@ -147,15 +157,57 @@ func (h *Handler) resolveTenant(ctx context.Context, r *http.Request) (uuid.UUID
 }
 
 func actorFromReq(r *http.Request) (*uuid.UUID, string, string) {
-	var uid *uuid.UUID
-	if parsed, err := uuid.Parse(strings.TrimSpace(r.Header.Get("X-User-ID"))); err == nil {
-		uid = &parsed
+	var (
+		uid      *uuid.UUID
+		role     string
+		platform string
+	)
+
+	if meta, ok := middleware.GetRequestMeta(r.Context()); ok {
+		if meta.UserID != nil && *meta.UserID != uuid.Nil {
+			idCopy := *meta.UserID
+			uid = &idCopy
+		}
+		for _, candidate := range meta.Roles {
+			upper := strings.ToUpper(strings.TrimSpace(candidate))
+			if upper == "SUPER_ADMIN" {
+				role = "SUPER_ADMIN"
+				break
+			}
+			if upper == "ADMIN_GA" && role != "SUPER_ADMIN" {
+				role = "ADMIN_GA"
+			}
+		}
+		if role == "" {
+			role = strings.ToUpper(strings.TrimSpace(meta.UserRole))
+		}
+		if role == "" {
+			for _, candidate := range meta.Roles {
+				if upper := strings.ToUpper(strings.TrimSpace(candidate)); upper != "" {
+					role = upper
+					break
+				}
+			}
+		}
+		if meta.Platform != "" {
+			platform = strings.ToUpper(strings.TrimSpace(meta.Platform))
+		}
 	}
-	role := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-User-Role")))
+
+	if uid == nil {
+		if parsed, err := uuid.Parse(strings.TrimSpace(r.Header.Get("X-User-ID"))); err == nil {
+			uid = &parsed
+		}
+	}
+	if role == "" {
+		role = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-User-Role")))
+	}
 	if role == "" {
 		role = "USER"
 	}
-	platform := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-Platform")))
+	if platform == "" {
+		platform = strings.ToUpper(strings.TrimSpace(r.Header.Get("X-Platform")))
+	}
 	if platform == "" {
 		platform = "WEB"
 	}
@@ -184,6 +236,7 @@ SELECT tenant_id, fast_track_max_hours, fast_track_in_town_only,
        gps_violation_escalation_threshold,
        key_custody_location,
        key_return_timeout_minutes,
+       COALESCE(pre_checkout_grace_minutes, 60),
        public_booking_enabled,
        updated_at
 FROM sys_sop_policies
@@ -197,6 +250,7 @@ WHERE tenant_id = $1
 		&p.GPSViolationEscalationThreshold,
 		&p.KeyCustodyLocation,
 		&p.KeyReturnTimeoutMinutes,
+		&p.PreCheckoutGraceMinutes,
 		&p.PublicBookingEnabled,
 		&p.UpdatedAt,
 	)
@@ -213,6 +267,7 @@ WHERE tenant_id = $1
 			GPSViolationEscalationThreshold:   2,
 			KeyCustodyLocation:                "SECURITY_POST",
 			KeyReturnTimeoutMinutes:           30,
+			PreCheckoutGraceMinutes:           60,
 			PublicBookingEnabled:              true,
 			UpdatedAt:                         time.Now(),
 		}, nil
@@ -999,9 +1054,34 @@ LIMIT 50
 			d.QRImageDataURL = makeQRDataURL(d.GatePassQR)
 		}
 
+		// Grace-time & Gate-return sequencing (SOP Enterprise)
+		graceMin := pol.PreCheckoutGraceMinutes
+		if graceMin < 0 {
+			graceMin = 60
+		}
+		earliest := d.StartTime.Add(-time.Duration(graceMin) * time.Minute)
+		wibLoc := time.FixedZone("WIB", 7*3600)
+		d.PreCheckoutGraceMinutes = graceMin
+		d.PreCheckoutEarliestAt = earliest
+		if d.BookingStatus == "APPROVED" && !preAt.Valid {
+			if d.IsEmergency {
+				d.CanStartPreCheckout = true
+			} else if !time.Now().Before(earliest) {
+				d.CanStartPreCheckout = true
+			} else {
+				d.CanStartPreCheckout = false
+				d.PreCheckoutLockedReason = fmt.Sprintf(
+					"Belum masuk waktu persiapan (terbuka mulai %s, H-%d menit sebelum jadwal)",
+					earliest.In(wibLoc).Format("02 Jan 2006 15:04 WIB"),
+					graceMin,
+				)
+			}
+		}
+		d.CanStartPostCheckin = d.BookingStatus == "CHECKED_OUT" && gateRetAt.Valid && !postAt.Valid
+
 		// SOP Poin 1: Cek kondisi awal via Web hanya untuk SELF / EXTERNAL_DRIVER (INTERNAL_DRIVER via App Supir)
-		d.CanDoPreCheckoutViaWeb = d.BookingStatus == "APPROVED" && !preAt.Valid && d.DriverMode != "INTERNAL_DRIVER"
-		d.CanDoPostCheckinViaWeb = d.BookingStatus == "CHECKED_OUT" && gateRetAt.Valid && !postAt.Valid && d.DriverMode != "INTERNAL_DRIVER"
+		d.CanDoPreCheckoutViaWeb = d.CanStartPreCheckout && d.DriverMode != "INTERNAL_DRIVER"
+		d.CanDoPostCheckinViaWeb = d.CanStartPostCheckin && d.DriverMode != "INTERNAL_DRIVER"
 
 		list = append(list, d)
 	}
@@ -1262,6 +1342,9 @@ func (h *Handler) UpdatePolicies(w http.ResponseWriter, r *http.Request) {
 	if req.KeyReturnTimeoutMinutes <= 0 {
 		req.KeyReturnTimeoutMinutes = 30
 	}
+	if req.PreCheckoutGraceMinutes < 0 || req.PreCheckoutGraceMinutes > 720 {
+		req.PreCheckoutGraceMinutes = 60
+	}
 	if req.KeyCustodyLocation == "" {
 		req.KeyCustodyLocation = "SECURITY_POST"
 	}
@@ -1278,9 +1361,10 @@ gps_silence_alert_minutes,
 gps_violation_escalation_threshold,
 key_custody_location,
 key_return_timeout_minutes,
+pre_checkout_grace_minutes,
 public_booking_enabled,
 updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
 ON CONFLICT (tenant_id) DO UPDATE SET
 fast_track_max_hours = EXCLUDED.fast_track_max_hours,
 fast_track_in_town_only = EXCLUDED.fast_track_in_town_only,
@@ -1291,13 +1375,15 @@ gps_silence_alert_minutes = EXCLUDED.gps_silence_alert_minutes,
 gps_violation_escalation_threshold = EXCLUDED.gps_violation_escalation_threshold,
 key_custody_location = EXCLUDED.key_custody_location,
 key_return_timeout_minutes = EXCLUDED.key_return_timeout_minutes,
+pre_checkout_grace_minutes = EXCLUDED.pre_checkout_grace_minutes,
 public_booking_enabled = EXCLUDED.public_booking_enabled,
 updated_at = NOW()
 `, tenantID, req.FastTrackMaxHours, req.FastTrackInTownOnly,
 			req.RequirePreCheckoutInspection, req.GPSTrackingRequiredInternalDriver,
 			req.GPSTrackingRequiredSelfDrive, req.GPSSilenceAlertMinutes,
 			req.GPSViolationEscalationThreshold, req.KeyCustodyLocation,
-			req.KeyReturnTimeoutMinutes, req.PublicBookingEnabled)
+			req.KeyReturnTimeoutMinutes, req.PreCheckoutGraceMinutes,
+			req.PublicBookingEnabled)
 		if err != nil {
 			return err
 		}
@@ -1376,21 +1462,20 @@ func (h *Handler) executePreCheckout(w http.ResponseWriter, r *http.Request, ten
 		writeErr(w, http.StatusUnprocessableEntity, "INVALID_FUEL", "Level BBM harus di antara 0–100%.")
 		return
 	}
-	if len(req.PhotoURLs) == 0 {
-		writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_REQUIRED", "Minimal 1 foto kondisi kendaraan wajib dilampirkan sebelum QR keluar terbit.")
-		return
-	}
 
 	ctx := r.Context()
 	var result SOPWorkflowDetail
 	err := h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var status, driverMode, bookingCode string
+		var status, driverMode, bookingCode, overrideReason string
 		var vehicleID uuid.UUID
+		var startTime time.Time
+		var isEmergency bool
 		err := tx.QueryRow(ctx, `
-SELECT status::text, driver_mode::text, booking_code, vehicle_id
+SELECT status::text, driver_mode::text, booking_code, vehicle_id, start_time,
+       COALESCE(is_emergency, FALSE), COALESCE(override_reason, '')
 FROM bkg_bookings
 WHERE tenant_id = $1 AND id = $2
-`, tenantID, bookingID).Scan(&status, &driverMode, &bookingCode, &vehicleID)
+`, tenantID, bookingID).Scan(&status, &driverMode, &bookingCode, &vehicleID, &startTime, &isEmergency, &overrideReason)
 		if err != nil {
 			return errors.New("NOT_FOUND:Booking tidak ditemukan.")
 		}
@@ -1404,6 +1489,24 @@ WHERE tenant_id = $1 AND id = $2
 		}
 
 		pol, _ := loadSOPPolicy(ctx, tx, tenantID)
+		graceMin := pol.PreCheckoutGraceMinutes
+		if graceMin < 0 {
+			graceMin = 60
+		}
+		earliest := startTime.Add(-time.Duration(graceMin) * time.Minute)
+		wibLoc := time.FixedZone("WIB", 7*3600)
+
+		if !isEmergency {
+			if time.Now().Before(earliest) {
+				return fmt.Errorf("TOO_EARLY:Belum masuk waktu persiapan (terbuka mulai %s, H-%d menit sebelum jadwal).", earliest.In(wibLoc).Format("02 Jan 2006 15:04 WIB"), graceMin)
+			}
+			if len(req.PhotoURLs) < 4 {
+				return errors.New("PHOTOS_4_SIDES:Wajib melampirkan 4 foto kendaraan (Depan, Belakang, Kiri, Kanan) sesuai SOP sebelum QR keluar terbit.")
+			}
+		} else if len(req.PhotoURLs) < 1 {
+			return errors.New("PHOTOS_1:Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.")
+		}
+
 		var hasHwGPS bool
 		_ = tx.QueryRow(ctx, `SELECT COALESCE(has_hardware_gps, FALSE) FROM flt_vehicle_tracker_config WHERE vehicle_id = $1`, vehicleID).Scan(&hasHwGPS)
 		requiresGPS := hasHwGPS ||
@@ -1445,13 +1548,25 @@ SET gate_pass_qr = COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || booking_code), up
 WHERE tenant_id = $1 AND id = $2
 `, tenantID, bookingID)
 
-		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", "PRE_CHECKOUT_COMPLETED", "bkg_bookings", bookingID.String(), map[string]any{
+		auditAction := "PRE_CHECKOUT_COMPLETED"
+		auditReason := "Cek kondisi awal selesai; QR Gate Pass aktif"
+		if isEmergency {
+			auditAction = "BREAK_GLASS_PRE_CHECKOUT_COMPLETED"
+			if strings.TrimSpace(overrideReason) != "" {
+				auditReason = "Persiapan cepat Break-Glass: " + overrideReason
+			} else {
+				auditReason = "Persiapan cepat Break-Glass (bypass grace time)"
+			}
+		}
+
+		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", auditAction, "bkg_bookings", bookingID.String(), map[string]any{
 			"booking_code": bookingCode,
 			"odometer_km":  req.OdometerKM,
 			"fuel_pct":     req.FuelLevelPct,
 			"photos_count": len(req.PhotoURLs),
 			"channel":      req.Channel,
-		}, "Cek kondisi awal selesai; QR Gate Pass aktif", platform)
+			"is_emergency": isEmergency,
+		}, auditReason, platform)
 
 		items, err := h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
 		if err != nil || len(items) == 0 {
@@ -1469,6 +1584,12 @@ WHERE tenant_id = $1 AND id = $2
 			writeErr(w, http.StatusConflict, "INVALID_BOOKING_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
 		case strings.HasPrefix(msg, "FORBIDDEN:"):
 			writeErr(w, http.StatusForbidden, "DRIVER_ONLY_PRECHECK", strings.TrimPrefix(msg, "FORBIDDEN:"))
+		case strings.HasPrefix(msg, "TOO_EARLY:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PRE_CHECKOUT_TOO_EARLY", strings.TrimPrefix(msg, "TOO_EARLY:"))
+		case strings.HasPrefix(msg, "PHOTOS_4_SIDES:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_4_SIDES_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_4_SIDES:"))
+		case strings.HasPrefix(msg, "PHOTOS_1:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_1:"))
 		default:
 			writeErr(w, http.StatusInternalServerError, "PRECHECK_FAILED", msg)
 		}
@@ -1581,6 +1702,8 @@ updated_at = NOW()
 			writeErr(w, http.StatusConflict, "PRECHECK_REQUIRED", strings.TrimPrefix(msg, "PRECHECK_REQUIRED:"))
 		case strings.HasPrefix(msg, "CONFLICT:"):
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
+		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
+			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
 		default:
 			writeErr(w, http.StatusInternalServerError, "CHECKOUT_FAILED", msg)
 		}
@@ -1713,17 +1836,21 @@ func (h *Handler) executePostCheckin(w http.ResponseWriter, r *http.Request, ten
 	err := h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var status, bookingCode string
 		var preOdo sql.NullInt32
+		var gateReturnedAt sql.NullTime
 		err := tx.QueryRow(ctx, `
-SELECT b.status::text, b.booking_code, w.pre_checkout_odometer_km
+SELECT b.status::text, b.booking_code, w.pre_checkout_odometer_km, w.gate_returned_at
 FROM bkg_bookings b
 LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
 WHERE b.tenant_id = $1 AND b.id = $2
-`, tenantID, bookingID).Scan(&status, &bookingCode, &preOdo)
+`, tenantID, bookingID).Scan(&status, &bookingCode, &preOdo, &gateReturnedAt)
 		if err != nil {
 			return errors.New("NOT_FOUND:Booking tidak ditemukan.")
 		}
 		if status != "CHECKED_OUT" {
 			return fmt.Errorf("CONFLICT:Inspeksi akhir hanya untuk perjalanan CHECKED_OUT (status saat ini: %s).", status)
+		}
+		if !gateReturnedAt.Valid {
+			return errors.New("GATE_RETURN_REQUIRED:Inspeksi akhir hanya dapat diisi setelah Pos Security memindai kendaraan masuk gerbang pool.")
 		}
 		if preOdo.Valid && req.OdometerKM < int(preOdo.Int32) {
 			return fmt.Errorf("VALIDATION:Odometer akhir (%d km) tidak boleh lebih kecil dari odometer awal (%d km).", req.OdometerKM, preOdo.Int32)
@@ -1775,6 +1902,8 @@ updated_at = NOW()
 			writeErr(w, http.StatusUnprocessableEntity, "INVALID_ODOMETER", strings.TrimPrefix(msg, "VALIDATION:"))
 		case strings.HasPrefix(msg, "CONFLICT:"):
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
+		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
+			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
 		default:
 			writeErr(w, http.StatusInternalServerError, "POSTCHECK_FAILED", msg)
 		}

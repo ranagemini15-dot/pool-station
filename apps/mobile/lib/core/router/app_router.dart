@@ -164,18 +164,6 @@ String homeRouteForRole(AppRole role) => tabsForRole(role).first.route;
 String homeRouteForSession(UserSession session) =>
     tabsForSession(session).first.route;
 
-String _initialsOf(String name) {
-  final parts =
-      name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-  if (parts.isEmpty) return 'PS';
-  if (parts.length == 1) {
-    return parts.first
-        .substring(0, parts.first.length >= 2 ? 2 : 1)
-        .toUpperCase();
-  }
-  return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
-}
-
 final routerProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = ValueNotifier<int>(0);
   ref.listen<UserSession>(sessionProvider, (_, _) {
@@ -501,18 +489,8 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                 const SizedBox(height: AppTokens.s3),
                 const Divider(height: 1),
                 const SizedBox(height: AppTokens.s3),
-                const Text(
-                  'Pratinjau Role (Dev Quick Switch)',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppTokens.textMuted,
-                  ),
-                ),
-                const SizedBox(height: AppTokens.s2),
                 Container(
                   width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: AppTokens.s3),
                   padding: const EdgeInsets.all(AppTokens.s3),
                   decoration: BoxDecoration(
                     color: AppTokens.primarySoft,
@@ -523,10 +501,10 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                   ),
                   child: Text(
                     current.isSyncedFromBackend
-                        ? 'Sumber: /auth/me  v${current.permVersion}  ${current.effectivePermissions?.length ?? 0} izin aktif'
+                        ? 'Otorisasi JWT aktif · v${current.permVersion} · ${current.effectivePermissions?.length ?? 0} izin aktif'
                             '${current.deniedPermissions.isNotEmpty ? " (${current.deniedPermissions.length} deny)" : ""}'
-                            '${current.activeDelegationsCount > 0 ? "  ${current.activeDelegationsCount} Plt" : ""}'
-                        : 'Sumber: fallback statis  perm_version v${current.permVersion} (API /auth/me belum terhubung)',
+                            '${current.activeDelegationsCount > 0 ? " · ${current.activeDelegationsCount} Plt" : ""}'
+                        : 'Menunggu sinkronisasi sesi (/auth/me)...',
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -535,78 +513,6 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
                     ),
                   ),
                 ),
-                for (final role in AppRole.values)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: AppTokens.s2),
-                    child: Material(
-                      color: role == current.role
-                          ? AppTokens.primarySoft
-                          : AppTokens.subtle,
-                      borderRadius: BorderRadius.circular(AppTokens.rMd),
-                      child: ListTile(
-                        dense: true,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppTokens.rMd),
-                          side: BorderSide(
-                            color: role == current.role
-                                ? AppTokens.primary.withValues(alpha: 0.45)
-                                : AppTokens.border,
-                          ),
-                        ),
-                        leading: CircleAvatar(
-                          radius: 17,
-                          backgroundColor: role == current.role
-                              ? AppTokens.primary
-                              : AppTokens.surface,
-                          child: Text(
-                            _initialsOf(kSeedSessions[role]!.fullName),
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: role == current.role
-                                  ? AppTokens.surface
-                                  : AppTokens.primary,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          role.displayName,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: role == current.role
-                                ? AppTokens.primary
-                                : AppTokens.textPrimary,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${kSeedSessions[role]!.fullName}  ${role.apiValue}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: AppTokens.textSecondary,
-                          ),
-                        ),
-                        trailing: Icon(
-                          role == current.role
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          size: 20,
-                          color: role == current.role
-                              ? AppTokens.primary
-                              : AppTokens.textMuted,
-                        ),
-                        onTap: () {
-                          ref.read(sessionProvider.notifier).switchRole(role);
-                          final target = homeRouteForSession(
-                            ref.read(sessionProvider),
-                          );
-                          Navigator.of(ctx).pop();
-                          context.go(target);
-                          _syncAuthMe();
-                        },
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),

@@ -151,7 +151,7 @@ func (s *Service) syncHRISFromBridge(
 
 		for _, rec := range bundle.Employees {
 			empNo := pickStringWithFallbacks(rec, mapping, "employee_id", "employee_id", "emp_id")
-			fullName := pickStringWithFallbacks(rec, mapping, "full_name", "full_name")
+			fullName := pickStringWithFallbacks(rec, mapping, "full_name", "emp_fname", "full_name")
 			email := pickStringWithFallbacks(rec, mapping, "email", "email")
 			phone := pickStringWithFallbacks(rec, mapping, "phone", "phone")
 			dept := pickStringWithFallbacks(rec, mapping, "department", "emp_departemen", "emp_divisi", "emp_direktorat", "entity_name")
@@ -272,6 +272,12 @@ func (s *Service) syncHRISFromBridge(
 				continue
 			}
 			_, _ = s.repo.PromoteUserRoleIfDefault(ctx, sp, tenantID, userUUID, "DRIVER")
+			if err := s.repo.EnsureDriverUserScope(ctx, sp, tenantID, userUUID); err != nil {
+				_ = sp.Rollback(ctx)
+				drvFailed++
+				addErr(fmt.Sprintf("driver scope %s: %v", empNo, err))
+				continue
+			}
 			if cErr := sp.Commit(ctx); cErr != nil {
 				drvFailed++
 				continue
@@ -283,6 +289,43 @@ func (s *Service) syncHRISFromBridge(
 				drvCreated++
 			} else {
 				drvUpdated++
+			}
+		}
+
+		// Pastikan seluruh user aktif ber-role DRIVER (termasuk yang diberi akses manual via /settings/users)
+		// ikut terpetakan ke hrisEmpIDToDriverUUID agar jadwal HRIS mereka tersinkronisasi penuh.
+		empNoToDriverUUID := make(map[string]uuid.UUID)
+		if dRows, qErr := tx.Query(ctx, `
+			SELECT u.employee_id, d.id
+			FROM emp_driver d
+			JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
+			WHERE d.tenant_id = $1
+			  AND u.status = 'ACTIVE'::public.employee_status
+			  AND (
+				u.role = 'DRIVER'::public.user_role
+				OR EXISTS (
+					SELECT 1 FROM sys_user_scopes sc
+					WHERE sc.tenant_id = u.tenant_id
+					  AND sc.user_id = u.id
+					  AND UPPER(sc.role_code) = 'DRIVER'
+					  AND sc.is_active = TRUE
+				)
+			  )
+		`, tenantID); qErr == nil {
+			for dRows.Next() {
+				var empCode string
+				var dID uuid.UUID
+				if err := dRows.Scan(&empCode, &dID); err == nil {
+					empNoToDriverUUID[strings.TrimSpace(empCode)] = dID
+				}
+			}
+			dRows.Close()
+		}
+		for empID, empNo := range hrisEmpIDToEmpNo {
+			if _, exists := hrisEmpIDToDriverUUID[empID]; !exists {
+				if dID, ok := empNoToDriverUUID[empNo]; ok {
+					hrisEmpIDToDriverUUID[empID] = dID
+				}
 			}
 		}
 

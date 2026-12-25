@@ -17,6 +17,7 @@ type SOPPolicy struct {
 	GPSViolationEscalationThreshold   int       `json:"gps_violation_escalation_threshold"`
 	KeyCustodyLocation                string    `json:"key_custody_location"`
 	KeyReturnTimeoutMinutes           int       `json:"key_return_timeout_minutes"`
+	PreCheckoutGraceMinutes           int       `json:"pre_checkout_grace_minutes"`
 	PublicBookingEnabled              bool      `json:"public_booking_enabled"`
 	UpdatedAt                         time.Time `json:"updated_at"`
 }
@@ -174,6 +175,11 @@ type SOPWorkflowDetail struct {
 	DriverAppealReason       string          `json:"driver_appeal_reason,omitempty"`
 	CanDoPreCheckoutViaWeb   bool            `json:"can_do_pre_checkout_via_web"`
 	CanDoPostCheckinViaWeb   bool            `json:"can_do_post_checkin_via_web"`
+	PreCheckoutGraceMinutes  int             `json:"pre_checkout_grace_minutes"`
+	PreCheckoutEarliestAt    time.Time       `json:"pre_checkout_earliest_at"`
+	CanStartPreCheckout      bool            `json:"can_start_pre_checkout"`
+	PreCheckoutLockedReason  string          `json:"pre_checkout_locked_reason,omitempty"`
+	CanStartPostCheckin      bool            `json:"can_start_post_checkin"`
 	ChecklistItems           []ChecklistItem `json:"checklist_items,omitempty"`
 }
 
