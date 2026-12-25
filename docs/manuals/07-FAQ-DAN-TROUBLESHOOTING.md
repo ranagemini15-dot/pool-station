@@ -26,8 +26,8 @@ Tidak wajib. Gunakan **Portal Web Mandiri `/book`** lewat browser HP atau laptop
 
 ## B. Pre-Check-Out, QR Gate Pass & Pos Security
 
-**6. Mengapa formulir Pre-Check-Out di HP supir masih terkunci?**  
-Sistem memberlakukan **Grace Time Pre-Check-Out** (default 60 menit sebelum jam keberangkatan) agar kondisi KM/BBM yang dicatat akurat. Tunggu hingga masuk rentang waktu tersebut, atau minta Admin GA menerbitkan penugasan *Break-Glass* jika benar-benar darurat.
+**6. Mengapa tombol `Mulai Tugas` di HP supir masih berstatus `TERJADWALKAN` atau terkunci?**  
+Dua penyebab utama: (a) supir belum menekan **`Konfirmasi Terima`** pada kartu tugas baru, atau (b) tanggal jadwal (**Hari-H**) belum tiba. Setelah dikonfirmasi, status berubah menjadi **`TERJADWALKAN`** dan terkunci di Web; begitu tanggal jadwal tiba, tombol **`Mulai Tugas`** otomatis aktif untuk mengisi ceklist kesiapan & menerbitkan QR Security. *(Khusus penugasan darurat Break-Glass, tombol langsung terbuka.)*
 
 **7. Mengapa QR Gate Pass belum bisa discan / ditolak di Pos Security?**  
 Periksa 3 hal: (a) tiket sudah berstatus `APPROVED` (bukan `PENDING_APPROVAL` atau `AUTO_RELEASED`), (b) pengemudi aktual sudah menyelesaikan **Pre-Check-Out** beserta foto, dan (c) QR yang ditunjukkan sesuai kode booking terbaru (bukan tiket lama yang sudah dibatalkan).
@@ -60,8 +60,15 @@ Tidak. Pelacakan GPS di Mobile **otomatis berhenti** segera setelah petugas Secu
 **15. Apa bedanya tugas `Pool` dan tugas `Direksi / Non-Pool` di tab `Tugas`?**  
 Tugas `Pool` memakai kendaraan pool dengan alur 5 tahap SOP (Pre-Check-Out, Gate Pass, GPS, Post-Check-In, Terima Kunci). Tugas `Direksi / Non-Pool` adalah penugasan supir saja (`Mulai Tugas` → `Selesai Tugas`).
 
-**16. Bagaimana jika saya sedang sakit/bentrok saat menerima tugas baru di Mobile?**  
-Jangan abaikan tiket. Tekan **`Banding`** pada kartu tugas baru, pilih kategori alasan, dan isi keterangan minimal 5 karakter agar GA segera mencari supir pengganti.
+**16. Bagaimana jika saya sedang sakit/bentrok saat menerima tugas baru di Mobile, dan di mana Admin GA melihatnya?**  
+Jangan abaikan tiket. Tekan **`Banding`** pada kartu tugas baru di Mobile, pilih kategori alasan, dan isi keterangan minimal 5 karakter. **Admin GA** dapat langsung melihat dan memprosesnya melalui tab **`Banding Supir`** di **`/drivers/schedule?tab=appeals`** (juga ditandai banner peringatan di **`/dashboard`** dan label **`BANDING`** di **`/board`**).
+
+**16b. Mengapa jadwal di `/board` atau `/drivers/schedule` tidak bisa di-drag atau tanggal tidak bisa diklik?**  
+- **Jadwal tidak bisa di-drag:** biasanya karena tugas sudah dikonfirmasi supir (**`TERKUNCI` / `Terjadwal · Terkunci`**), status sudah berjalan/selesai, atau user bukan `ADMIN_GA`/`SUPER_ADMIN`.
+- **Tanggal di `/drivers/schedule` tidak bisa diklik:** tanggal (dan jam yang sudah berlalu di mode Hari) otomatis dikunci agar tidak ada tugas baru atau *reschedule* ke masa lalu.
+
+**16c. Apakah timer perjalanan & status tetap berjalan jika aplikasi supir ditutup selama perjalanan berjam-jam atau berhari-hari?**  
+Ya. Sesi & **Timer Perjalanan Persisten** (`HH:MM:SS` atau `X hari HH:MM:SS`) disimpan lokal dan disinkronkan dengan waktu berangkat aktual. Saat aplikasi dibuka kembali, banner **`PERJALANAN SEDANG BERJALAN`** tetap tampil dengan durasi akurat serta GPS aktif, lalu **otomatis berhenti** saat **Check-In masuk pool** / selesai tugas.
 
 **17. Sinyal di parkiran basement hilang saat mengisi Check-Out/In — apa yang harus dilakukan?**  
 Jangan menutup halaman sebelum data terkirim. Bila koneksi terputus, pastikan Anda keluar ke area bersinyal untuk memastikan notifikasi sukses tersimpan; jika darurat, catat manual KM/BBM/foto lalu koordinasikan dengan Pos Security & Admin GA.

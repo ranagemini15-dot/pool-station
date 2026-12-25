@@ -523,24 +523,55 @@ export function DriverInteractiveCalendar({
     }
   };
 
-  // Helper to get items overlapping a specific calendar date
-  const getDayEntries = (day: Date) => {
-    const dayStart = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0, 0, 0);
-    const dayEnd = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59, 999);
-    const dayItems = items.filter((it) => {
-      if (it.status === "CANCELLED") return false;
-      const s = new Date(it.startTime);
-      const e = new Date(it.endTime);
-      return s <= dayEnd && e >= dayStart;
-    });
-    const dayAbsences = schedules.filter((s) => {
-      if (!isBlockingAbsence(s)) return false;
-      const start = new Date(s.start_time);
-      const end = new Date(s.end_time);
-      return start <= dayEnd && end >= dayStart;
-    });
-    return { dayItems, dayAbsences };
-  };
+  // Pre-index entries per date cell for Month Calendar (avoids O(42 * N) filtering on every hover/drag render)
+  const monthEntriesByDateKey = React.useMemo(() => {
+    const map = new Map<
+      string,
+      { dayItems: DriverCalendarItem[]; dayAbsences: DriverScheduleView[] }
+    >();
+    const activeItems = items.filter((it) => it.status !== "CANCELLED");
+    const blockingAbsences = schedules.filter((s) => isBlockingAbsence(s));
+
+    for (const day of monthGrid.gridDays) {
+      const key = toLocalDateInputValue(day);
+      const dayStart = new Date(
+        day.getFullYear(),
+        day.getMonth(),
+        day.getDate(),
+        0,
+        0,
+        0,
+        0
+      );
+      const dayEnd = new Date(
+        day.getFullYear(),
+        day.getMonth(),
+        day.getDate(),
+        23,
+        59,
+        59,
+        999
+      );
+      const dayItems = activeItems.filter((it) => {
+        const s = new Date(it.startTime);
+        const e = new Date(it.endTime);
+        return s <= dayEnd && e >= dayStart;
+      });
+      const dayAbsences = blockingAbsences.filter((s) => {
+        const start = new Date(s.start_time);
+        const end = new Date(s.end_time);
+        return start <= dayEnd && end >= dayStart;
+      });
+      map.set(key, { dayItems, dayAbsences });
+    }
+    return map;
+  }, [monthGrid.gridDays, items, schedules, isBlockingAbsence]);
+
+  const getDayEntries = (day: Date) =>
+    monthEntriesByDateKey.get(toLocalDateInputValue(day)) ?? {
+      dayItems: [] as DriverCalendarItem[],
+      dayAbsences: [] as DriverScheduleView[],
+    };
 
   // ----------------------
   // MONTH CALENDAR VIEW

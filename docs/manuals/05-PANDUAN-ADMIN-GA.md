@@ -8,12 +8,17 @@
 ## 1. Command Center (Pemantauan Harian)
 
 1. **`/dashboard` (Dashboard — Exception-First):**
-   - Ringkasan KPI armada, jadwal hari ini, antrean QR serah terima, *Work Order*, *Issue* kritis, alert *geofence*, dan dokumen legal yang jatuh tempo dalam **H-45**.
-2. **`/board` (Pool Station Board — Gantt Timeline):**
+   - Ringkasan KPI armada, jadwal hari ini, antrean QR serah terima, *Work Order*, *Issue* kritis, alert *geofence*, dokumen legal jatuh tempo dalam **H-45**, dan **banner peringatan `Banding Supir`** bila ada antrean banding yang menunggu review (tautan langsung ke `/drivers/schedule?tab=appeals`).
+2. **`/board` (Pool Station Board — Gantt Timeline Interaktif):**
    - Pilih tampilan **Day / Week / Month** untuk memantau kepadatan unit dan garis waktu *real-time*.
+   - **Klik kolom tanggal/jam kosong** pada baris unit untuk langsung membuka form **Buat Booking** terisi otomatis sesuai kendaraan & waktu yang diklik (termasuk baris yang bebas jadwal).
+   - **Drag blok jadwal** secara horizontal untuk *reschedule* waktu/hari (snap 30 mnt di *Day*, 1 jam di *Week*, 1 hari di *Month*), atau vertikal antar baris unit aktif (khusus `ADMIN_GA`/`SUPER_ADMIN`). **Geser tepi kiri/kanan blok** untuk menambah/mengurangi durasi atau hari (`CHECKED_OUT` hanya dapat mengubah waktu kembali). Seluruh perubahan tetap melalui validasi anti-bentrok 3 arah (`PATCH /bookings/{id}/reschedule`) & dicatat di Audit Log.
+   - **Indikator Kunci & Banding:**
+     - **`TERKUNCI` (ikon gembok):** supir sudah mengonfirmasi terima tugas (berstatus *Terjadwalkan*) — jadwal otomatis terkunci dari *drag-and-drop*.
+     - **`BANDING`:** supir mengajukan banding atas penugasan; klik tautan **`Tinjau Banding →`** untuk memproses di `/drivers/schedule?tab=appeals`.
    - Area berarsir diagonal menandakan **buffer time** pengaman antar peminjaman.
-   - Klik balok jadwal untuk membuka drawer detail: **Approve, Reject, Cancel (wajib alasan), GA Dispatch, Swap Unit, dan Lihat PII Teraudit (`PII_VIEWED`)**.
-   - Klik **`/board?kiosk=true`** untuk membuka pratinjau Mode Kiosk layar penuh.
+   - Klik balok jadwal (tanpa drag) untuk membuka drawer detail: **Approve, Reject, Cancel (wajib alasan), GA Dispatch, Swap Unit, dan Lihat PII Teraudit (`PII_VIEWED`)**.
+   - Klik **`/board?kiosk=true`** untuk membuka pratinjau Mode Kiosk layar penuh (seluruh fitur klik-booking & drag otomatis nonaktif).
 3. **`/map` (Live Fleet Map & Geofence):**
    - Pantau koordinat GPS terbaru tiap unit, buka drawer riwayat posisi, buat zona **geofence** (koordinat poligon), dan pantau daftar `EXIT_ZONE` / `AFTER_HOURS`.
 
@@ -32,10 +37,19 @@
 3. **`/handover` (Serah Terima QR):**
    - Pantau panel **Verifikasi QR Dokumen** dan **Konsol Pos Security SOP v2.7** (Check-Out, Masuk Gerbang, Terima Kunci).
    - Gunakan form *Check-Out / Check-In* langsung apabila GA membantu serah terima lapangan.
-4. **`/drivers/schedule` (Jadwal Supir & Penugasan Direksi):**
-   - Gunakan `DateTimeRangePicker` untuk mengecek supir yang tersedia (`/drivers/available`).
-   - Pantau tab **Agenda Gabungan** (booking pool + tugas supir saja) dan tab **Jadwal HRIS** (`SHIFT`, `LEAVE`, `SICK`, `PERMIT`, `OFF`).
-   - Gunakan drawer **`Tugaskan Supir Saja`** untuk penugasan Non-Pool / Direksi, ubah status tugas, atau batalkan penugasan.
+4. **`/drivers/schedule` (Kalender, Jadwal & Banding Supir):**
+   - Tersedia **5 tab operasional**:
+     - **Timeline Supir (`Hari` / `Minggu` / `Bulan`):** klik sel kosong pada baris supir untuk menjadwalkan tugas terisi otomatis supir & tanggal/jam, drag untuk *reschedule* (penugasan non-pool dapat digeser antar baris supir), dan geser tepi kiri/kanan untuk ubah durasi/hari. Pita absensi HRIS (`LEAVE`/`SICK`/`PERMIT`/`OFF`) tampil sebagai latar pengingat.
+     - **Kalender Bulanan (7-kolom Senin–Minggu):** arahkan kursor ke tanggal lalu klik **`+`** untuk menambah penugasan supir, drag kartu jadwal antar tanggal (jam otomatis terjaga), dan klik `+N jadwal lainnya` bila padat.
+     - **Agenda Tabel:** daftar gabungan booking pool + tugas supir saja beserta badge **`Terjadwal · Terkunci`** untuk tugas yang sudah dikonfirmasi supir.
+     - **Banding Supir (`?tab=appeals`):** antrean banding penolakan dari aplikasi mobile supir lengkap dengan badge jumlah menunggu review. Klik **`Proses Banding`** untuk:
+       - **Setujui & Alihkan:** memilih supir pengganti yang bebas bentrok (khusus `POOL_BOOKING`, dapat dilepas dulu ke antrean dispatch) + kirim notifikasi otomatis ke supir lama & pengganti.
+       - **Tolak Banding:** wajib mengisi alasan penolakan; sistem mengirim notifikasi balik agar supir kembali mengonfirmasi tugas.
+       - Semua keputusan tercatat permanen di Audit Log (`DRIVER_APPEAL_APPROVED` / `DRIVER_APPEAL_REJECTED`).
+     - **Log Jadwal HRIS:** riwayat `SHIFT`, `LEAVE`, `SICK`, `PERMIT`, `OFF` dari HRIS Bridge.
+   - **Kunci Tanggal Lampau:** tanggal (dan jam di mode Hari) yang sudah lewat otomatis diredupkan dan dikunci sehingga tidak dapat ditambahkan tugas baru maupun menjadi tujuan *drag-and-drop*.
+   - **Kunci Jadwal Terkonfirmasi:** penugasan/booking yang sudah dikonfirmasi supir menampilkan ikon gembok **`Terjadwal · Terkunci`** dan dikunci dari *drag-and-drop*.
+   - Gunakan drawer **`Tugaskan Supir Saja`** untuk penugasan Non-Pool / Direksi (termasuk pintasan untuk langsung beralih ke form **Booking Mobil Pool + Supir** bila dibutuhkan unit).
 
 ---
 

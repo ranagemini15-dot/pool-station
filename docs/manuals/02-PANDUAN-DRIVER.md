@@ -17,12 +17,12 @@ Setelah login sebagai `DRIVER`, Anda melihat 4 tab bawah:
 
 ## 2. Konfirmasi Tugas Baru & Banding (*Ack / Appeal*)
 
-Setiap kali Anda ditugaskan oleh GA (baik perjalanan Pool maupun Non-Pool Direksi):
+Setiap kali Anda ditugaskan oleh GA (baik perjalanan Pool maupun Non-Pool/Direksi):
 1. Aplikasi menampilkan kartu **Menunggu Konfirmasi** (lengkap dengan notifikasi & getaran).
 2. Periksa tanggal, jam, lokasi jemput/tujuan, dan nama penumpang.
 3. Pilih salah satu tindakan:
-   - **`Konfirmasi Terima`:** Menyatakan Anda siap menjalankan tugas sesuai jadwal.
-   - **`Banding`:** Jika bentrok jadwal, kondisi sakit, atau kendala darurat. Pilih kategori alasan dan isi penjelasan **minimal 5 karakter**. GA akan menerima pemberitahuan untuk mencari supir pengganti.
+   - **`Konfirmasi Terima`:** Menyatakan Anda siap menjalankan tugas. Status berubah menjadi **`TERJADWALKAN`** dan **otomatis terkunci** di Web Admin GA (`/board` & `/drivers/schedule`) agar tidak tergeser sembarangan. Tombol *Mulai Tugas* **belum aktif sebelum tanggal jadwal (Hari-H) tiba**.
+   - **`Banding`:** Jika bentrok jadwal, kondisi sakit, atau kendala darurat. Pilih kategori alasan (`LEAVE_PLAN`, `OTHER_TASK`, `HEALTH`, `PERSONAL_URGENT`, `OTHER`) dan isi penjelasan **minimal 5 karakter**. Banding langsung masuk ke tab **`Banding Supir`** milik Admin GA (`/drivers/schedule?tab=appeals`) untuk disetujui (pengalihan supir pengganti) atau ditolak (Anda diminta tetap bertugas).
 
 ---
 
@@ -30,31 +30,32 @@ Setiap kali Anda ditugaskan oleh GA (baik perjalanan Pool maupun Non-Pool Direks
 
 Pada tab **`Tugas`**, setiap tiket perjalanan menampilkan progres 5 tahap:
 
-### Tahap 1 — `Persiapan` (*Pre-Check-Out*)
-- Formulir Pre-Check-Out terbuka sesuai **Grace Time** (default 60 menit sebelum jam berangkat; khusus penugasan *Break-Glass* darurat langsung terbuka).
-- Isi wajib:
-  - **Odometer awal (KM)** sesuai angka di dashboard mobil.
-  - **Saldo awal kartu E-Toll** dan **level BBM (%)**.
-  - **Checklist inspeksi dinamis** (pastikan semua item fisik dicek sungguhan).
-  - **Foto kamera langsung 4 sisi kendaraan** (depan, belakang, kiri, kanan; minimal 1 foto untuk *Break-Glass*).
-- Setelah tersimpan, tombol **QR Gate Pass** menjadi aktif.
+### Tahap 1 — `Persiapan` (*Mulai Tugas — Ceklist Kesiapan Kendaraan*)
+- Sebelum tanggal jadwal tiba, tombol terkunci dengan status **`TERJADWALKAN · [Tanggal]`**.
+- Begitu **Hari-H tanggal jadwal bertemu** (dan tugas sudah dikonfirmasi terima; atau segera terbuka untuk penugasan *Break-Glass* darurat), status otomatis berubah menjadi siap jalan dan tombol **`Mulai Tugas — Ceklist Kesiapan Kendaraan`** aktif.
+- Isi urutan ceklist:
+  1. **Odometer awal (KM)**, **saldo awal kartu E-Toll**, dan **level BBM (%)**.
+  2. **Checklist kesiapan kendaraan** (pastikan semua item fisik dicek sungguhan).
+  3. **Foto kamera langsung 4 sisi kendaraan** (depan, belakang, kiri, kanan; minimal 1 foto untuk *Break-Glass*).
+- Setelah menekan **`Selesai Ceklist & Terbitkan QR Security`**, dialog **QR Gate Pass** langsung terbuka otomatis untuk di-scan oleh Pos Security.
 
 ### Tahap 2 — `Pos Keluar`
 - Tunjukkan **QR Gate Pass** (atau **Surat Jalan PDF**) kepada petugas Pos Security.
 - Terima **kunci utama, STNK asli, dan kartu E-Toll**.
-- Begitu Security menekan konfirmasi keluar, status berubah menjadi **`CHECKED_OUT`**.
+- Begitu Security menekan konfirmasi keluar, status berubah menjadi **`CHECKED_OUT`** dan kendaraan resmi jalan.
 
-### Tahap 3 — `Jalan` (*On-Trip & GPS Watchdog 10 Menit*)
-- **GPS Foreground** di HP operasional Anda **otomatis aktif** begitu status `CHECKED_OUT`.
+### Tahap 3 — `Jalan` (*Timer Perjalanan Persisten & GPS Watchdog 10 Menit*)
+- **Timer Perjalanan Live** (`HH:MM:SS` atau `X hari HH:MM:SS` untuk perjalanan multi-hari) mulai berjalan otomatis dan **disimpan secara persisten** di perangkat Anda.
+- Walaupun aplikasi **ditutup (*close/kill*)** selama perjalanan berjam-jam atau berhari-hari, saat aplikasi dibuka kembali banner **`PERJALANAN SEDANG BERJALAN`** tetap tampil dengan durasi yang terus berjalan akurat, dan **GPS Foreground** langsung dipulihkan otomatis.
 - **Aturan Kritis:**
-  - Jangan mematikan GPS/Lokasi, mode hemat daya ekstrem, atau menutup paksa aplikasi selama perjalanan dinas.
+  - Jangan mematikan GPS/Lokasi atau mode hemat daya ekstrem selama perjalanan dinas.
   - Jika sinyal internet hilang sementara (misal di basement/pegunungan), aplikasi menyimpan hingga **300 titik koordinat** di antrean offline dan mengirimkannya otomatis (*backfill*) saat sinyal kembali.
   - Jika GPS mati **≥ 10 menit** tanpa *backfill* rute, sistem otomatis mencatat pelanggaran di **Log Kepatuhan 90 Hari** (`aud_user_compliance_logs`).
 - Anda dapat mencatat pengeluaran BBM/E-Toll di tengah perjalanan langsung lewat tombol pintas **`BBM/Tol`**.
 
-### Tahap 4 — `Pos Masuk`
+### Tahap 4 — `Pos Masuk` (*Check-In & Timer Berhenti*)
 - Setibanya di gerbang pool, berhenti sejenak agar petugas Security memindai **stiker QR permanen mobil**.
-- Status berubah menjadi **`RETURNED_AT_GATE`** dan **pelacakan GPS berhenti otomatis** (privasi Anda terjaga setelah tugas selesai).
+- Status berubah menjadi **`RETURNED_AT_GATE`**, **timer perjalanan otomatis berhenti** (menampilkan total durasi perjalanan), dan **pelacakan GPS berhenti otomatis** (privasi Anda terjaga setelah tugas selesai).
 
 ### Tahap 5 — `Selesai` (*Post-Check-In & Batas 30 Menit*)
 - Parkirkan mobil, lalu segera isi formulir **Post-Check-In**:
@@ -69,9 +70,9 @@ Pada tab **`Tugas`**, setiap tiket perjalanan menampilkan progres 5 tahap:
 ## 4. Menjalankan Tugas Non-Pool / Direksi
 
 Penugasan antar-jemput tanpa peminjaman kendaraan pool muncul di bagian khusus di tab **`Tugas`** dan **`Jadwal`**:
-1. Lakukan **`Konfirmasi Terima`** (atau **`Banding`** jika berhalangan).
-2. Saat mulai jalan, ketuk **`Mulai Tugas`** (`IN_PROGRESS`).
-3. Setelah selesai, ketuk **`Selesai Tugas`** (`COMPLETED`).
+1. Lakukan **`Konfirmasi Terima`** (atau **`Banding`** jika berhalangan). Status berubah menjadi **`TERJADWALKAN · TERKUNCI`**.
+2. Pada **Hari-H** tanggal jadwal, ketuk **`Mulai Tugas`** → centang **ceklist kesiapan singkat** (SIM aktif & fit, kesiapan kendaraan, titik jemput) → status menjadi `IN_PROGRESS` dan **timer perjalanan persisten** berjalan walau aplikasi ditutup.
+3. Setelah selesai, ketuk **`Check-In / Selesai Tugas`** (`COMPLETED`) untuk menghentikan timer.
 
 ---
 

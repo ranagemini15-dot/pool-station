@@ -38,9 +38,13 @@ import (
 type compositeEventBus struct {
 	webhooks  *integration.Dispatcher
 	workflows *fleetio.Service
+	realtime  *pkg.RealtimeHub
 }
 
 func (b *compositeEventBus) DispatchEvent(ctx context.Context, tenantID uuid.UUID, eventName string, payload map[string]any) {
+	if b.realtime != nil {
+		b.realtime.Publish(tenantID, eventName, payload)
+	}
 	if b.webhooks != nil {
 		b.webhooks.DispatchEvent(ctx, tenantID, eventName, payload)
 	}
@@ -89,11 +93,13 @@ func main() {
 	intService := integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey)
 	intHandler := integration.NewHandler(intService)
 
+	realtimeHub := pkg.NewRealtimeHub()
 	fleetioService.SetEventDispatcher(webhookDispatcher)
-	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService}
+	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService, realtime: realtimeHub}
 
 	commHandler := comm.NewHandler(pool, encKeyBytes)
 	sopHandler.SetNotifier(commHandler)
+	sopHandler.SetEventPublisher(realtimeHub.Publish)
 	bkgService.SetEventDispatcher(eventBus)
 	opsService.SetEventDispatcher(eventBus)
 
@@ -114,16 +120,32 @@ func main() {
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Logger)
 	r.Use(chimw.Recoverer)
-	r.Use(chimw.Timeout(30 * time.Second))
 
 	// Static secure serving for uploaded driver expense receipt images (/pool/report/image/<YYYYMM>/<file>)
 	r.Get("/pool/report/image/*", sopHandler.ServeReportImage)
 
 	r.Route("/api/v1", func(api chi.Router) {
-		api.Get("/pool/report/image/*", sopHandler.ServeReportImage)
-		// Public SOP v2.7 & Communication endpoints (registered once at startup)
-		sopHandler.RegisterPublicRoutes(api, "")
-		commHandler.RegisterPublicRoutes(api, "")
+		// Tenant-scoped SSE Real-Time Stream (tanpa Timeout 30 detik agar koneksi hidup terus)
+		api.Group(func(sse chi.Router) {
+			sse.Use(appmw.TenantContextWithConfig(cfg.JWTSecret, cfg.AppEnv))
+			sse.Use(appmw.LoadRBAC3D(pool))
+			sse.Get("/events/stream", func(w http.ResponseWriter, req *http.Request) {
+				meta, ok := appmw.GetRequestMeta(req.Context())
+				if !ok || meta.TenantID == uuid.Nil {
+					pkg.RespondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sesi tidak valid untuk stream real-time")
+					return
+				}
+				realtimeHub.ServeSSE(w, req, meta.TenantID)
+			})
+		})
+
+		api.Group(func(rest chi.Router) {
+			rest.Use(chimw.Timeout(30 * time.Second))
+			rest.Get("/pool/report/image/*", sopHandler.ServeReportImage)
+			// Public SOP v2.7 & Communication endpoints (registered once at startup)
+			sopHandler.RegisterPublicRoutes(rest, "")
+			commHandler.RegisterPublicRoutes(rest, "")
+		})
 
 		// Public health check
 		api.Get("/health", func(w http.ResponseWriter, req *http.Request) {
@@ -155,12 +177,14 @@ func main() {
 
 		// Read-only Kiosk Device Token route (/board?kiosk=true)
 		api.Group(func(kiosk chi.Router) {
+			kiosk.Use(chimw.Timeout(30 * time.Second))
 			kiosk.Use(appmw.KioskAuth(pool))
 			kiosk.With(appmw.RequirePermission("board:kiosk")).Get("/kiosk/board", rbacHandler.GetKioskBoard)
 		})
 
 		// Tenant-scoped REST API routes (RLS + Env-Strict JWT + RBAC 3.5D)
 		api.Group(func(protected chi.Router) {
+			protected.Use(chimw.Timeout(30 * time.Second))
 			protected.Use(appmw.TenantContextWithConfig(cfg.JWTSecret, cfg.AppEnv))
 			protected.Use(appmw.LoadRBAC3D(pool))
 

@@ -580,6 +580,13 @@ func (h *Handler) ReviewDriverAppeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.publishEvent(tenantID, "driver.appeal_reviewed", map[string]any{
+		"task_kind":             taskKind,
+		"task_id":               taskID,
+		"task_code":             taskCode,
+		"ack_status":            nextAckStatus,
+		"replacement_driver_id": replacedID,
+	})
 	writeOK(w, http.StatusOK, "Keputusan banding supir berhasil disimpan.", map[string]any{
 		"task_kind":             taskKind,
 		"task_id":               taskID,

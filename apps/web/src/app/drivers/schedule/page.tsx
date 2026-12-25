@@ -205,9 +205,11 @@ function DriverScheduleContent() {
   const [cancelReason, setCancelReason] = React.useState("");
   const [acting, setActing] = React.useState(false);
 
-  const loadData = React.useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
+  const loadData = React.useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const [drvList, asgRes, bkgRes, empRes, vehRes, schedItems, appealRes] =
         await Promise.all([
@@ -237,18 +239,27 @@ function DriverScheduleContent() {
       setAppeals(appealRes.items);
       setPendingAppealsCount(appealRes.pending_count ?? 0);
     } catch (err) {
-      setErrorMsg(
-        err instanceof ApiClientError
-          ? err.message
-          : "Gagal memuat dashboard jadwal supir."
-      );
+      if (!silent) {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? err.message
+            : "Gagal memuat dashboard jadwal supir."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    loadData();
+    loadData(false);
+    const onRefresh = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ silent?: boolean }>).detail;
+      void loadData(Boolean(detail?.silent));
+    };
+    window.addEventListener("pool-station:data-refresh", onRefresh);
+    return () =>
+      window.removeEventListener("pool-station:data-refresh", onRefresh);
   }, [loadData]);
 
   // Auto-check availability for the selected dashboard range
@@ -741,7 +752,7 @@ function DriverScheduleContent() {
           <Button
             variant="outline"
             size="sm"
-            onClick={loadData}
+            onClick={() => void loadData()}
             disabled={loading}
           >
             <RefreshCw

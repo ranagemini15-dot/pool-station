@@ -915,15 +915,20 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/board": {
     pathPattern: "/board",
-    title: "Pool Station Board (Gantt & Kiosk)",
+    title: "Pool Station Board (Gantt Interaktif & Kiosk)",
     summary:
-      "Timeline ketersediaan kendaraan dan supir secara real-time lengkap dengan arsir buffer time.",
+      "Timeline ketersediaan kendaraan dan supir real-time — klik tanggal untuk booking, drag untuk reschedule, resize untuk ubah durasi.",
     steps: [
       "Pilih skala tampilan Day, Week, atau Month di toolbar atas.",
-      "Klik balok jadwal untuk membuka detail booking, Approve/Reject, Swap Unit, atau PII teraudit.",
-      "Tambahkan ?kiosk=true pada URL untuk membuka tampilan monitor Pos Security 3 kolom.",
+      "Klik kolom tanggal/jam kosong pada baris unit untuk langsung membuat booking terisi otomatis.",
+      "Drag blok jadwal untuk reschedule (atau pindah baris unit khusus GA/Admin), dan geser tepi kiri/kanan untuk ubah durasi/hari.",
+      "Klik balok jadwal (tanpa drag) untuk membuka detail booking, Approve/Reject, Swap Unit, atau PII teraudit.",
+      "Tambahkan ?kiosk=true pada URL untuk membuka tampilan monitor Pos Security 3 kolom (mode read-only).",
     ],
-    tips: ["Area berarsir diagonal adalah buffer time pengaman agar tidak terjadi double booking."],
+    tips: [
+      "Area berarsir diagonal adalah buffer time pengaman agar tidak terjadi double booking.",
+      "Blok berlabel TERKUNCI sudah dikonfirmasi supir; blok BANDING menandakan supir mengajukan banding (tinjau di /drivers/schedule?tab=appeals).",
+    ],
     relevantStatuses: ["AVAILABLE", "BOOKED", "IN_USE", "MAINTENANCE", "OVERDUE"],
   },
   "/map": {
@@ -980,15 +985,19 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/drivers/schedule": {
     pathPattern: "/drivers/schedule",
-    title: "Jadwal Supir & Penugasan Direksi",
+    title: "Kalender, Jadwal & Banding Supir",
     summary:
-      "Roster ketersediaan supir HRIS, agenda gabungan Pool + tugas Direksi, dan pembuatan tugas supir saja.",
+      "Timeline Supir, Kalender Bulanan interaktif, Agenda Tabel, antrean Banding Supir, dan Log Jadwal HRIS.",
     steps: [
-      "Pilih rentang tanggal/jam untuk melihat daftar supir yang tersedia tanpa bentrok.",
-      "Gunakan tab Agenda untuk memantau booking pool dan penugasan Non-Pool secara bersamaan.",
-      "Buka drawer Tugaskan Supir Saja untuk penugasan Direksi tanpa unit pool.",
+      "Pada Timeline Supir atau Kalender Bulanan, klik sel tanggal/jam aktif untuk menjadwalkan supir (tanggal lampau otomatis dikunci).",
+      "Drag blok/kartu jadwal untuk memindahkan tanggal/jam atau geser tepi kiri/kanan untuk ubah durasi (jadwal Terkunci tidak dapat digeser).",
+      "Buka tab Banding Supir (?tab=appeals) untuk menyetujui & mengalihkan supir pengganti atau menolak banding dengan alasan.",
+      "Gunakan drawer Tugaskan Supir Saja untuk penugasan Direksi tanpa unit pool.",
     ],
-    tips: ["Supir berstatus cuti/sakit/OFF di HRIS otomatis diblokir dari penugasan."],
+    tips: [
+      "Supir berstatus cuti/sakit/OFF di HRIS otomatis diblokir dari penugasan.",
+      "Badge Terjadwal · Terkunci muncul begitu supir menekan Konfirmasi Terima di aplikasi mobile.",
+    ],
     relevantStatuses: ["AVAILABLE", "BOOKED", "DUE_SOON"],
   },
   "/assets": {

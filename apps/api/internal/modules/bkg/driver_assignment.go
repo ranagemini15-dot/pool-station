@@ -599,6 +599,14 @@ func (s *Service) CreateDriverAssignment(ctx context.Context, req CreateDriverAs
 	if err != nil {
 		return nil, err
 	}
+	if created != nil {
+		s.emitEvent(meta.TenantID, "driver_assignment.created", map[string]any{
+			"assignment_id":   created.ID,
+			"assignment_code": created.AssignmentCode,
+			"driver_id":       created.DriverID,
+			"status":          created.Status,
+		})
+	}
 	return created, nil
 }
 
@@ -708,6 +716,14 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 	})
 	if err != nil {
 		return nil, err
+	}
+	if updated != nil {
+		s.emitEvent(meta.TenantID, "driver_assignment.status_updated", map[string]any{
+			"assignment_id":   updated.ID,
+			"assignment_code": updated.AssignmentCode,
+			"driver_id":       updated.DriverID,
+			"status":          updated.Status,
+		})
 	}
 	return updated, nil
 }
@@ -843,6 +859,15 @@ func (s *Service) RescheduleDriverAssignment(ctx context.Context, id uuid.UUID, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if updated != nil {
+		s.emitEvent(meta.TenantID, "driver_assignment.rescheduled", map[string]any{
+			"assignment_id":   updated.ID,
+			"assignment_code": updated.AssignmentCode,
+			"driver_id":       updated.DriverID,
+			"start_time":      updated.StartTime,
+			"end_time":        updated.EndTime,
+		})
 	}
 	return updated, nil
 }

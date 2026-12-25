@@ -1258,6 +1258,38 @@ paths:
         "409":
           $ref: "#/components/responses/ConflictError"
 
+  /driver-assignments/{id}/reschedule:
+    patch:
+      tags: [Bookings]
+      summary: Reschedule waktu atau pindah supir penugasan non-pool (validasi bentrok & HRIS)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_time, end_time]
+              properties:
+                start_time: { type: string, format: date-time }
+                end_time: { type: string, format: date-time }
+                driver_id: { type: string, format: uuid }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Penugasan supir berhasil dijadwal ulang
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
   /driver-assignments/{id}/status:
     patch:
       tags: [Bookings]
@@ -1651,6 +1683,45 @@ paths:
                 $ref: "#/components/schemas/ApiResponse"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /bookings/{id}/reschedule:
+    patch:
+      tags: [Bookings]
+      summary: Reschedule jadwal (start_time/end_time) dan opsional pindah kendaraan dari Board Interaktif
+      description: |
+        Mendukung drag-to-move dan drag-to-resize dari `/board` dan `/drivers/schedule`.
+        Validasi anti-bentrok 3 arah (Work Order, booking lain + buffer, jadwal/absensi supir HRIS).
+        Status `CHECKED_OUT` hanya dapat mengubah waktu kembali (`end_time`).
+        Booking yang sudah dikonfirmasi supir (`is_schedule_locked = true`) terlindungi dari pemindahan tanpa alasan override GA.
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_time, end_time]
+              properties:
+                start_time: { type: string, format: date-time }
+                end_time: { type: string, format: date-time }
+                vehicle_id: { type: string, format: uuid }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Jadwal booking berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "409":
@@ -2567,6 +2638,47 @@ paths:
       responses:
         "200": { description: Banding dicatat dan dikirim ke Admin GA }
         "409": { description: Penugasan sudah berjalan (On-Going) atau selesai }
+
+  /driver/appeals:
+    get:
+      tags: [Driver App]
+      summary: Daftar antrean & riwayat banding penolakan supir untuk Admin GA
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: status
+          in: query
+          schema: { type: string, enum: [ALL, APPEALED, APPEAL_APPROVED, APPEAL_REJECTED] }
+      responses:
+        "200": { description: Daftar banding supir beserta pending_count }
+
+  /driver/appeals/{kind}/{id}/review:
+    post:
+      tags: [Driver App]
+      summary: Proses keputusan banding supir oleh Admin GA / Super Admin (Setujui & Ganti Supir / Tolak)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - name: kind
+          in: path
+          required: true
+          schema: { type: string, enum: [pool, assignment] }
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+                replacement_driver_id: { type: string, format: uuid }
+                review_notes: { type: string }
+      responses:
+        "200": { description: Keputusan banding tersimpan & notifikasi dikirim ke supir }
+        "403": { description: Hanya ADMIN_GA / SUPER_ADMIN }
+        "409": { description: Supir pengganti bentrok jadwal atau status tugas sudah berjalan }
 
   /driver/schedule:
     get:

@@ -51,12 +51,18 @@ import {
 } from "lucide-react";
 import {
   getBookings,
+  getDriverAppeals,
   getGeofenceAlerts,
   getHealth,
   getIssues,
   getVehicleDocuments,
   getVehicles,
 } from "@/lib/api";
+import {
+  describeRealtimeEvent,
+  type RealtimeStatus,
+  startRealtimeStream,
+} from "@/lib/realtime";
 import { changeOwnPassword, RbacApiError } from "@/lib/rbac-api";
 import type { Permission } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
@@ -409,7 +415,19 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const [helpDrawerOpen, setHelpDrawerOpen] = React.useState(false);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
+  const [pendingAppealsCount, setPendingAppealsCount] = React.useState(0);
   const [criticalIssuesCount, setCriticalIssuesCount] = React.useState(0);
+  const [liveStatus, setLiveStatus] =
+    React.useState<RealtimeStatus>("connecting");
+  const [liveToast, setLiveToast] = React.useState<{
+    id: string;
+    title: string;
+    detail: string;
+    href: string;
+    tone: "info" | "success" | "warning";
+  } | null>(null);
+  const sseRefreshTimerRef = React.useRef<number | null>(null);
+  const liveToastTimerRef = React.useRef<number | null>(null);
   const [draftTenant, setDraftTenant] = React.useState(tenantId);
 
   const headerRightRef = React.useRef<HTMLDivElement>(null);
@@ -467,17 +485,34 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
   const loadAlerts = React.useCallback(async () => {
     try {
-      const [vehRes, bkgRes, issueRes, geoRes] = await Promise.all([
+      const [vehRes, bkgRes, issueRes, geoRes, appealRes] = await Promise.all([
         getVehicles({ limit: 50 }).catch(() => ({ items: [] })),
         getBookings({ status: "PENDING_APPROVAL", limit: 20 }).catch(() => ({ items: [] })),
         getIssues({ priority: "CRITICAL", status: "OPEN", limit: 10 }).catch(() => ({ items: [] })),
         getGeofenceAlerts().catch(() => []),
+        can("view:drivers")
+          ? getDriverAppeals("APPEALED").catch(() => ({
+              pending_count: 0,
+              total: 0,
+              items: [],
+            }))
+          : Promise.resolve({ pending_count: 0, total: 0, items: [] }),
       ]);
 
       setPendingApprovalsCount(bkgRes.items.length);
       setCriticalIssuesCount(issueRes.items.length);
+      setPendingAppealsCount(appealRes.pending_count ?? 0);
 
       const next: AlertItem[] = [];
+      if ((appealRes.pending_count ?? 0) > 0) {
+        next.push({
+          id: "pending-driver-appeals",
+          label: `${appealRes.pending_count} Banding Supir`,
+          detail: "Klik untuk meninjau & menunjuk supir pengganti.",
+          href: "/drivers/schedule?tab=appeals",
+          tone: "maintenance",
+        });
+      }
       for (const v of vehRes.items) {
         if (v.status === "OVERDUE") {
           next.push({
@@ -542,7 +577,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     } catch {
       // silent in header poll
     }
-  }, []);
+  }, [can]);
 
   React.useEffect(() => {
     if (isKiosk || !authReady) return;
@@ -561,6 +596,54 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     window.addEventListener("pool-station:data-refresh", onRefresh);
     return () => window.removeEventListener("pool-station:data-refresh", onRefresh);
   }, [isKiosk, isAuthenticated, loadAlerts, tenantId]);
+
+  // Tenant-scoped SSE Real-Time Stream (auto-refresh badge & halaman aktif tanpa flicker)
+  React.useEffect(() => {
+    if (isKiosk || !isAuthenticated) return;
+
+    const stopStream = startRealtimeStream({
+      onStatusChange: (st) => setLiveStatus(st),
+      onEvent: (ev) => {
+        window.dispatchEvent(
+          new CustomEvent("pool-station:realtime-event", { detail: ev })
+        );
+
+        const desc = describeRealtimeEvent(ev);
+        if (desc) {
+          if (liveToastTimerRef.current !== null) {
+            window.clearTimeout(liveToastTimerRef.current);
+          }
+          setLiveToast({ id: ev.id, ...desc });
+          liveToastTimerRef.current = window.setTimeout(() => {
+            setLiveToast(null);
+          }, 4500);
+        }
+
+        if (sseRefreshTimerRef.current !== null) {
+          window.clearTimeout(sseRefreshTimerRef.current);
+        }
+        sseRefreshTimerRef.current = window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("pool-station:data-refresh", {
+              detail: { silent: true, source: "sse", event: ev.event },
+            })
+          );
+        }, 350);
+      },
+    });
+
+    return () => {
+      stopStream();
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
+      if (liveToastTimerRef.current !== null) {
+        window.clearTimeout(liveToastTimerRef.current);
+        liveToastTimerRef.current = null;
+      }
+    };
+  }, [isKiosk, isAuthenticated, tenantId]);
 
   if (isKiosk) {
     return <div className="min-h-screen bg-background">{children}</div>;
@@ -615,6 +698,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
   const getItemBadgeCount = (href: string): number => {
     if (href === "/approvals") return pendingApprovalsCount;
+    if (href === "/drivers/schedule") return pendingAppealsCount;
     if (href === "/issues") return criticalIssuesCount;
     return 0;
   };
@@ -815,6 +899,35 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           </div>
 
           {/* Notification Bell with Coral Dot */}
+          <span
+            title={
+              liveStatus === "live"
+                ? "Sinkronisasi real-time aktif (SSE)"
+                : liveStatus === "reconnecting"
+                  ? "Menyambung ulang stream real-time..."
+                  : liveStatus === "connecting"
+                    ? "Menghubungkan real-time..."
+                    : "Stream real-time offline"
+            }
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2 py-1 text-[10px] font-semibold text-muted-foreground"
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                liveStatus === "live"
+                  ? "bg-status-available animate-pulse"
+                  : liveStatus === "reconnecting" || liveStatus === "connecting"
+                    ? "bg-status-due-soon"
+                    : "bg-muted-foreground"
+              )}
+            />
+            {liveStatus === "live"
+              ? "Live"
+              : liveStatus === "offline"
+                ? "Offline"
+                : "Sync"}
+          </span>
+
           <div className="relative">
             <button
               type="button"
@@ -1506,6 +1619,47 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           </div>
         </form>
       </DrawerModal>
+
+      {/* Live Real-Time Toast Notification */}
+      {liveToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 w-80 overflow-hidden rounded-xl border border-border bg-card shadow-card-overlap"
+        >
+          <div className="flex items-start gap-2.5 p-3">
+            <span
+              className={cn(
+                "mt-1 h-2.5 w-2.5 shrink-0 rounded-full",
+                liveToast.tone === "warning"
+                  ? "bg-status-maintenance"
+                  : liveToast.tone === "success"
+                    ? "bg-status-available"
+                    : "bg-primary"
+              )}
+            />
+            <Link
+              href={liveToast.href}
+              onClick={() => setLiveToast(null)}
+              className="min-w-0 flex-1"
+            >
+              <p className="text-xs font-semibold text-foreground">
+                {liveToast.title}
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                {liveToast.detail}
+              </p>
+            </Link>
+            <button
+              type="button"
+              aria-label="Tutup notifikasi"
+              onClick={() => setLiveToast(null)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

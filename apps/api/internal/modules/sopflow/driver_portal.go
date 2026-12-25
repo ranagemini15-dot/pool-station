@@ -471,6 +471,11 @@ func (h *Handler) AcknowledgeDriverTask(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	h.publishEvent(tenantID, "driver.task_confirmed", map[string]any{
+		"task_kind": taskKind,
+		"task_id":   taskID,
+		"task_code": taskCode,
+	})
 	writeOK(w, http.StatusOK, "Penugasan berhasil dikonfirmasi. Selamat bertugas!", map[string]any{
 		"task_kind":    taskKind,
 		"task_id":      taskID,
@@ -609,6 +614,12 @@ func (h *Handler) AppealDriverTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.publishEvent(tenantID, "driver.appeal_created", map[string]any{
+		"task_kind":       taskKind,
+		"task_id":         taskID,
+		"task_code":       taskCode,
+		"appeal_category": cat,
+	})
 	writeOK(w, http.StatusOK, "Banding penolakan penugasan berhasil diajukan ke Admin GA.", map[string]any{
 		"task_kind":       taskKind,
 		"task_id":         taskID,

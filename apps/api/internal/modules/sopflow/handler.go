@@ -35,10 +35,22 @@ type Handler struct {
 	pool           *pgxpool.Pool
 	reportImageDir string
 	notifier       AlertNotifier
+	eventPublisher func(tenantID uuid.UUID, eventName string, payload map[string]any)
 }
 
 func (h *Handler) SetNotifier(n AlertNotifier) {
 	h.notifier = n
+}
+
+func (h *Handler) SetEventPublisher(fn func(tenantID uuid.UUID, eventName string, payload map[string]any)) {
+	h.eventPublisher = fn
+}
+
+func (h *Handler) publishEvent(tenantID uuid.UUID, eventName string, payload map[string]any) {
+	if h.eventPublisher == nil || tenantID == uuid.Nil || eventName == "" {
+		return
+	}
+	h.eventPublisher(tenantID, eventName, payload)
 }
 
 func NewHandler(pool *pgxpool.Pool) *Handler {
@@ -1636,6 +1648,11 @@ WHERE tenant_id = $1 AND id = $2
 		return
 	}
 
+	h.publishEvent(tenantID, "handover.pre_checkout", map[string]any{
+		"booking_id":   result.BookingID,
+		"booking_code": result.BookingCode,
+		"plate_number": result.PlateNumber,
+	})
 	writeOK(w, http.StatusOK, "Cek kondisi awal tersimpan. QR Gate Pass siap dipindai di Pos Security.", result)
 }
 
@@ -1750,6 +1767,11 @@ updated_at = NOW()
 		return
 	}
 
+	h.publishEvent(tenantID, "handover.checked_out", map[string]any{
+		"booking_id":   result.BookingID,
+		"booking_code": result.BookingCode,
+		"plate_number": result.PlateNumber,
+	})
 	writeOK(w, http.StatusOK, "Check-Out gerbang & serah kunci berhasil dikonfirmasi. Kendaraan resmi keluar pool.", result)
 }
 
@@ -1837,6 +1859,11 @@ updated_at = NOW()
 		return
 	}
 
+	h.publishEvent(tenantID, "handover.returned_at_gate", map[string]any{
+		"booking_id":   result.BookingID,
+		"booking_code": result.BookingCode,
+		"plate_number": result.PlateNumber,
+	})
 	writeOK(w, http.StatusOK, "Mobil tercatat masuk gerbang pool (GPS supir otomatis berhenti). Arahkan pengemudi isi inspeksi akhir di parkiran lalu serahkan kunci ke Pos Security.", result)
 }
 
@@ -1950,6 +1977,11 @@ updated_at = NOW()
 		return
 	}
 
+	h.publishEvent(tenantID, "handover.post_checkin", map[string]any{
+		"booking_id":   result.BookingID,
+		"booking_code": result.BookingCode,
+		"plate_number": result.PlateNumber,
+	})
 	writeOK(w, http.StatusOK, "Inspeksi akhir di parkiran tersimpan. Silakan serahkan Kunci, STNK & Kartu E-Toll ke Pos Security.", result)
 }
 
@@ -2058,6 +2090,11 @@ updated_at = NOW()
 		return
 	}
 
+	h.publishEvent(tenantID, "handover.completed", map[string]any{
+		"booking_id":   result.BookingID,
+		"booking_code": result.BookingCode,
+		"plate_number": result.PlateNumber,
+	})
 	writeOK(w, http.StatusOK, "Kunci, STNK & E-Toll diterima di Pos Security. Peminjaman selesai (COMPLETED) dan unit kembali AVAILABLE.", result)
 }
 

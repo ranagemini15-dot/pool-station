@@ -207,6 +207,7 @@ function BoardContent() {
   } | null>(null);
   const [savingReschedule, setSavingReschedule] = React.useState(false);
   const suppressNextClickRef = React.useRef(false);
+  const pendingRefreshRef = React.useRef(false);
   const dragStateRef = React.useRef(dragState);
   dragStateRef.current = dragState;
 
@@ -306,9 +307,11 @@ function BoardContent() {
     [viewMode, selectedDate]
   );
 
-  const loadBoard = React.useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
+  const loadBoard = React.useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const [
         vehRes,
@@ -366,19 +369,28 @@ function BoardContent() {
         }).format(new Date())
       );
     } catch (err) {
-      setErrorMsg(
-        err instanceof ApiClientError
-          ? err.message
-          : "Gagal memuat data Pool Station Board."
-      );
+      if (!silent) {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? err.message
+            : "Gagal memuat data Pool Station Board."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [boardWindow.start, boardWindow.end]);
 
   React.useEffect(() => {
-    loadBoard();
-    const onRefresh = () => loadBoard();
+    loadBoard(false);
+    const onRefresh = (ev: Event) => {
+      if (dragStateRef.current?.hasMoved) {
+        pendingRefreshRef.current = true;
+        return;
+      }
+      const detail = (ev as CustomEvent<{ silent?: boolean }>).detail;
+      void loadBoard(Boolean(detail?.silent));
+    };
     window.addEventListener("pool-station:data-refresh", onRefresh);
     return () =>
       window.removeEventListener("pool-station:data-refresh", onRefresh);
@@ -387,7 +399,7 @@ function BoardContent() {
   React.useEffect(() => {
     if (!isKiosk) return;
     const timer = window.setInterval(() => {
-      loadBoard();
+      void loadBoard(true);
     }, 30000);
     return () => window.clearInterval(timer);
   }, [isKiosk, loadBoard]);
@@ -458,13 +470,23 @@ function BoardContent() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setDragState(null);
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          void loadBoard(true);
+        }
       }
     };
 
     const handleUp = async () => {
       const curr = dragStateRef.current;
       setDragState(null);
-      if (!curr || !curr.hasMoved) return;
+      if (!curr || !curr.hasMoved) {
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          void loadBoard(true);
+        }
+        return;
+      }
 
       suppressNextClickRef.current = true;
       window.setTimeout(() => {
@@ -476,7 +498,13 @@ function BoardContent() {
           60_000 ||
         Math.abs(curr.previewEnd.getTime() - curr.origEnd.getTime()) >= 60_000;
       const vehChanged = curr.targetVehicleId !== curr.origVehicleId;
-      if (!timeChanged && !vehChanged) return;
+      if (!timeChanged && !vehChanged) {
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          void loadBoard(true);
+        }
+        return;
+      }
 
       setSavingReschedule(true);
       setErrorMsg(null);
@@ -921,7 +949,7 @@ function BoardContent() {
             <Button
               variant="outline"
               className="h-10"
-              onClick={loadBoard}
+              onClick={() => void loadBoard()}
               disabled={loading}
             >
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />

@@ -171,41 +171,41 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
           ),
           MobileSopStep(
             step: 2,
-            title: 'Terima atau Banding',
+            title: 'Terima (Terjadwalkan) atau Banding',
             detail:
-                'Ketuk Konfirmasi Terima jika siap jalan, atau Banding (minimal 5 karakter alasan) bila sakit/bentrok.',
+                'Ketuk Konfirmasi Terima agar tugas masuk jadwal & berstatus TERJADWALKAN (terkunci di web Admin GA). Tombol Mulai Tugas aktif saat Hari-H tanggal jadwal tiba. Jika sakit/bentrok, pilih Banding (min. 5 karakter alasan) untuk ditinjau Admin GA.',
           ),
         ],
       ),
       MobileSopGuide(
         id: 'm-drv-5step',
         title: '5 Tahap Perjalanan Pool',
-        summary: 'Alur lengkap sejak Pre-Check-Out hingga serah kunci.',
+        summary: 'Dari Terjadwalkan, Ceklist & QR, Timer Persisten, hingga Check-In.',
         steps: [
           MobileSopStep(
             step: 1,
-            title: 'Persiapan (Pre-Check-Out)',
+            title: 'Mulai Tugas di Hari-H (Ceklist Kesiapan)',
             detail:
-                'Terbuka sesuai Grace Time (default 60 menit sebelum berangkat). Isi KM awal, BBM, saldo E-Toll, checklist, dan wajib 4 foto kamera langsung.',
+                'Pada tanggal jadwal, ketuk Mulai Tugas. Isi KM awal, saldo E-Toll, BBM, checklist kesiapan kendaraan, dan 4 foto kamera langsung. Setelah selesai, QR Gate Pass langsung terbuka otomatis.',
           ),
           MobileSopStep(
             step: 2,
-            title: 'Pos Keluar',
+            title: 'Pos Keluar (Scan Security)',
             detail:
-                'Tunjukkan QR Gate Pass ke Pos Security untuk menerima kunci fisik, STNK, dan kartu E-Toll.',
+                'Tunjukkan QR Gate Pass ke Pos Security untuk di-scan & menerima kunci fisik, STNK, serta kartu E-Toll.',
           ),
           MobileSopStep(
             step: 3,
-            title: 'Jalan (GPS Watchdog 10 Menit)',
+            title: 'Jalan (Timer Persisten & GPS Watchdog)',
             detail:
-                'GPS Foreground aktif otomatis saat CHECKED_OUT. Offline queue menyimpan hingga 300 titik koordinat.',
+                'Timer perjalanan (HH:MM:SS / X hari HH:MM:SS) & GPS Foreground aktif otomatis. Meski aplikasi ditutup berjam-jam atau berhari-hari, status & timer tetap berjalan saat app dibuka kembali. Offline queue menyimpan hingga 300 titik GPS.',
             tip: 'GPS mati ≥ 10 menit tanpa backfill tercatat pada kepatuhan 90 hari (ajukan Klarifikasi di banner tab Tugas).',
           ),
           MobileSopStep(
             step: 4,
-            title: 'Pos Masuk (QR Mobil)',
+            title: 'Pos Masuk (Check-In & Timer Berhenti)',
             detail:
-                'Security memindai stiker QR permanen mobil (RETURNED_AT_GATE) sehingga GPS berhenti otomatis.',
+                'Security memindai stiker QR permanen mobil (RETURNED_AT_GATE) sehingga timer perjalanan & GPS berhenti otomatis.',
           ),
           MobileSopStep(
             step: 5,

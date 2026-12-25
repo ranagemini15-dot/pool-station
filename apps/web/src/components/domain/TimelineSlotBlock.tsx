@@ -79,7 +79,7 @@ interface TimelineSlotBlockProps {
   onHoverEnd?: () => void;
 }
 
-export function TimelineSlotBlock({
+export const TimelineSlotBlock = React.memo(function TimelineSlotBlock({
   slot,
   viewMode,
   laneTopPx,
@@ -304,7 +304,7 @@ export function TimelineSlotBlock({
       )}
     </div>
   );
-}
+});
 
 interface WorkOrderTimelineBlockProps {
   slot: PositionedSlot<WorkOrder>;
