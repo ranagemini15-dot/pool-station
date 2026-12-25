@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -381,10 +382,45 @@ class _SecurityQrVerifyCardState extends ConsumerState<SecurityQrVerifyCard> {
                         value:
                             res.destination.isNotEmpty ? res.destination : '-',
                       ),
-                      _InfoLine(
+                                            _InfoLine(
                         label: 'Est. Kembali',
                         value: _formatEnd(res.plannedEndTime),
                       ),
+                      if (res.valid && res.bookingId.isNotEmpty) ...[
+                        const SizedBox(height: AppTokens.s2),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () => context.push(
+                                '/bookings/${res.bookingId}/document?type=GATE_PASS',
+                              ),
+                              icon: const Icon(
+                                Icons.picture_as_pdf_rounded,
+                                size: 15,
+                              ),
+                              label: const Text(
+                                'Gate Pass PDF',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => context.push(
+                                '/bookings/${res.bookingId}/document?type=SURAT_JALAN',
+                              ),
+                              icon: const Icon(
+                                Icons.description_outlined,
+                                size: 15,
+                              ),
+                              label: const Text(
+                                'Surat Jalan PDF',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                     if (res.valid && res.driverMode == 'EXTERNAL_DRIVER') ...[
                       const SizedBox(height: AppTokens.s2),

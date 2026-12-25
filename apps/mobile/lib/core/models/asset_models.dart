@@ -1,3 +1,57 @@
+typedef AssetJsonMap = Map<String, dynamic>;
+
+AssetJsonMap _asJsonMap(dynamic v) {
+  if (v is AssetJsonMap) return v;
+  return const <String, dynamic>{};
+}
+
+List<AssetJsonMap> _asJsonList(dynamic v) {
+  final out = <AssetJsonMap>[];
+  if (v is List<dynamic>) {
+    for (final item in v) {
+      if (item is AssetJsonMap) out.add(item);
+    }
+  }
+  return out;
+}
+
+String _str(dynamic v, [String fallback = '']) {
+  final s = (v ?? '').toString().trim();
+  return s.isEmpty ? fallback : s;
+}
+
+String? _optStr(dynamic v) {
+  if (v == null) return null;
+  final s = v.toString().trim();
+  return s.isEmpty ? null : s;
+}
+
+int _intVal(dynamic v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse((v ?? '').toString()) ?? 0;
+}
+
+int? _optInt(dynamic v) {
+  if (v == null) return null;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(v.toString());
+}
+
+double _doubleVal(dynamic v) {
+  if (v is double) return v;
+  if (v is num) return v.toDouble();
+  return double.tryParse((v ?? '').toString()) ?? 0;
+}
+
+DateTime? _dateVal(dynamic v) {
+  if (v is String && v.trim().isNotEmpty) {
+    return DateTime.tryParse(v.trim());
+  }
+  return null;
+}
+
 class AssetModel {
   const AssetModel({
     required this.id,
@@ -7,18 +61,17 @@ class AssetModel {
     required this.assetClass,
     required this.operationalStatus,
     required this.conditionStatus,
-    required this.acquisitionCost,
-    required this.bookValue,
-    required this.monthlyDepreciation,
-    required this.isActive,
     this.poolId,
     this.locationNote,
-    this.custodianUserId,
     this.vehicleId,
     this.erpAssOid,
     this.erpAssId,
+    this.acquisitionCost = 0,
+    this.bookValue = 0,
+    this.monthlyDepreciation = 0,
     this.lastOpnameAt,
     this.notes,
+    this.isActive = true,
   });
 
   final String id;
@@ -28,44 +81,43 @@ class AssetModel {
   final String assetClass;
   final String operationalStatus;
   final String conditionStatus;
-  final double acquisitionCost;
-  final double bookValue;
-  final double monthlyDepreciation;
-  final bool isActive;
   final String? poolId;
   final String? locationNote;
-  final String? custodianUserId;
   final String? vehicleId;
   final String? erpAssOid;
   final int? erpAssId;
+  final double acquisitionCost;
+  final double bookValue;
+  final double monthlyDepreciation;
   final DateTime? lastOpnameAt;
   final String? notes;
+  final bool isActive;
 
-  bool get isLinkedToErp =>
+  bool get isErpLinked =>
       (erpAssOid != null && erpAssOid!.isNotEmpty) || erpAssId != null;
 
-  factory AssetModel.fromJson(Map<String, dynamic> json) => AssetModel(
-        id: (json['id'] as String?) ?? '',
-        assetCode: (json['asset_code'] as String?) ?? '',
-        qrCode: (json['qr_code'] as String?) ?? '',
-        name: (json['name'] as String?) ?? '',
-        assetClass: (json['asset_class'] as String?) ?? 'EQUIPMENT',
-        operationalStatus: (json['operational_status'] as String?) ?? 'ACTIVE',
-        conditionStatus: (json['condition_status'] as String?) ?? 'GOOD',
-        acquisitionCost: (json['acquisition_cost'] as num?)?.toDouble() ?? 0,
-        bookValue: (json['book_value'] as num?)?.toDouble() ?? 0,
-        monthlyDepreciation:
-            (json['monthly_depreciation'] as num?)?.toDouble() ?? 0,
-        isActive: (json['is_active'] as bool?) ?? true,
-        poolId: json['pool_id'] as String?,
-        locationNote: json['location_note'] as String?,
-        custodianUserId: json['custodian_user_id'] as String?,
-        vehicleId: json['vehicle_id'] as String?,
-        erpAssOid: json['erp_ass_oid'] as String?,
-        erpAssId: (json['erp_ass_id'] as num?)?.toInt(),
-        lastOpnameAt: _parseNullableDate(json['last_opname_at']),
-        notes: json['notes'] as String?,
-      );
+  factory AssetModel.fromJson(AssetJsonMap json) {
+    return AssetModel(
+      id: _str(json['id']),
+      assetCode: _str(json['asset_code']),
+      qrCode: _str(json['qr_code']),
+      name: _str(json['name'], '-'),
+      assetClass: _str(json['asset_class'], 'EQUIPMENT'),
+      operationalStatus: _str(json['operational_status'], 'ACTIVE'),
+      conditionStatus: _str(json['condition_status'], 'GOOD'),
+      poolId: _optStr(json['pool_id']),
+      locationNote: _optStr(json['location_note']),
+      vehicleId: _optStr(json['vehicle_id']),
+      erpAssOid: _optStr(json['erp_ass_oid']),
+      erpAssId: _optInt(json['erp_ass_id']),
+      acquisitionCost: _doubleVal(json['acquisition_cost']),
+      bookValue: _doubleVal(json['book_value']),
+      monthlyDepreciation: _doubleVal(json['monthly_depreciation']),
+      lastOpnameAt: _dateVal(json['last_opname_at']),
+      notes: _optStr(json['notes']),
+      isActive: json['is_active'] != false,
+    );
+  }
 }
 
 class OpnameSessionModel {
@@ -74,34 +126,37 @@ class OpnameSessionModel {
     required this.sessionCode,
     required this.title,
     required this.status,
-    required this.startedAt,
     this.poolId,
-    this.completedAt,
     this.notes,
+    this.createdAt,
+    this.completedAt,
   });
 
   final String id;
   final String sessionCode;
   final String title;
   final String status;
-  final DateTime startedAt;
   final String? poolId;
-  final DateTime? completedAt;
   final String? notes;
+  final DateTime? createdAt;
+  final DateTime? completedAt;
 
-  bool get isOpenForScan => status == 'OPEN' || status == 'IN_PROGRESS';
+  bool get isClosed =>
+      status.toUpperCase() == 'COMPLETED' ||
+      status.toUpperCase() == 'CANCELLED';
 
-  factory OpnameSessionModel.fromJson(Map<String, dynamic> json) =>
-      OpnameSessionModel(
-        id: (json['id'] as String?) ?? '',
-        sessionCode: (json['session_code'] as String?) ?? '',
-        title: (json['title'] as String?) ?? '',
-        status: (json['status'] as String?) ?? 'OPEN',
-        startedAt: _parseNullableDate(json['started_at']) ?? DateTime.now(),
-        poolId: json['pool_id'] as String?,
-        completedAt: _parseNullableDate(json['completed_at']),
-        notes: json['notes'] as String?,
-      );
+  factory OpnameSessionModel.fromJson(AssetJsonMap json) {
+    return OpnameSessionModel(
+      id: _str(json['id']),
+      sessionCode: _str(json['session_code']),
+      title: _str(json['title'], 'Sesi Opname'),
+      status: _str(json['status'], 'OPEN'),
+      poolId: _optStr(json['pool_id']),
+      notes: _optStr(json['notes']),
+      createdAt: _dateVal(json['created_at']),
+      completedAt: _dateVal(json['completed_at']),
+    );
+  }
 }
 
 class OpnameScanModel {
@@ -112,12 +167,11 @@ class OpnameScanModel {
     required this.assetCode,
     required this.assetName,
     required this.assetClass,
-    required this.scannedAt,
     required this.foundStatus,
     required this.conditionStatus,
     required this.recommendedErpAction,
-    this.actualPoolId,
     this.notes,
+    this.scannedAt,
   });
 
   final String id;
@@ -126,31 +180,27 @@ class OpnameScanModel {
   final String assetCode;
   final String assetName;
   final String assetClass;
-  final DateTime scannedAt;
   final String foundStatus;
   final String conditionStatus;
   final String recommendedErpAction;
-  final String? actualPoolId;
   final String? notes;
+  final DateTime? scannedAt;
 
-  bool get isException => foundStatus != 'MATCH';
-
-  factory OpnameScanModel.fromJson(Map<String, dynamic> json) =>
-      OpnameScanModel(
-        id: (json['id'] as String?) ?? '',
-        sessionId: (json['session_id'] as String?) ?? '',
-        assetId: (json['asset_id'] as String?) ?? '',
-        assetCode: (json['asset_code'] as String?) ?? '',
-        assetName: (json['asset_name'] as String?) ?? '',
-        assetClass: (json['asset_class'] as String?) ?? '',
-        scannedAt: _parseNullableDate(json['scanned_at']) ?? DateTime.now(),
-        foundStatus: (json['found_status'] as String?) ?? 'MATCH',
-        conditionStatus: (json['condition_status'] as String?) ?? 'GOOD',
-        recommendedErpAction:
-            (json['recommended_erp_action'] as String?) ?? 'NONE',
-        actualPoolId: json['actual_pool_id'] as String?,
-        notes: json['notes'] as String?,
-      );
+  factory OpnameScanModel.fromJson(AssetJsonMap json) {
+    return OpnameScanModel(
+      id: _str(json['id']),
+      sessionId: _str(json['session_id']),
+      assetId: _str(json['asset_id']),
+      assetCode: _str(json['asset_code']),
+      assetName: _str(json['asset_name'], '-'),
+      assetClass: _str(json['asset_class']),
+      foundStatus: _str(json['found_status'], 'MATCH'),
+      conditionStatus: _str(json['condition_status'], 'GOOD'),
+      recommendedErpAction: _str(json['recommended_erp_action'], 'NONE'),
+      notes: _optStr(json['notes']),
+      scannedAt: _dateVal(json['scanned_at']) ?? _dateVal(json['created_at']),
+    );
+  }
 }
 
 class OpnameSessionDetailModel {
@@ -168,27 +218,15 @@ class OpnameSessionDetailModel {
   final int matchedCount;
   final int exceptionCount;
 
-  factory OpnameSessionDetailModel.fromJson(Map<String, dynamic> json) {
-    final rawSession = json['session'];
-    final sessionMap =
-        rawSession is Map<String, dynamic> ? rawSession : <String, dynamic>{};
-
-    final rawScans = json['scans'];
-    final scans = <OpnameScanModel>[];
-    if (rawScans is List<dynamic>) {
-      for (final item in rawScans) {
-        if (item is Map<String, dynamic>) {
-          scans.add(OpnameScanModel.fromJson(item));
-        }
-      }
-    }
-
+  factory OpnameSessionDetailModel.fromJson(AssetJsonMap json) {
+    final scans =
+        _asJsonList(json['scans']).map(OpnameScanModel.fromJson).toList();
     return OpnameSessionDetailModel(
-      session: OpnameSessionModel.fromJson(sessionMap),
+      session: OpnameSessionModel.fromJson(_asJsonMap(json['session'])),
       scans: scans,
-      totalScanned: (json['total_scanned'] as num?)?.toInt() ?? scans.length,
-      matchedCount: (json['matched_count'] as num?)?.toInt() ?? 0,
-      exceptionCount: (json['exception_count'] as num?)?.toInt() ?? 0,
+      totalScanned: _intVal(json['total_scanned']),
+      matchedCount: _intVal(json['matched_count']),
+      exceptionCount: _intVal(json['exception_count']),
     );
   }
 }
@@ -199,8 +237,7 @@ class RecordOpnameScanPayload {
     this.qrCode,
     required this.foundStatus,
     required this.conditionStatus,
-    this.actualPoolId,
-    this.recommendedErpAction,
+    required this.recommendedErpAction,
     this.autoQueueErpOutbox = false,
     this.notes,
   });
@@ -209,63 +246,21 @@ class RecordOpnameScanPayload {
   final String? qrCode;
   final String foundStatus;
   final String conditionStatus;
-  final String? actualPoolId;
-  final String? recommendedErpAction;
+  final String recommendedErpAction;
   final bool autoQueueErpOutbox;
   final String? notes;
 
-  Map<String, dynamic> toJson() {
-    final map = <String, dynamic>{
+  AssetJsonMap toJson() {
+    return <String, dynamic>{
+      if (assetId != null && assetId!.trim().isNotEmpty)
+        'asset_id': assetId!.trim(),
+      if (qrCode != null && qrCode!.trim().isNotEmpty)
+        'qr_code': qrCode!.trim(),
       'found_status': foundStatus,
       'condition_status': conditionStatus,
+      'recommended_erp_action': recommendedErpAction,
       'auto_queue_erp_outbox': autoQueueErpOutbox,
+      if (notes != null && notes!.trim().isNotEmpty) 'notes': notes!.trim(),
     };
-    if (assetId != null && assetId!.trim().isNotEmpty) {
-      map['asset_id'] = assetId!.trim();
-    }
-    if (qrCode != null && qrCode!.trim().isNotEmpty) {
-      map['qr_code'] = qrCode!.trim();
-    }
-    if (actualPoolId != null && actualPoolId!.trim().isNotEmpty) {
-      map['actual_pool_id'] = actualPoolId!.trim();
-    }
-    if (recommendedErpAction != null &&
-        recommendedErpAction!.trim().isNotEmpty) {
-      map['recommended_erp_action'] = recommendedErpAction!.trim();
-    }
-    if (notes != null && notes!.trim().isNotEmpty) {
-      map['notes'] = notes!.trim();
-    }
-    return map;
   }
-}
-
-DateTime? _parseNullableDate(dynamic raw) {
-  if (raw == null) return null;
-  if (raw is String && raw.trim().isNotEmpty) {
-    return DateTime.tryParse(raw.trim())?.toLocal();
-  }
-  return null;
-}
-
-String formatAssetDateTime(DateTime? dt) {
-  if (dt == null) return '-';
-  final local = dt.toLocal();
-  String pad(int n) => n.toString().padLeft(2, '0');
-  return '${pad(local.day)}/${pad(local.month)}/${local.year} ${pad(local.hour)}:${pad(local.minute)}';
-}
-
-String formatAssetIdr(double amount) {
-  final rounded = amount.round();
-  final neg = rounded < 0;
-  final digits = rounded.abs().toString();
-  final buf = StringBuffer();
-  for (var i = 0; i < digits.length; i++) {
-    final rem = digits.length - i;
-    buf.write(digits[i]);
-    if (rem > 1 && rem % 3 == 1) {
-      buf.write('.');
-    }
-  }
-  return '${neg ? "-" : ""}Rp ${buf.toString()}';
 }

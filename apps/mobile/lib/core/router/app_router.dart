@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/approval/approval_screen.dart';
+import '../../features/booking/booking_document_screen.dart';
 import '../../features/booking/booking_form_screen.dart';
 import '../../features/booking/vehicles_screen.dart';
 import '../../features/driver/driver_tasks_screen.dart';
@@ -217,6 +218,21 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(
+        path: '/bookings/:id/document',
+        builder: (_, state) => _PermissionGuard(
+          anyPermissions: const [
+            'booking:view',
+            'handover:view',
+            'handover:execute',
+            'driver:view',
+          ],
+          standaloneScaffold: true,
+          child: BookingDocumentScreen(
+            bookingId: state.pathParameters['id'] ?? '',
+            initialDocType: state.uri.queryParameters['type'] ?? 'SURAT_JALAN',
+          ),
+        ),
+      ),      GoRoute(
         path: '/booking/new',
         builder: (_, state) => _PermissionGuard(
           anyPermissions: const ['booking:create'],

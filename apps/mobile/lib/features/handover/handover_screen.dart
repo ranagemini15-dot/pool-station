@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/document_verify_model.dart';
@@ -433,11 +434,49 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                                 ),
                               )
                               .toList(),
-                          onChanged: (val) {
+                                                    onChanged: (val) {
                             setState(() => _selectedBookingId = val);
                             _syncSelectedVehicleAndTemplates();
                           },
                         ),
+                        if (safeBookingId != null) ...[
+                          const SizedBox(height: AppTokens.s2),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => context.push(
+                                    '/bookings/$safeBookingId/document?type=SURAT_JALAN',
+                                  ),
+                                  icon: const Icon(
+                                    Icons.description_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Surat Jalan PDF',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: AppTokens.s2),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => context.push(
+                                    '/bookings/$safeBookingId/document?type=GATE_PASS',
+                                  ),
+                                  icon: const Icon(
+                                    Icons.qr_code_2_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Gate Pass PDF',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: AppTokens.s3),
                         Row(
                           children: [

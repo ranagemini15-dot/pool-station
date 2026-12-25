@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/asset_models.dart';
 import '../models/document_verify_model.dart';
+import '../models/booking_print_payload_model.dart';
 import '../models/models.dart';
 import '../models/rbac_models.dart';
 import 'api_error.dart';
@@ -159,6 +160,20 @@ class PoolStationApi {
         queryParameters: {'qr_token': qrToken.trim()},
       );
       return DocumentVerifyModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+  Future<BookingPrintPayloadModel> getBookingDocumentPayload(
+    String bookingId, {
+    String type = 'SURAT_JALAN',
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/bookings/$bookingId/documents/payload',
+        queryParameters: {'type': type.trim().toUpperCase()},
+      );
+      return BookingPrintPayloadModel.fromJson(_dataMap(res.data));
     } on DioException catch (e) {
       throw _unwrapError(e);
     }
