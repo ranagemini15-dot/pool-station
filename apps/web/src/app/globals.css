@@ -114,3 +114,34 @@
 ::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--text-subtle));
 }
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-thermal-80mm {
+    width: 78mm !important;
+    max-width: 78mm !important;
+    margin: 0 auto !important;
+    font-size: 11px !important;
+  }
+}

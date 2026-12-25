@@ -1,6 +1,7 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/document_verify_model.dart';
 import '../../core/models/models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
@@ -9,6 +10,7 @@ import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_confirm_dialog.dart';
 import '../../shared/widgets/checklist_item_tile.dart';
 import '../../shared/widgets/qr_scanner_sheet.dart';
+import 'widgets/security_qr_verify_card.dart';
 
 class HandoverScreen extends ConsumerStatefulWidget {
   const HandoverScreen({super.key, this.initialBookingId});
@@ -58,7 +60,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({String? preferredBookingId}) async {
     setState(() {
       _loading = true;
       _errorMsg = null;
@@ -72,11 +74,12 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       final vehicles = await vehFuture;
 
       // Auto-switch to CHECK_IN when deep-linked to a CHECKED_OUT booking
+      final targetId = preferredBookingId ?? widget.initialBookingId;
       if (!_initialResolved &&
-          widget.initialBookingId != null &&
-          !bookings.any((b) => b.id == widget.initialBookingId)) {
+          targetId != null &&
+          !bookings.any((b) => b.id == targetId)) {
         final checkedOutList = await api.getBookings(status: 'CHECKED_OUT');
-        if (checkedOutList.any((b) => b.id == widget.initialBookingId)) {
+        if (checkedOutList.any((b) => b.id == targetId)) {
           _mode = 'CHECK_IN';
           targetStatus = 'CHECKED_OUT';
           bookings = checkedOutList;
@@ -85,7 +88,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       _initialResolved = true;
 
       if (!mounted) return;
-      String? selectedId = widget.initialBookingId;
+      String? selectedId = preferredBookingId ?? _selectedBookingId ?? widget.initialBookingId;
       if (selectedId == null || !bookings.any((b) => b.id == selectedId)) {
         selectedId = bookings.firstOrNull?.id;
       }
@@ -102,6 +105,36 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _handleSecurityQrVerified(DocumentVerifyModel res) async {
+    if (!res.valid || res.bookingId.isEmpty) return;
+
+    final nextMode =
+        res.status.toUpperCase() == 'CHECKED_OUT' ? 'CHECK_IN' : 'CHECK_OUT';
+    final alreadyLoaded =
+        _mode == nextMode && _bookings.any((b) => b.id == res.bookingId);
+
+    if (alreadyLoaded) {
+      setState(() => _selectedBookingId = res.bookingId);
+      await _syncSelectedVehicleAndTemplates();
+    } else {
+      setState(() {
+        _mode = nextMode;
+        _selectedBookingId = res.bookingId;
+      });
+      await _loadData(preferredBookingId: res.bookingId);
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppTokens.primary,
+        content: Text(
+          'Form $nextMode disinkronkan ke ${res.plateNumber.isNotEmpty ? res.plateNumber : res.bookingCode}.',
+        ),
+      ),
+    );
   }
 
   VehicleModel? get _selectedVehicle {
@@ -231,7 +264,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
 
     return RefreshIndicator(
       color: AppTokens.primary,
-      onRefresh: _loadData,
+      onRefresh: () => _loadData(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
@@ -293,6 +326,11 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Panel Verifikasi QR Cetakan khusus Pos Security / Admin GA
+                SecurityQrVerifyCard(
+                  onVerifiedBooking: _handleSecurityQrVerified,
+                ),
+
                 if (_offlineQueueCount > 0)
                   Container(
                     padding: const EdgeInsets.all(AppTokens.s3),
@@ -553,7 +591,6 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                   ),
                   const SizedBox(height: AppTokens.s4),
 
-                  // MedServ Checklist Card (uses x / check quick-toggle tiles)
                   Row(
                     children: [
                       const Expanded(

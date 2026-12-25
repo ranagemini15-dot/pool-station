@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/asset_models.dart';
+import '../models/document_verify_model.dart';
 import '../models/models.dart';
 import '../models/rbac_models.dart';
 import 'api_error.dart';
@@ -151,6 +152,17 @@ class PoolStationApi {
     }
   }
 
+  Future<DocumentVerifyModel> verifyBookingDocumentQr(String qrToken) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/bookings/documents/verify',
+        queryParameters: {'qr_token': qrToken.trim()},
+      );
+      return DocumentVerifyModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
   Future<void> checkOut({
     required String bookingId,
     required HandoverPayload payload,

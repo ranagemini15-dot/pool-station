@@ -11,8 +11,9 @@ import {
   getInspectionTemplates,
   getVehicles,
 } from "@/lib/api";
+import type { DocumentVerifyResult } from "@/lib/bookingDocumentsApi";
 import type { Booking, FleetCard, InspectionTemplate, Vehicle } from "@/lib/types";
-import { formatDateTimeID } from "@/lib/utils";
+import { cn, formatDateTimeID } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DrawerModal } from "@/components/ui/DrawerModal";
@@ -22,6 +23,7 @@ import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { RouteGuard } from "@/components/domain/RoleContext";
+import { SecurityQrVerifyPanel } from "@/components/domain/SecurityQrVerifyPanel";
 
 function HandoverContent() {
   const [bookings, setBookings] = React.useState<Booking[]>([]);
@@ -30,6 +32,7 @@ function HandoverContent() {
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
+  const [verifiedBookingId, setVerifiedBookingId] = React.useState<string | null>(null);
 
   const [activeBooking, setActiveBooking] = React.useState<Booking | null>(null);
   const [mode, setMode] = React.useState<"CHECK_OUT" | "CHECK_IN">("CHECK_OUT");
@@ -57,13 +60,20 @@ function HandoverContent() {
         getVehicles({ limit: 100 }),
         getFleetCards().catch(() => []),
       ]);
-      setBookings(
-        bkgRes.items.filter((b) => b.status === "APPROVED" || b.status === "CHECKED_OUT")
+      const filtered = bkgRes.items.filter(
+        (b) => b.status === "APPROVED" || b.status === "CHECKED_OUT"
       );
+      setBookings(filtered);
       setVehicles(vehRes.items);
       setCards(cardList);
+      return filtered;
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat antrean serah terima.");
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal memuat antrean serah terima."
+      );
+      return [] as Booking[];
     } finally {
       setLoading(false);
     }
@@ -74,6 +84,15 @@ function HandoverContent() {
   }, [loadData]);
 
   const vehMap = React.useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+
+  const sortedBookings = React.useMemo(() => {
+    if (!verifiedBookingId) return bookings;
+    return [...bookings].sort((a, b) => {
+      if (a.id === verifiedBookingId) return -1;
+      if (b.id === verifiedBookingId) return 1;
+      return 0;
+    });
+  }, [bookings, verifiedBookingId]);
 
   const openHandover = async (b: Booking, nextMode: "CHECK_OUT" | "CHECK_IN") => {
     const v = vehMap.get(b.vehicle_id);
@@ -95,6 +114,45 @@ function HandoverContent() {
     const initial: Record<string, boolean> = {};
     for (const t of tmpls) initial[t.item_code] = true;
     setChecklist(initial);
+  };
+
+  const handleVerifiedBooking = async (res: DocumentVerifyResult) => {
+    if (!res.valid || !res.booking_id) {
+      setVerifiedBookingId(null);
+      return;
+    }
+    setVerifiedBookingId(res.booking_id);
+    const exists = bookings.some(
+      (b) => b.id === res.booking_id || b.booking_code === res.booking_code
+    );
+    if (!exists) {
+      await loadData();
+    }
+  };
+
+  const handleProceedHandover = async (res: DocumentVerifyResult) => {
+    if (!res.valid) return;
+    let poolList = bookings;
+    let target = poolList.find(
+      (b) => b.id === res.booking_id || b.booking_code === res.booking_code
+    );
+    if (!target) {
+      poolList = await loadData();
+      target = poolList.find(
+        (b) => b.id === res.booking_id || b.booking_code === res.booking_code
+      );
+    }
+    if (!target) {
+      setErrorMsg(
+        `Booking ${res.booking_code || ""} tidak ditemukan dalam antrean Check-Out/Check-In aktif.`
+      );
+      return;
+    }
+    setVerifiedBookingId(target.id);
+    await openHandover(
+      target,
+      target.status === "APPROVED" ? "CHECK_OUT" : "CHECK_IN"
+    );
   };
 
   const handleUseCurrentGPS = () => {
@@ -139,6 +197,7 @@ function HandoverContent() {
       }
       setSuccessMsg(`${mode} untuk ${activeBooking.booking_code} berhasil disimpan.`);
       setActiveBooking(null);
+      setVerifiedBookingId(null);
       await loadData();
     } catch (err) {
       setFormError(
@@ -153,6 +212,11 @@ function HandoverContent() {
 
   return (
     <div className="space-y-5">
+      <SecurityQrVerifyPanel
+        onVerifiedBooking={handleVerifiedBooking}
+        onProceedHandover={handleProceedHandover}
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-heading text-xl font-semibold text-foreground">
@@ -162,7 +226,7 @@ function HandoverContent() {
             Validasi QR unit, odometer, level BBM, saldo kartu E-Toll, radius GPS pool, dan checklist dinamis.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => loadData()} disabled={loading}>
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           Muat Ulang
         </Button>
@@ -187,22 +251,36 @@ function HandoverContent() {
             <div key={i} className="h-24 animate-pulse rounded-lg bg-secondary" />
           ))}
         </div>
-      ) : bookings.length === 0 ? (
+      ) : sortedBookings.length === 0 ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
           Tidak ada unit yang menunggu Check-Out atau Check-In saat ini.
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {bookings.map((b) => {
+          {sortedBookings.map((b) => {
             const v = vehMap.get(b.vehicle_id);
             const isOut = b.status === "APPROVED";
+            const isVerified = verifiedBookingId === b.id;
             return (
-              <Card key={b.id} className="p-4 space-y-3">
+              <Card
+                key={b.id}
+                className={cn(
+                  "p-4 space-y-3 transition-shadow",
+                  isVerified && "border-primary ring-2 ring-primary/25"
+                )}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-mono text-sm font-bold text-foreground tabular-nums">
-                      {v?.plate_number ?? b.booking_code}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-mono text-sm font-bold text-foreground tabular-nums">
+                        {v?.plate_number ?? b.booking_code}
+                      </p>
+                      {isVerified && (
+                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                          Terverifikasi QR
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       {v ? `${v.brand} ${v.model}` : ""} · QR: {v?.qr_code ?? "-"}
                     </p>

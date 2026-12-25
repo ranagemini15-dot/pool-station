@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, AlertTriangle, Eye, RefreshCw, XCircle } from "lucide-react";
+import { Printer, AlertCircle, AlertTriangle, Eye, RefreshCw, XCircle } from "lucide-react";
 import {
   ApiClientError,
   cancelBooking,
@@ -448,6 +449,37 @@ function BookingsContent() {
                       <StatusBadge status={step.decision} showDot={false} />
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+
+                        {["APPROVED", "CHECKED_OUT", "CHECKED_IN", "COMPLETED"].includes(selected.status) && (
+              <div className="space-y-2 rounded-md border border-border bg-secondary/30 p-3 text-xs">
+                <p className="font-semibold text-foreground">
+                  Dokumen Cetak Resmi (Hard Copy)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Link href={`/bookings/${selected.id}/print?type=SURAT_JALAN`}>
+                    <Button size="sm" variant="outline" type="button">
+                      <Printer className="h-3.5 w-3.5" />
+                      Surat Jalan (A4)
+                    </Button>
+                  </Link>
+                  <Link href={`/bookings/${selected.id}/print?type=GATE_PASS`}>
+                    <Button size="sm" variant="outline" type="button">
+                      <Printer className="h-3.5 w-3.5" />
+                      Gate Pass Security
+                    </Button>
+                  </Link>
+                  {(selected.trip_purpose === "PRIBADI" ||
+                    selected.driver_mode === "EXTERNAL_DRIVER") && (
+                    <Link href={`/bookings/${selected.id}/print?type=WAIVER`}>
+                      <Button size="sm" variant="outline" type="button">
+                        <Printer className="h-3.5 w-3.5" />
+                        Waiver Fisik
+                      </Button>
+                    </Link>
+                  )}
                 </div>
               </div>
             )}

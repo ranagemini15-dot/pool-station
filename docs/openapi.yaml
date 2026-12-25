@@ -1677,6 +1677,77 @@ paths:
         "201":
           description: Template inspeksi ditambahkan
 
+  /bookings/{id}/documents/payload:
+    get:
+      tags: [Bookings]
+      summary: Ambil payload resmi & QR PNG base64 untuk cetak Surat Jalan, Gate Pass Security, atau Waiver Fisik (tercatat di aud_audit_logs)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - $ref: "#/components/parameters/IdPath"
+        - name: type
+          in: query
+          required: false
+          description: Jenis dokumen hard copy yang akan dicetak
+          schema:
+            type: string
+            enum: [SURAT_JALAN, GATE_PASS, WAIVER]
+            default: SURAT_JALAN
+      responses:
+        "200":
+          description: Payload dokumen siap cetak berhasil dibuat (audit action DOCUMENT_PRINTED)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/BookingPrintDocumentPayload"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Status booking belum APPROVED/CHECKED_OUT/CHECKED_IN/COMPLETED atau Waiver tidak berlaku
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /bookings/documents/verify:
+    get:
+      tags: [Bookings]
+      summary: Verifikasi QR Code pada cetakan Surat Jalan / Gate Pass secara real-time oleh Pos Security
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/PlatformHeader"
+        - $ref: "#/components/parameters/UserIdHeader"
+        - $ref: "#/components/parameters/UserRoleHeader"
+        - name: qr_token
+          in: query
+          required: true
+          description: Nilai gate_pass_qr atau booking_code hasil scan QR cetakan
+          schema:
+            type: string
+            example: BKG-20261224-0001
+      responses:
+        "200":
+          description: Hasil validasi real-time status booking untuk keluar/masuk gerbang
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VerifyBookingDocumentResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
   /bookings/{id}/check-out:
     post:
       tags: [Operations & Maintenance]
@@ -2634,3 +2705,79 @@ components:
           type: array
           items: { type: string }
         occurred_at: { type: string, format: date-time }
+
+    BookingPrintDocumentPayload:
+      type: object
+      properties:
+        document_type: { type: string, enum: [SURAT_JALAN, GATE_PASS, WAIVER] }
+        document_number: { type: string, example: "SJ/SYGMA/BKG-20261224-0001" }
+        printed_at: { type: string, format: date-time }
+        printed_by_name: { type: string, example: "Budi Santoso" }
+        qr_verify_token: { type: string, example: "BKG-20261224-0001" }
+        qr_image_data_url: { type: string, description: "Data URI PNG base64 QR code" }
+        tenant:
+          type: object
+          properties:
+            name: { type: string, example: "Pool Station Demo Group" }
+            pool_name: { type: string, example: "Pool Kantor Pusat Bandung" }
+            emergency_phone: { type: string, example: "081200000002" }
+        booking:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            booking_code: { type: string, example: "BKG-20261224-0001" }
+            status: { type: string, example: "APPROVED" }
+            trip_purpose: { type: string, enum: [OPERASIONAL, PRIBADI] }
+            destination: { type: string }
+            cost_center_code: { type: string }
+            start_time: { type: string, format: date-time }
+            end_time: { type: string, format: date-time }
+            passenger_count: { type: integer }
+            requester_name: { type: string }
+            requester_department: { type: string }
+            override_reason: { type: string }
+        vehicle:
+          type: object
+          properties:
+            plate_number: { type: string, example: "D 1001 SYG" }
+            brand_model: { type: string, example: "Toyota Innova Zenix" }
+            ownership_type: { type: string, enum: [OWNED, RENTED] }
+            last_odometer_km: { type: integer, example: 24500 }
+            fleet_card_no: { type: string, nullable: true }
+            vendor_emergency_phone: { type: string, nullable: true }
+        driver:
+          type: object
+          properties:
+            driver_mode: { type: string, enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER] }
+            full_name: { type: string }
+            phone: { type: string }
+            sim_number_masked: { type: string, example: "SIM-******01" }
+            ktp_number_masked: { type: string, nullable: true }
+            relation: { type: string, nullable: true }
+        approvals:
+          type: array
+          items:
+            type: object
+            properties:
+              step_label: { type: string, example: "Tahap 1 (APPROVER)" }
+              approver_name: { type: string }
+              decision: { type: string, example: "APPROVED" }
+              decided_at: { type: string, format: date-time, nullable: true }
+              is_override: { type: boolean }
+
+    VerifyBookingDocumentResult:
+      type: object
+      properties:
+        valid: { type: boolean, example: true }
+        reason:
+          type: string
+          enum: [VALID_FOR_CHECKOUT, ACTIVE_IN_USE_FOR_CHECKIN, TOKEN_NOT_FOUND, INVALID_BOOKING_STATUS_CANCELLED, INVALID_BOOKING_STATUS_COMPLETED, INVALID_BOOKING_STATUS_AUTO_RELEASED]
+          example: VALID_FOR_CHECKOUT
+        booking_id: { type: string, format: uuid }
+        booking_code: { type: string, example: "BKG-20261224-0001" }
+        status: { type: string, example: "APPROVED" }
+        plate_number: { type: string, example: "D 1001 SYG" }
+        driver_mode: { type: string, enum: [SELF, INTERNAL_DRIVER, EXTERNAL_DRIVER, VENDOR_DRIVER] }
+        driver_name: { type: string }
+        destination: { type: string }
+        planned_end_time: { type: string, format: date-time }

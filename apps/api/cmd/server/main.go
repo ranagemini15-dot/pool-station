@@ -18,6 +18,7 @@ import (
 	"pool-station/api/internal/modules/asset"
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/modules/bkg"
+	"pool-station/api/internal/modules/bkgdoc"
 	"pool-station/api/internal/modules/dynmaster"
 	"pool-station/api/internal/modules/emp"
 	"pool-station/api/internal/modules/flt"
@@ -48,6 +49,7 @@ func main() {
 	empHandler := emp.NewHandler(emp.NewService(pool, emp.NewRepository(), cfg.HRISWebhookSecret))
 	fltHandler := flt.NewHandler(flt.NewService(pool, flt.NewRepository()))
 	bkgHandler := bkg.NewHandler(bkg.NewService(pool, bkg.NewRepository()))
+	bkgDocHandler := bkgdoc.NewHandler(pool)
 	opsHandler := ops.NewHandler(ops.NewService(pool, ops.NewRepository()))
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
 	audHandler := aud.NewHandler(aud.NewService(pool, aud.NewRepository()))
@@ -206,6 +208,8 @@ func main() {
 
 			// 7. bkg + ops + aud endpoints under /bookings
 			protected.Get("/bookings", bkgHandler.List)
+			protected.Get("/bookings/documents/verify", bkgDocHandler.VerifyDocumentQR)
+			protected.Get("/bookings/{id}/documents/payload", bkgDocHandler.GetDocumentPayload)
 			protected.With(appmw.Idempotency, appmw.RequirePermission("booking:create")).Post("/bookings", bkgHandler.Create)
 			protected.With(appmw.RequirePermission("booking:override")).Post("/bookings/emergency", bkgHandler.CreateEmergency)
 			protected.Get("/bookings/{id}/approvals", bkgHandler.ListApprovals)
