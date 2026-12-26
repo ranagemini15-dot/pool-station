@@ -63,6 +63,7 @@ import {
   type RealtimeStatus,
   startRealtimeStream,
 } from "@/lib/realtime";
+import { isAllowedDriverWebPath } from "@/lib/auth";
 import { changeOwnPassword, RbacApiError } from "@/lib/rbac-api";
 import type { Permission } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
@@ -384,6 +385,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     isAuthenticated,
     authUser,
     roles: activeRoles,
+    isDriverOnly,
     logout,
     persona,
     tenantId,
@@ -484,6 +486,13 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadAlerts = React.useCallback(async () => {
+    if (isDriverOnly) {
+      setAlerts([]);
+      setPendingApprovalsCount(0);
+      setCriticalIssuesCount(0);
+      setPendingAppealsCount(0);
+      return;
+    }
     try {
       const [vehRes, bkgRes, issueRes, geoRes, appealRes] = await Promise.all([
         getVehicles({ limit: 50 }).catch(() => ({ items: [] })),
@@ -577,14 +586,18 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     } catch {
       // silent in header poll
     }
-  }, [can]);
+  }, [can, isDriverOnly]);
 
   React.useEffect(() => {
     if (isKiosk || !authReady) return;
     if (!isAuthenticated) {
       router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+      return;
     }
-  }, [isKiosk, authReady, isAuthenticated, pathname, router]);
+    if (isDriverOnly && !isAllowedDriverWebPath(pathname)) {
+      router.replace("/drivers/schedule");
+    }
+  }, [isKiosk, authReady, isAuthenticated, isDriverOnly, pathname, router]);
 
   React.useEffect(() => {
     if (isKiosk || !isAuthenticated) return;
@@ -608,15 +621,17 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           new CustomEvent("pool-station:realtime-event", { detail: ev })
         );
 
-        const desc = describeRealtimeEvent(ev);
-        if (desc) {
-          if (liveToastTimerRef.current !== null) {
-            window.clearTimeout(liveToastTimerRef.current);
+        if (!isDriverOnly) {
+          const desc = describeRealtimeEvent(ev);
+          if (desc) {
+            if (liveToastTimerRef.current !== null) {
+              window.clearTimeout(liveToastTimerRef.current);
+            }
+            setLiveToast({ id: ev.id, ...desc });
+            liveToastTimerRef.current = window.setTimeout(() => {
+              setLiveToast(null);
+            }, 4500);
           }
-          setLiveToast({ id: ev.id, ...desc });
-          liveToastTimerRef.current = window.setTimeout(() => {
-            setLiveToast(null);
-          }, 4500);
         }
 
         if (sseRefreshTimerRef.current !== null) {
@@ -643,7 +658,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         liveToastTimerRef.current = null;
       }
     };
-  }, [isKiosk, isAuthenticated, tenantId]);
+  }, [isKiosk, isAuthenticated, isDriverOnly, tenantId]);
 
   if (isKiosk) {
     return <div className="min-h-screen bg-background">{children}</div>;
@@ -657,29 +672,73 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const breadcrumbs = BREADCRUMB_MAP[pathname] ?? ["Pool Station"];
-  const visibleGroups = NAV_GROUPS.map((g) => ({
-    ...g,
-    items: g.items.filter((i) => can(i.permission)),
-  })).filter((g) => g.items.length > 0);
+  if (isDriverOnly && !isAllowedDriverWebPath(pathname)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Mengalihkan ke halaman Jadwal &amp; Tugas Anda...
+      </div>
+    );
+  }
 
-  const visibleRailSlots = RAIL_SLOTS.map((slot) => ({
-    ...slot,
-    items: slot.items.filter((i) => can(i.permission)),
-  })).filter((slot) => slot.items.length > 0);
-
-  const flatNavItems = [
-    ...visibleGroups.flatMap((g) =>
-      g.items.map((item) => ({ ...item, group: g.title }))
-    ),
+  const breadcrumbs =
+    isDriverOnly && pathname === "/drivers/schedule"
+      ? ["Portal Supir", "Jadwal & Tugas Saya"]
+      : BREADCRUMB_MAP[pathname] ?? ["Pool Station"];
+  const driverOnlyGroupItems: NavItem[] = [
+    {
+      href: "/drivers/schedule",
+      label: "Jadwal & Tugas Saya",
+      icon: CalendarRange,
+      permission: "view:drivers",
+    },
     {
       href: "/help",
-      label: "Pusat Bantuan & Panduan",
+      label: "Pusat Bantuan",
       icon: BookOpen,
-      permission: "view:dashboard" as Permission,
-      group: "Bantuan",
+      permission: "view:drivers",
     },
   ];
+  const visibleGroups = isDriverOnly
+    ? [{ title: "Portal Supir", items: driverOnlyGroupItems }]
+    : NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((i) => can(i.permission)),
+      })).filter((g) => g.items.length > 0);
+
+  const visibleRailSlots: RailSlot[] = isDriverOnly
+    ? [
+        {
+          id: "driver-portal",
+          label: "Jadwal & Tugas Saya",
+          icon: CalendarRange,
+          items: [driverOnlyGroupItems[0]],
+        },
+        {
+          id: "help",
+          label: "Pusat Bantuan",
+          icon: BookOpen,
+          items: [driverOnlyGroupItems[1]],
+        },
+      ]
+    : RAIL_SLOTS.map((slot) => ({
+        ...slot,
+        items: slot.items.filter((i) => can(i.permission)),
+      })).filter((slot) => slot.items.length > 0);
+
+  const flatNavItems = isDriverOnly
+    ? driverOnlyGroupItems.map((item) => ({ ...item, group: "Portal Supir" }))
+    : [
+        ...visibleGroups.flatMap((g) =>
+          g.items.map((item) => ({ ...item, group: g.title }))
+        ),
+        {
+          href: "/help",
+          label: "Pusat Bantuan & Panduan",
+          icon: BookOpen,
+          permission: "view:dashboard" as Permission,
+          group: "Bantuan",
+        },
+      ];
   const filteredNavItems = commandQuery.trim()
     ? flatNavItems.filter((item) => {
         const q = commandQuery.toLowerCase();
@@ -723,7 +782,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
           {/* Brand Logo (kiri atas, sejajar breadcrumb seperti MedServ) */}
           <Link
-            href="/dashboard"
+            href={isDriverOnly ? "/drivers/schedule" : "/dashboard"}
             className="flex items-center gap-2 shrink-0 pr-2 lg:pr-5"
           >
             <PoolStationBrandMark />
@@ -828,6 +887,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           </button>
 
           {/* Pool Scope Popover */}
+          {!isDriverOnly && (
           <div className="relative hidden xl:block">
             <button
               type="button"
@@ -897,6 +957,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               </div>
             )}
           </div>
+          )}
 
           {/* Notification Bell with Coral Dot */}
           <span
@@ -1087,6 +1148,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 </div>
 
                 {/* Tenant UUID Config */}
+                {!isDriverOnly && (
                 <div className="p-3 space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span className="inline-flex items-center gap-1 font-medium">
@@ -1117,6 +1179,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                     </Button>
                   </div>
                 </div>
+                )}
               </div>
             )}
           </div>
@@ -1177,7 +1240,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 const Icon = slot.icon;
                 const isActive = slot.items.some((item) => item.href === pathname);
                 const badgeCount = getSlotBadgeCount(slot);
-                const primaryHref = slot.items[0]?.href ?? "/dashboard";
+                const primaryHref =
+                  slot.items[0]?.href ??
+                  (isDriverOnly ? "/drivers/schedule" : "/dashboard");
                 const isHovered = hoveredSlotId === slot.id;
 
                 return (

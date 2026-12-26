@@ -24,6 +24,7 @@ import {
   getStoredAuthRoles,
   getStoredAuthUser,
   homeRouteForRole,
+  isDriverOnlyRole,
   resolvePrimaryRole,
 } from "@/lib/auth";
 import {
@@ -58,6 +59,7 @@ interface RoleContextValue {
   persona: DevPersona;
   role: UserRole;
   roles: string[];
+  isDriverOnly: boolean;
   tenantId: string;
   setTenantId: (tid: string) => void;
   can: (permission: Permission) => boolean;
@@ -301,6 +303,7 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
       persona: activePersona,
       role: activePersona.role,
       roles: activeRoles,
+      isDriverOnly: mounted && isDriverOnlyRole(activeRoles, activePersona.role),
       tenantId: mounted ? tenantId : DEFAULT_TENANT_ID,
       setTenantId,
       can: (permission: Permission) =>
@@ -370,14 +373,14 @@ interface RouteGuardProps {
 }
 
 export function RouteGuard({ permission, children }: RouteGuardProps) {
-  const { role, roles, permVersion, authSource, can } = useRole();
+  const { role, roles, isDriverOnly, permVersion, authSource, can } = useRole();
 
   if (can(permission)) {
     return <>{children}</>;
   }
 
   const canonicalCodes = getCanonicalCodesFor(permission);
-  const homeHref = homeRouteForRole(role);
+  const homeHref = isDriverOnly ? "/drivers/schedule" : homeRouteForRole(role);
 
   return (
     <Card className="mx-auto mt-10 max-w-lg overflow-hidden">

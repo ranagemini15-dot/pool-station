@@ -55,6 +55,7 @@ import type {
 } from "@/lib/types";
 import {
   formatDateTimeID,
+  formatNumberID,
   toLocalDateTimeInputValue,
   toRFC3339WithOffset,
 } from "@/lib/utils";
@@ -135,9 +136,10 @@ async function fetchAllSchedules(): Promise<DriverScheduleView[]> {
 type UnifiedAgendaItem = DriverCalendarItem;
 
 function DriverScheduleContent() {
-  const { role } = useRole();
+  const { role, isDriverOnly, authUser } = useRole();
   const searchParams = useSearchParams();
-  const canAssignDriver = role === "SUPER_ADMIN" || role === "ADMIN_GA";
+  const canAssignDriver =
+    !isDriverOnly && (role === "SUPER_ADMIN" || role === "ADMIN_GA");
   const initialTabParam = searchParams.get("tab");
   const initialTab:
     | "timeline"
@@ -146,7 +148,7 @@ function DriverScheduleContent() {
     | "history"
     | "appeals"
     | "hris" =
-    initialTabParam === "appeals" ||
+    (initialTabParam === "appeals" && !isDriverOnly) ||
     initialTabParam === "history" ||
     initialTabParam === "calendar" ||
     initialTabParam === "agenda" ||
@@ -250,16 +252,24 @@ function DriverScheduleContent() {
           items: [] as DriverAssignment[],
         })),
         getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
-        getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
-          items: [] as Employee[],
-        })),
+        isDriverOnly
+          ? Promise.resolve({ items: [] as Employee[] })
+          : getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
+              items: [] as Employee[],
+            })),
         getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
         fetchAllSchedules(),
-        getDriverAppeals("ALL").catch(() => ({
-          pending_count: 0,
-          total: 0,
-          items: [] as DriverAppealItem[],
-        })),
+        isDriverOnly
+          ? Promise.resolve({
+              pending_count: 0,
+              total: 0,
+              items: [] as DriverAppealItem[],
+            })
+          : getDriverAppeals("ALL").catch(() => ({
+              pending_count: 0,
+              total: 0,
+              items: [] as DriverAppealItem[],
+            })),
         getDriverJobHistory({ status: "ALL", limit: 100 }).catch(() => ({
           summary: {
             total_completed: 0,
@@ -273,16 +283,67 @@ function DriverScheduleContent() {
         })),
       ]);
 
-      setDrivers(drvList);
-      setAssignments(asgRes.items);
-      setBookings(bkgRes.items);
-      setEmployees(empRes.items);
-      setVehicles(vehRes.items);
-      setSchedules(schedItems);
-      setAppeals(appealRes.items);
-      setPendingAppealsCount(appealRes.pending_count ?? 0);
-      setHistoryItems(historyRes.items);
-      setHistorySummary(historyRes.summary);
+      if (isDriverOnly && authUser?.id) {
+        const myDrivers = drvList.filter((d) => d.user_id === authUser.id);
+        const myDriverIds = new Set(myDrivers.map((d) => d.driver_id));
+        const myAssignments = asgRes.items.filter(
+          (a) => a.driver_user_id === authUser.id || myDriverIds.has(a.driver_id)
+        );
+        const myBookings = bkgRes.items.filter(
+          (b) =>
+            b.requester_id === authUser.id ||
+            (b.internal_driver_id != null &&
+              myDriverIds.has(b.internal_driver_id))
+        );
+        const mySchedules = schedItems.filter((s) =>
+          myDriverIds.has(s.driver_id)
+        );
+        const myHistory = historyRes.items.filter((it) =>
+          myDriverIds.has(it.driver_id)
+        );
+        const mySummary: DriverJobHistorySummary = {
+          total_completed: 0,
+          total_cancelled: 0,
+          pool_trips: 0,
+          non_pool_trips: 0,
+          total_distance_km: 0,
+          total_duration_minutes: 0,
+        };
+        for (const it of myHistory) {
+          if (it.status === "COMPLETED" || it.status === "CHECKED_IN") {
+            mySummary.total_completed++;
+            if (it.task_kind === "POOL_BOOKING") mySummary.pool_trips++;
+            else mySummary.non_pool_trips++;
+            if (it.distance_km != null)
+              mySummary.total_distance_km += it.distance_km;
+            if (it.duration_minutes != null)
+              mySummary.total_duration_minutes += it.duration_minutes;
+          } else {
+            mySummary.total_cancelled++;
+          }
+        }
+        setDrivers(myDrivers);
+        setAssignments(myAssignments);
+        setBookings(myBookings);
+        setEmployees([]);
+        setVehicles(vehRes.items);
+        setSchedules(mySchedules);
+        setAppeals([]);
+        setPendingAppealsCount(0);
+        setHistoryItems(myHistory);
+        setHistorySummary(mySummary);
+      } else {
+        setDrivers(drvList);
+        setAssignments(asgRes.items);
+        setBookings(bkgRes.items);
+        setEmployees(empRes.items);
+        setVehicles(vehRes.items);
+        setSchedules(schedItems);
+        setAppeals(appealRes.items);
+        setPendingAppealsCount(appealRes.pending_count ?? 0);
+        setHistoryItems(historyRes.items);
+        setHistorySummary(historyRes.summary);
+      }
     } catch (err) {
       if (!silent) {
         setErrorMsg(
@@ -294,7 +355,7 @@ function DriverScheduleContent() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [isDriverOnly, authUser?.id]);
 
   React.useEffect(() => {
     loadData(false);
@@ -309,6 +370,7 @@ function DriverScheduleContent() {
 
   // Auto-check availability for the selected dashboard range
   React.useEffect(() => {
+    if (isDriverOnly) return;
     if (!rangeStart || !rangeEnd) return;
     if (new Date(rangeEnd) <= new Date(rangeStart)) return;
     setCheckingAvail(true);
@@ -319,7 +381,7 @@ function DriverScheduleContent() {
       .then((list) => setAvailableDrivers(list))
       .catch(() => setAvailableDrivers([]))
       .finally(() => setCheckingAvail(false));
-  }, [rangeStart, rangeEnd, assignments, bookings]);
+  }, [isDriverOnly, rangeStart, rangeEnd, assignments, bookings]);
 
   // Auto-fetch available drivers inside the assignment drawer
   React.useEffect(() => {
@@ -777,6 +839,27 @@ function DriverScheduleContent() {
     }
   };
 
+  const personalKpis = React.useMemo(() => {
+    const activeCount = agendaItems.filter(
+      (it) =>
+        it.status === "APPROVED" ||
+        it.status === "CHECKED_OUT" ||
+        it.status === "SCHEDULED" ||
+        it.status === "IN_PROGRESS"
+    ).length;
+    const pendingAckCount = agendaItems.filter(
+      (it) =>
+        (it.status === "APPROVED" || it.status === "SCHEDULED") &&
+        it.raw.driver_ack_status === "PENDING"
+    ).length;
+    return {
+      activeCount,
+      pendingAckCount,
+      completedCount: historySummary.total_completed,
+      distanceKm: historySummary.total_distance_km,
+    };
+  }, [agendaItems, historySummary]);
+
   const startIdx =
     filteredSchedules.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endIdx = Math.min(safePage * pageSize, filteredSchedules.length);
@@ -786,11 +869,23 @@ function DriverScheduleContent() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">
-            Dashboard Jadwal &amp; Penugasan Supir
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-heading text-xl font-semibold text-foreground">
+              {isDriverOnly
+                ? "Jadwal & Penugasan Saya"
+                : "Dashboard Jadwal & Penugasan Supir"}
+            </h1>
+            {isDriverOnly && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-status-available/35 bg-status-available-soft px-2.5 py-0.5 text-[11px] font-semibold text-status-available">
+                <Lock className="h-3 w-3" />
+                Mode Supir Pribadi · Hanya Data Anda
+              </span>
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">
-            Pantau ketersediaan 24 jam lintas hari dan tugaskan supir (mobil pool maupun mobil pribadi Direksi).
+            {isDriverOnly
+              ? "Lihat jadwal penugasan, riwayat perjalanan selesai, dan jadwal HRIS milik Anda sendiri."
+              : "Pantau ketersediaan 24 jam lintas hari dan tugaskan supir (mobil pool maupun mobil pribadi Direksi)."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -832,61 +927,118 @@ function DriverScheduleContent() {
       )}
 
       {/* 4 KPI Summary Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card className="p-4">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Total Supir Internal</span>
-            <Users className="h-4 w-4 text-primary" />
-          </div>
-          <p className="mt-1 font-heading text-2xl font-bold text-foreground tabular-nums">
-            {kpis.total}
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Aktif &amp; memiliki User Scope DRIVER (Mobile)
-          </p>
-        </Card>
+      {isDriverOnly ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Card className="p-4 border-l-4 border-l-primary">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Tugas Aktif &amp; Terjadwal</span>
+              <CalendarDays className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-foreground tabular-nums">
+              {personalKpis.activeCount}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Mobil pool &amp; tugas non-pool Anda
+            </p>
+          </Card>
 
-        <Card className="p-4 border-l-4 border-l-status-available">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Tersedia di Rentang Ini</span>
-            <CheckCircle2 className="h-4 w-4 text-status-available" />
-          </div>
-          <p className="mt-1 font-heading text-2xl font-bold text-status-available tabular-nums">
-            {kpis.avail}
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Termasuk siap lembur akhir pekan
-          </p>
-        </Card>
+          <Card className="p-4 border-l-4 border-l-status-due-soon">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Menunggu Konfirmasi</span>
+              <Clock className="h-4 w-4 text-status-due-soon" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-due-soon tabular-nums">
+              {personalKpis.pendingAckCount}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Konfirmasi lewat aplikasi mobile
+            </p>
+          </Card>
 
-        <Card className="p-4 border-l-4 border-l-status-booked">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Sedang Bertugas / Bentrok</span>
-            <Car className="h-4 w-4 text-status-booked" />
-          </div>
-          <p className="mt-1 font-heading text-2xl font-bold text-status-booked tabular-nums">
-            {kpis.busy}
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Booking pool atau mobil pribadi
-          </p>
-        </Card>
+          <Card className="p-4 border-l-4 border-l-status-available">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Pekerjaan Selesai</span>
+              <CheckCircle2 className="h-4 w-4 text-status-available" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-available tabular-nums">
+              {formatNumberID(personalKpis.completedCount)}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Riwayat penugasan Anda
+            </p>
+          </Card>
 
-        <Card className="p-4 border-l-4 border-l-status-overdue">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Tidak Masuk</span>
-            <Ban className="h-4 w-4 text-status-overdue" />
-          </div>
-          <p className="mt-1 font-heading text-2xl font-bold text-status-overdue tabular-nums">
-            {kpis.absent}
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Hanya Cuti / Sakit / Izin / Alpa
-          </p>
-        </Card>
-      </div>
+          <Card className="p-4 border-l-4 border-l-status-booked">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Total Jarak Tercatat</span>
+              <Car className="h-4 w-4 text-status-booked" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-booked tabular-nums">
+              {formatNumberID(personalKpis.distanceKm)} km
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Dari odometer tercatat
+            </p>
+          </Card>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Card className="p-4">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Total Supir Internal</span>
+              <Users className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-foreground tabular-nums">
+              {kpis.total}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Aktif &amp; memiliki User Scope DRIVER (Mobile)
+            </p>
+          </Card>
 
-      {/* Hero Card: Traveloka/Agoda Date Picker + Visual Roster Grid */}
+          <Card className="p-4 border-l-4 border-l-status-available">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Tersedia di Rentang Ini</span>
+              <CheckCircle2 className="h-4 w-4 text-status-available" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-available tabular-nums">
+              {kpis.avail}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Termasuk siap lembur akhir pekan
+            </p>
+          </Card>
+
+          <Card className="p-4 border-l-4 border-l-status-booked">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Sedang Bertugas / Bentrok</span>
+              <Car className="h-4 w-4 text-status-booked" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-booked tabular-nums">
+              {kpis.busy}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Booking pool atau mobil pribadi
+            </p>
+          </Card>
+
+          <Card className="p-4 border-l-4 border-l-status-overdue">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Tidak Masuk</span>
+              <Ban className="h-4 w-4 text-status-overdue" />
+            </div>
+            <p className="mt-1 font-heading text-2xl font-bold text-status-overdue tabular-nums">
+              {kpis.absent}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Hanya Cuti / Sakit / Izin / Alpa
+            </p>
+          </Card>
+        </div>
+      )}
+
+      {/* Hero Card: Traveloka/Agoda Date Picker + Visual Roster Grid (Admin/GA/Approver only) */}
+      {!isDriverOnly && (
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1023,6 +1175,7 @@ function DriverScheduleContent() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Interactive Calendar, Timeline, Agenda & HRIS Tabs */}
       <Card className="overflow-hidden">
@@ -1038,7 +1191,7 @@ function DriverScheduleContent() {
               }`}
             >
               <GanttChart className="h-3.5 w-3.5" />
-              Timeline Supir
+              {isDriverOnly ? "Timeline Saya" : "Timeline Supir"}
             </button>
             <button
               type="button"
@@ -1061,7 +1214,9 @@ function DriverScheduleContent() {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              Agenda Tabel ({agendaItems.length})
+              {isDriverOnly
+                ? `Daftar Tugas (${agendaItems.length})`
+                : `Agenda Tabel (${agendaItems.length})`}
             </button>
             <button
               type="button"
@@ -1075,29 +1230,31 @@ function DriverScheduleContent() {
               <History className="h-3.5 w-3.5" />
               Riwayat Selesai ({historySummary.total_completed})
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("appeals")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                activeTab === "appeals"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Gavel className="h-3.5 w-3.5" />
-              Banding Supir
-              {pendingAppealsCount > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0 text-[10px] font-bold tabular-nums ${
-                    activeTab === "appeals"
-                      ? "bg-card text-status-maintenance"
-                      : "bg-status-maintenance-soft text-status-maintenance"
-                  }`}
-                >
-                  {pendingAppealsCount}
-                </span>
-              )}
-            </button>
+            {!isDriverOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("appeals")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === "appeals"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Gavel className="h-3.5 w-3.5" />
+                Banding Supir
+                {pendingAppealsCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0 text-[10px] font-bold tabular-nums ${
+                      activeTab === "appeals"
+                        ? "bg-card text-status-maintenance"
+                        : "bg-status-maintenance-soft text-status-maintenance"
+                    }`}
+                  >
+                    {pendingAppealsCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab("hris")}
@@ -1107,23 +1264,27 @@ function DriverScheduleContent() {
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              Log Jadwal HRIS ({filteredSchedules.length})
+              {isDriverOnly
+                ? `Jadwal HRIS Saya (${filteredSchedules.length})`
+                : `Log Jadwal HRIS (${filteredSchedules.length})`}
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Select
-              value={driverFilter}
-              onChange={(e) => setDriverFilter(e.target.value)}
-              className="h-8 w-52 text-xs"
-            >
-              <option value="">Semua Supir ({drivers.length})</option>
-              {drivers.map((d) => (
-                <option key={d.driver_id} value={d.driver_id}>
-                  {d.full_name} ({d.employee_id})
-                </option>
-              ))}
-            </Select>
+            {!isDriverOnly && (
+              <Select
+                value={driverFilter}
+                onChange={(e) => setDriverFilter(e.target.value)}
+                className="h-8 w-52 text-xs"
+              >
+                <option value="">Semua Supir ({drivers.length})</option>
+                {drivers.map((d) => (
+                  <option key={d.driver_id} value={d.driver_id}>
+                    {d.full_name} ({d.employee_id})
+                  </option>
+                ))}
+              </Select>
+            )}
             {activeTab === "hris" && (
               <Select
                 value={typeFilter}
@@ -1147,7 +1308,7 @@ function DriverScheduleContent() {
             drivers={filteredDrivers}
             items={agendaItems}
             schedules={schedules}
-            canEdit={canAssignDriver}
+            canEdit={canAssignDriver && !isDriverOnly}
             saving={savingReschedule}
             isBlockingAbsence={isBlockingAbsence}
             onCreateAtSlot={({ driverId, startLocal, endLocal }) =>
@@ -1163,8 +1324,9 @@ function DriverScheduleContent() {
             summary={historySummary}
             loading={loading}
             driverFilter={driverFilter}
+            hideDriverColumn={isDriverOnly}
           />
-        ) : activeTab === "appeals" ? (
+        ) : activeTab === "appeals" && !isDriverOnly ? (
           <DriverAppealsTab
             appeals={appeals}
             loading={loading}
@@ -1179,7 +1341,7 @@ function DriverScheduleContent() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border bg-muted text-xs font-medium text-muted-foreground">
                 <tr>
-                  <th className="px-4 py-2.5">Supir</th>
+                  {!isDriverOnly && <th className="px-4 py-2.5">Supir</th>}
                   <th className="px-4 py-2.5">Jenis &amp; Kendaraan</th>
                   <th className="px-4 py-2.5">Pejabat / Pemohon &amp; Tujuan</th>
                   <th className="px-4 py-2.5">Jadwal</th>
@@ -1193,10 +1355,14 @@ function DriverScheduleContent() {
                 {agendaItems.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={canAssignDriver ? 6 : 5}
+                      colSpan={
+                        (isDriverOnly ? 4 : 5) + (canAssignDriver ? 1 : 0)
+                      }
                       className="px-4 py-8 text-center text-xs text-muted-foreground"
                     >
-                      Belum ada penugasan supir. Klik &ldquo;Tugaskan Supir Ini&rdquo; pada kartu supir di atas untuk menjadwalkan.
+                      {isDriverOnly
+                        ? "Belum ada penugasan aktif untuk Anda saat ini."
+                        : "Belum ada penugasan supir. Klik “Tugaskan Supir Ini” pada kartu supir di atas untuk menjadwalkan."}
                     </td>
                   </tr>
                 ) : (
@@ -1205,9 +1371,11 @@ function DriverScheduleContent() {
                       key={`${it.kind}-${it.id}`}
                       className="transition-colors hover:bg-secondary/30"
                     >
-                      <td className="px-4 py-3 text-xs font-semibold text-foreground">
-                        {it.driverName}
-                      </td>
+                      {!isDriverOnly && (
+                        <td className="px-4 py-3 text-xs font-semibold text-foreground">
+                          {it.driverName}
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-xs">
                         <div className="flex flex-col gap-0.5">
                           <span
@@ -1321,7 +1489,7 @@ function DriverScheduleContent() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-muted text-xs font-medium text-muted-foreground">
                   <tr>
-                    <th className="px-4 py-2.5">Supir</th>
+                    {!isDriverOnly && <th className="px-4 py-2.5">Supir</th>}
                     <th className="px-4 py-2.5">Tipe</th>
                     <th className="px-4 py-2.5">Dampak Penjadwalan</th>
                     <th className="px-4 py-2.5">Rentang Waktu</th>
@@ -1332,7 +1500,7 @@ function DriverScheduleContent() {
                   {paged.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={5}
+                        colSpan={isDriverOnly ? 4 : 5}
                         className="px-4 py-8 text-center text-xs text-muted-foreground"
                       >
                         Tidak ada baris jadwal HRIS untuk filter ini.
@@ -1346,14 +1514,16 @@ function DriverScheduleContent() {
                           key={s.id}
                           className="transition-colors hover:bg-secondary/30"
                         >
-                          <td className="px-4 py-3">
-                            <p className="text-xs font-semibold text-foreground">
-                              {s.driver_name}
-                            </p>
-                            <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                              {s.employee_id}
-                            </p>
-                          </td>
+                          {!isDriverOnly && (
+                            <td className="px-4 py-3">
+                              <p className="text-xs font-semibold text-foreground">
+                                {s.driver_name}
+                              </p>
+                              <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                {s.employee_id}
+                              </p>
+                            </td>
+                          )}
                           <td className="px-4 py-3">
                             <StatusBadge status={s.schedule_type} />
                           </td>
@@ -1655,12 +1825,19 @@ function DriverScheduleContent() {
                     Batalkan
                   </Button>
                 </div>
-              ) : detailItem.kind === "booking" ? (
+              ) : detailItem.kind === "booking" && !isDriverOnly ? (
                 <Link
                   href="/board"
                   className={buttonVariants({ variant: "outline-teal", size: "sm" })}
                 >
                   Kelola di Pool Board
+                </Link>
+              ) : detailItem.kind === "booking" && isDriverOnly ? (
+                <Link
+                  href={`/bookings/${detailItem.id}/print`}
+                  className={buttonVariants({ variant: "outline-teal", size: "sm" })}
+                >
+                  Surat Jalan
                 </Link>
               ) : (
                 <span />
@@ -1732,11 +1909,13 @@ function DriverScheduleContent() {
                 </p>
               </div>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Untuk mengubah waktu/hari, Anda dapat langsung men-drag blok jadwal
-              atau menggeser tepi kiri/kanannya pada Timeline Supir atau Kalender
-              Bulanan.
-            </p>
+            {!isDriverOnly && (
+              <p className="text-[11px] text-muted-foreground">
+                Untuk mengubah waktu/hari, Anda dapat langsung men-drag blok jadwal
+                atau menggeser tepi kiri/kanannya pada Timeline Supir atau Kalender
+                Bulanan.
+              </p>
+            )}
           </div>
         )}
       </DrawerModal>

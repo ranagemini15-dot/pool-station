@@ -112,7 +112,11 @@ export async function apiFetch<T>(
     ...options.headers,
   };
 
-  if (options.body && !headers["Content-Type"]) {
+  if (
+    options.body &&
+    !(options.body instanceof FormData) &&
+    !headers["Content-Type"]
+  ) {
     headers["Content-Type"] = "application/json";
   }
 
@@ -1759,5 +1763,65 @@ export async function createVehicleMedicalRecord(
     method: "POST",
     body: JSON.stringify(payload),
   });
+  return res.data;
+}
+
+export function resolveMediaUrl(url?: string | null): string {
+  const raw = (url || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw) || raw.startsWith("data:")) {
+    return raw;
+  }
+  const apiOrigin = API_BASE_URL.replace(/\/api\/v1\/?$/i, "");
+  return `${apiOrigin}${raw.startsWith("/") ? "" : "/"}${raw}`;
+}
+
+export async function uploadMediaFile(
+  file: File,
+  category: "receipts" | "inspections" | "incidents" | "documents" | "general" = "general"
+): Promise<import("./types").MediaUploadResult> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("category", category);
+  const res = await apiFetch<import("./types").MediaUploadResult>(
+    `/media/upload?category=${encodeURIComponent(category)}`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
+  return res.data;
+}
+
+export async function getStorageSettings(): Promise<import("./types").ObjectStorageSettings> {
+  const res = await apiFetch<import("./types").ObjectStorageSettings>(
+    "/settings/storage"
+  );
+  return res.data;
+}
+
+export async function updateStorageSettings(
+  payload: import("./types").UpdateObjectStoragePayload
+): Promise<import("./types").ObjectStorageSettings> {
+  const res = await apiFetch<import("./types").ObjectStorageSettings>(
+    "/settings/storage",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function testStorageSettings(
+  payload: Partial<import("./types").UpdateObjectStoragePayload>
+): Promise<import("./types").StorageTestResult> {
+  const res = await apiFetch<import("./types").StorageTestResult>(
+    "/settings/storage/test",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
   return res.data;
 }

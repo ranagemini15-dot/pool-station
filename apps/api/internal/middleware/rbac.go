@@ -362,6 +362,11 @@ return true
 return false
 }
 
+// IsDriverOnly returns true when the actor holds DRIVER without cross-driver operational roles.
+func IsDriverOnly(meta RequestMeta) bool {
+return HasRole(meta, "DRIVER") && !HasRole(meta, "SUPER_ADMIN", "ADMIN_GA", "APPROVER", "SECURITY")
+}
+
 // HasPermission returns true if user is SUPER_ADMIN, or holds the permission (or "*")
 // without an explicit deny in DeniedPermissions.
 func HasPermission(meta RequestMeta, permission string) bool {

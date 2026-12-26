@@ -1285,8 +1285,11 @@ func computeEffectivePermissions(roles []string, rolePerms []string, scopes []Us
 }
 
 func deriveMenusForPermissions(roles []string, perms []string) []string {
+	hasDriver := false
+	hasCrossDriverRole := false
 	for _, r := range roles {
-		if strings.EqualFold(r, "SUPER_ADMIN") {
+		ur := strings.ToUpper(strings.TrimSpace(r))
+		if ur == "SUPER_ADMIN" {
 			return []string{
 				"/dashboard", "/board", "/map", "/bookings", "/approvals", "/handover",
 				"/drivers/schedule", "/fleet", "/vendors", "/issues", "/maintenance",
@@ -1296,6 +1299,15 @@ func deriveMenusForPermissions(roles []string, perms []string) []string {
 				"/settings/webhooks", "/settings/custom-fields", "/audit",
 			}
 		}
+		if ur == "DRIVER" {
+			hasDriver = true
+		}
+		if ur == "ADMIN_GA" || ur == "APPROVER" || ur == "SECURITY" {
+			hasCrossDriverRole = true
+		}
+	}
+	if hasDriver && !hasCrossDriverRole {
+		return []string{"/drivers/schedule"}
 	}
 
 	has := make(map[string]bool, len(perms))

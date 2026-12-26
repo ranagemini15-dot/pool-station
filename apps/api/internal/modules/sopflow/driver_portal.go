@@ -18,6 +18,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"pool-station/api/internal/pkg/storage"
 )
 
 const (
@@ -778,45 +780,70 @@ func detectReceiptImageFormat(data []byte) (ext string, contentType string, ok b
 	return "", "", false
 }
 
-// UploadExpenseReceipt handles POST /api/v1/driver/expenses/upload-receipt.
-// Supports multipart/form-data ("file") or JSON ({ image_base64 }).
-// Stores files under <ReportImageDir>/<YYYYMM>/<uuid>.<ext> and returns /pool/report/image/<YYYYMM>/<uuid>.<ext>.
-func (h *Handler) UploadExpenseReceipt(w http.ResponseWriter, r *http.Request) {
+func sanitizeMediaCategory(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "receipts", "receipt", "expense", "expenses":
+		return "receipts"
+	case "inspections", "inspection", "handover", "pre_checkout", "post_checkin":
+		return "inspections"
+	case "incidents", "incident", "damage":
+		return "incidents"
+	case "documents", "document", "smart_upload", "ocr":
+		return "documents"
+	case "general":
+		return "general"
+	default:
+		return fallback
+	}
+}
+
+func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defaultCategory, okMessage string) {
 	ctx := r.Context()
-	if _, _, _, err := h.resolveTenant(ctx, r); err != nil {
+	tenantID, _, _, err := h.resolveTenant(ctx, r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "TENANT_REQUIRED", "Tenant tidak valid.")
 		return
 	}
 	if actorID, _, _ := actorFromReq(r); actorID == nil {
-		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi supir diperlukan.")
+		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "Autentikasi pengguna diperlukan.")
 		return
 	}
 
-	var data []byte
+	var (
+		data     []byte
+		category = sanitizeMediaCategory(r.URL.Query().Get("category"), defaultCategory)
+	)
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(maxReceiptUploadBytes + (1 << 20)); err != nil {
-			writeErr(w, http.StatusBadRequest, "INVALID_MULTIPART", "Gagal membaca upload foto nota.")
+			writeErr(w, http.StatusBadRequest, "INVALID_MULTIPART", "Gagal membaca upload file gambar.")
 			return
+		}
+		if fc := strings.TrimSpace(r.FormValue("category")); fc != "" {
+			category = sanitizeMediaCategory(fc, category)
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "FILE_REQUIRED", "Field file foto nota wajib dikirim.")
+			writeErr(w, http.StatusBadRequest, "FILE_REQUIRED", "Field file gambar wajib dikirim.")
 			return
 		}
 		defer file.Close()
 		data, err = io.ReadAll(io.LimitReader(file, maxReceiptUploadBytes+1))
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "READ_FAILED", "Gagal membaca isi file foto nota.")
+			writeErr(w, http.StatusBadRequest, "READ_FAILED", "Gagal membaca isi file gambar.")
 			return
 		}
 	} else {
 		var body struct {
 			ImageBase64 string `json:"image_base64"`
+			Category    string `json:"category"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&body); err != nil {
-			writeErr(w, http.StatusBadRequest, "INVALID_JSON", "Payload upload nota tidak valid.")
+			writeErr(w, http.StatusBadRequest, "INVALID_JSON", "Payload upload gambar tidak valid.")
 			return
+		}
+		if strings.TrimSpace(body.Category) != "" {
+			category = sanitizeMediaCategory(body.Category, category)
 		}
 		raw := strings.TrimSpace(body.ImageBase64)
 		if raw == "" {
@@ -829,57 +856,206 @@ func (h *Handler) UploadExpenseReceipt(w http.ResponseWriter, r *http.Request) {
 		var decErr error
 		data, decErr = base64.StdEncoding.DecodeString(raw)
 		if decErr != nil {
-			writeErr(w, http.StatusBadRequest, "INVALID_BASE64", "Format base64 foto nota tidak valid.")
+			writeErr(w, http.StatusBadRequest, "INVALID_BASE64", "Format base64 gambar tidak valid.")
 			return
 		}
 	}
 
 	if len(data) == 0 {
-		writeErr(w, http.StatusBadRequest, "EMPTY_FILE", "File foto nota kosong.")
+		writeErr(w, http.StatusBadRequest, "EMPTY_FILE", "File gambar kosong.")
 		return
 	}
 	if len(data) > maxReceiptUploadBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "Ukuran foto nota maksimal 8 MB.")
+		writeErr(w, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "Ukuran file gambar maksimal 8 MB.")
 		return
 	}
 
 	ext, contentType, ok := detectReceiptImageFormat(data)
 	if !ok {
-		writeErr(w, http.StatusUnprocessableEntity, "UNSUPPORTED_IMAGE", "Format foto nota harus JPG, PNG, atau WEBP.")
+		writeErr(w, http.StatusUnprocessableEntity, "UNSUPPORTED_IMAGE", "Format gambar harus JPG, PNG, atau WEBP.")
 		return
 	}
 
 	monthFolder := time.Now().Format("200601")
 	filename := uuid.NewString() + ext
-	targetDir := filepath.Join(h.reportImageDir, monthFolder)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyiapkan direktori penyimpanan foto nota.")
+	objectKey := tenantID.String() + "/" + category + "/" + monthFolder + "/" + filename
+
+	var (
+		driverName   = "local"
+		providerName = "LOCAL"
+		bucketName   = ""
+		presignedURL = ""
+	)
+
+	if h.storageResolver != nil {
+		resolved := h.storageResolver.ForTenant(ctx, tenantID)
+		if resolved.Store != nil {
+			if err := resolved.Store.Put(ctx, objectKey, data, contentType); err != nil {
+				writeErr(w, http.StatusBadGateway, "STORAGE_ERROR", "Gagal menyimpan file ke object storage ("+resolved.Store.Provider()+"): "+err.Error())
+				return
+			}
+			driverName = resolved.Store.Driver()
+			providerName = resolved.Store.Provider()
+			bucketName = resolved.Store.Bucket()
+			if u, pErr := resolved.Store.PresignGetURL(objectKey, resolved.PresignTTL); pErr == nil {
+				presignedURL = u
+			}
+		} else {
+			writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Object storage belum dikonfigurasi.")
+			return
+		}
+	} else {
+		targetDir := filepath.Join(h.reportImageDir, monthFolder)
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyiapkan direktori penyimpanan gambar.")
+			return
+		}
+		objectKey = monthFolder + "/" + filename
+		if err := os.WriteFile(filepath.Join(targetDir, filename), data, 0o644); err != nil {
+			writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyimpan file gambar di server.")
+			return
+		}
+	}
+
+	proxyURL := receiptURLPrefix + objectKey
+	respData := map[string]any{
+		"receipt_image_url": proxyURL,
+		"media_url":         proxyURL,
+		"object_key":        objectKey,
+		"category":          category,
+		"storage_driver":    driverName,
+		"storage_provider":  providerName,
+		"bucket":            bucketName,
+		"file_size_bytes":   len(data),
+		"content_type":      contentType,
+	}
+	if presignedURL != "" {
+		respData["presigned_url"] = presignedURL
+	}
+	writeOK(w, http.StatusCreated, okMessage, respData)
+}
+
+// UploadExpenseReceipt handles POST /api/v1/driver/expenses/upload-receipt.
+func (h *Handler) UploadExpenseReceipt(w http.ResponseWriter, r *http.Request) {
+	h.handleMediaUpload(w, r, "receipts", "Foto nota berhasil diunggah.")
+}
+
+// UploadMedia handles POST /api/v1/media/upload for web/mobile general images.
+func (h *Handler) UploadMedia(w http.ResponseWriter, r *http.Request) {
+	h.handleMediaUpload(w, r, "general", "File gambar berhasil diunggah.")
+}
+
+// GetMediaPresignedURL handles GET /api/v1/media/presign?key=<tenant_id>/...
+func (h *Handler) GetMediaPresignedURL(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	tenantID, _, _, err := h.resolveTenant(ctx, r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "TENANT_REQUIRED", "Tenant tidak valid.")
 		return
 	}
-	targetPath := filepath.Join(targetDir, filename)
-	if err := os.WriteFile(targetPath, data, 0o644); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyimpan file foto nota di server.")
+	rawKey := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("key")), "/")
+	key, ok := storage.CleanObjectKey(rawKey)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "INVALID_OBJECT_KEY", "Parameter key objek tidak valid.")
+		return
+	}
+	if !strings.HasPrefix(key, tenantID.String()+"/") {
+		writeErr(w, http.StatusForbidden, "FORBIDDEN", "Akses presigned URL lintas tenant ditolak.")
 		return
 	}
 
-	publicURL := receiptURLPrefix + monthFolder + "/" + filename
-	writeOK(w, http.StatusCreated, "Foto nota berhasil diunggah.", map[string]any{
-		"receipt_image_url": publicURL,
-		"file_size_bytes":   len(data),
-		"content_type":      contentType,
+	proxyURL := receiptURLPrefix + key
+	if h.storageResolver == nil {
+		writeOK(w, http.StatusOK, "URL media lokal.", map[string]any{
+			"object_key":       key,
+			"storage_driver":   "local",
+			"storage_provider": "LOCAL",
+			"bucket":           "",
+			"presigned_url":    "",
+			"proxy_url":        proxyURL,
+		})
+		return
+	}
+
+	resolved := h.storageResolver.ForTenant(ctx, tenantID)
+	presigned := ""
+	driverName, providerName, bucketName := "local", "LOCAL", ""
+	if resolved.Store != nil {
+		driverName = resolved.Store.Driver()
+		providerName = resolved.Store.Provider()
+		bucketName = resolved.Store.Bucket()
+		if driverName == "s3" {
+			u, pErr := resolved.Store.PresignGetURL(key, resolved.PresignTTL)
+			if pErr != nil {
+				writeErr(w, http.StatusInternalServerError, "PRESIGN_FAILED", pErr.Error())
+				return
+			}
+			presigned = u
+		}
+	}
+
+	writeOK(w, http.StatusOK, "URL akses media berhasil dibuat.", map[string]any{
+		"object_key":         key,
+		"storage_driver":     driverName,
+		"storage_provider":   providerName,
+		"bucket":             bucketName,
+		"presigned_url":      presigned,
+		"proxy_url":          proxyURL,
+		"expires_in_seconds": int64(resolved.PresignTTL.Seconds()),
 	})
 }
 
-// ServeReportImage securely serves uploaded receipt images from /pool/report/image/*.
+// ServeReportImage securely serves uploaded images from the active ObjectStorage (S3/MinIO/RustFS/GCS)
+// with graceful fallback to local disk for pre-migration files.
 func (h *Handler) ServeReportImage(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(chi.URLParam(r, "*"), "/")
-	if rel == "" || strings.Contains(rel, "..") || strings.Contains(rel, `\`) {
-		writeErr(w, http.StatusBadRequest, "INVALID_IMAGE_PATH", "Path foto nota tidak valid.")
+	cleanKey, ok := storage.CleanObjectKey(rel)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "INVALID_IMAGE_PATH", "Path foto tidak valid.")
 		return
 	}
-	ext := strings.ToLower(filepath.Ext(rel))
+	ext := strings.ToLower(filepath.Ext(cleanKey))
 	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
-		writeErr(w, http.StatusForbidden, "FORBIDDEN_FILE_TYPE", "Hanya file gambar nota yang dapat diakses.")
+		writeErr(w, http.StatusForbidden, "FORBIDDEN_FILE_TYPE", "Hanya file gambar yang dapat diakses.")
+		return
+	}
+
+	fallbackLocal := true
+	if h.storageResolver != nil {
+		var tenantID uuid.UUID
+		firstSeg := strings.SplitN(cleanKey, "/", 2)[0]
+		if parsed, pErr := uuid.Parse(firstSeg); pErr == nil {
+			tenantID = parsed
+		} else {
+			tenantID, _, _, _ = h.resolveTenant(r.Context(), r)
+		}
+
+		resolved := h.storageResolver.ForTenant(r.Context(), tenantID)
+		fallbackLocal = resolved.FallbackLocalRead
+
+		if resolved.Store != nil && resolved.Store.Driver() == "s3" {
+			obj, gErr := resolved.Store.Get(r.Context(), cleanKey)
+			if gErr == nil {
+				defer obj.Body.Close()
+				w.Header().Set("Content-Type", obj.ContentType)
+				if obj.ContentLength > 0 {
+					w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.ContentLength))
+				}
+				w.Header().Set("Cache-Control", "private, max-age=3600")
+				w.Header().Set("X-Storage-Driver", "s3")
+				w.Header().Set("X-Storage-Provider", resolved.Store.Provider())
+				_, _ = io.Copy(w, obj.Body)
+				return
+			}
+			if !errors.Is(gErr, storage.ErrNotFound) {
+				writeErr(w, http.StatusBadGateway, "STORAGE_READ_ERROR", "Gagal membaca foto dari object storage: "+gErr.Error())
+				return
+			}
+		}
+	}
+
+	if !fallbackLocal {
+		writeErr(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "Foto tidak ditemukan di object storage.")
 		return
 	}
 
@@ -888,17 +1064,18 @@ func (h *Handler) ServeReportImage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Konfigurasi storage tidak valid.")
 		return
 	}
-	fullPath, err := filepath.Abs(filepath.Join(cleanBase, filepath.FromSlash(rel)))
+	fullPath, err := filepath.Abs(filepath.Join(cleanBase, filepath.FromSlash(cleanKey)))
 	if err != nil || !strings.HasPrefix(strings.ToLower(fullPath), strings.ToLower(cleanBase+string(os.PathSeparator))) {
-		writeErr(w, http.StatusForbidden, "INVALID_IMAGE_PATH", "Akses path di luar direktori foto nota ditolak.")
+		writeErr(w, http.StatusForbidden, "INVALID_IMAGE_PATH", "Akses path di luar direktori foto ditolak.")
 		return
 	}
 
 	if _, err := os.Stat(fullPath); err != nil {
-		writeErr(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "Foto nota tidak ditemukan.")
+		writeErr(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "Foto tidak ditemukan.")
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Storage-Driver", "local")
 	http.ServeFile(w, r, fullPath)
 }
 

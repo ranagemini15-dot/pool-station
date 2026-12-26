@@ -122,6 +122,7 @@ type DriverScheduleView struct {
 // ListDriverSchedulesFilter holds optional filters for GET /api/v1/drivers/schedules.
 type ListDriverSchedulesFilter struct {
 	DriverID     *uuid.UUID
+	DriverUserID *uuid.UUID
 	ScheduleType string
 	Page         int
 	Limit        int

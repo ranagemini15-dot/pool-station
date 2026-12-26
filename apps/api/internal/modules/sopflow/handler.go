@@ -23,6 +23,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"pool-station/api/internal/middleware"
+	"pool-station/api/internal/pkg/storage"
 )
 
 // AlertNotifier sends out-of-band WA/Telegram/CRM notifications for SOP watchdog events.
@@ -32,10 +33,11 @@ type AlertNotifier interface {
 }
 
 type Handler struct {
-	pool           *pgxpool.Pool
-	reportImageDir string
-	notifier       AlertNotifier
-	eventPublisher func(tenantID uuid.UUID, eventName string, payload map[string]any)
+	pool            *pgxpool.Pool
+	reportImageDir  string
+	storageResolver *storage.Resolver
+	notifier        AlertNotifier
+	eventPublisher  func(tenantID uuid.UUID, eventName string, payload map[string]any)
 }
 
 func (h *Handler) SetNotifier(n AlertNotifier) {
@@ -65,6 +67,14 @@ func NewHandlerWithStorage(pool *pgxpool.Pool, reportImageDir string) *Handler {
 	return &Handler{pool: pool, reportImageDir: dir}
 }
 
+func NewHandlerWithStorageResolver(pool *pgxpool.Pool, reportImageDir string, resolver *storage.Resolver) *Handler {
+	dir := strings.TrimSpace(reportImageDir)
+	if dir == "" {
+		dir = "pool/report/image"
+	}
+	return &Handler{pool: pool, reportImageDir: dir, storageResolver: resolver}
+}
+
 func (h *Handler) RegisterPublicRoutes(r chi.Router, prefix string) {
 	p := strings.TrimRight(prefix, "/")
 	r.Get(p+"/public/booking/bootstrap", h.PublicBootstrap)
@@ -89,6 +99,8 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/driver/history", h.ListDriverJobHistory)
 	r.Get("/driver/schedule", h.GetDriverUnifiedSchedule)
 	r.Post("/driver/expenses/upload-receipt", h.UploadExpenseReceipt)
+	r.Post("/media/upload", h.UploadMedia)
+	r.Get("/media/presign", h.GetMediaPresignedURL)
 	r.Get("/driver/expenses", h.ListDriverExpenses)
 	r.Post("/driver/expenses", h.CreateDriverExpense)
 	r.Patch("/driver/expenses/{id}", h.UpdateDriverExpense)
@@ -1449,9 +1461,20 @@ func (h *Handler) GetBookingWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	whereSQL := `b.id = $2`
+	args := []any{bookingID}
+	if meta, hasMeta := middleware.GetRequestMeta(ctx); hasMeta && middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			writeErr(w, http.StatusForbidden, "FORBIDDEN", "Identitas supir wajib diisi untuk mengakses workflow ini.")
+			return
+		}
+		whereSQL = `b.id = $2 AND (b.requester_id = $3 OR d.user_id = $3)`
+		args = append(args, *meta.UserID)
+	}
+
 	var items []SOPWorkflowDetail
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		items, err = h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
+		items, err = h.queryWorkflowByFilter(ctx, tx, tenantID, whereSQL, args...)
 		return err
 	})
 	if err != nil || len(items) == 0 {

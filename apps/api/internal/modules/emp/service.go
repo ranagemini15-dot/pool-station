@@ -120,9 +120,17 @@ func (s *Service) ListDrivers(ctx context.Context) ([]AvailableDriver, error) {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
 	}
 
+	var driverUserID *uuid.UUID
+	if middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			return []AvailableDriver{}, nil
+		}
+		driverUserID = meta.UserID
+	}
+
 	var drivers []AvailableDriver
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-		items, err := s.repo.ListDrivers(ctx, tx, meta.TenantID)
+		items, err := s.repo.ListDrivers(ctx, tx, meta.TenantID, driverUserID)
 		if err != nil {
 			return err
 		}
@@ -145,6 +153,14 @@ func (s *Service) ListAvailableDrivers(ctx context.Context, start, end time.Time
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TIME_RANGE", "end_time harus lebih besar dari start_time")
 	}
 
+	var driverUserID *uuid.UUID
+	if middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			return []AvailableDriver{}, nil
+		}
+		driverUserID = meta.UserID
+	}
+
 	var drivers []AvailableDriver
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
 		bufferMinutes, err := s.repo.GetBufferMinutes(ctx, tx, meta.TenantID)
@@ -152,7 +168,7 @@ func (s *Service) ListAvailableDrivers(ctx context.Context, start, end time.Time
 			return err
 		}
 		blockedEnd := end.Add(time.Duration(bufferMinutes) * time.Minute)
-		items, err := s.repo.ListAvailableDrivers(ctx, tx, meta.TenantID, start, end, blockedEnd)
+		items, err := s.repo.ListAvailableDrivers(ctx, tx, meta.TenantID, start, end, blockedEnd, driverUserID)
 		if err != nil {
 			return err
 		}
@@ -366,6 +382,13 @@ func (s *Service) ListDriverSchedules(ctx context.Context, filter ListDriverSche
 		filter.Limit = 50
 	} else if filter.Limit > 200 {
 		filter.Limit = 200
+	}
+	if middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			return []DriverScheduleView{}, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: 0}, nil
+		}
+		filter.DriverUserID = meta.UserID
+		filter.DriverID = nil
 	}
 
 	var (

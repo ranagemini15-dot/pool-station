@@ -32,7 +32,9 @@ import (
 	"pool-station/api/internal/modules/rbac"
 	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/sys"
+	"pool-station/api/internal/modules/sysstorage"
 	"pool-station/api/internal/pkg"
+	"pool-station/api/internal/pkg/storage"
 )
 
 type compositeEventBus struct {
@@ -79,7 +81,44 @@ func main() {
 	if err := os.MkdirAll(cfg.ReportImageDir, 0o755); err != nil {
 		log.Fatalf("init report image dir: %v", err)
 	}
-	sopHandler := sopflow.NewHandlerWithStorage(pool, cfg.ReportImageDir)
+	encKeyBytes := pkg.DeriveAES256Key(cfg.IntegrationEncKey)
+	localStore, err := storage.NewLocalStore(cfg.ReportImageDir)
+	if err != nil {
+		log.Fatalf("init local storage: %v", err)
+	}
+	var defaultStore storage.ObjectStorage = localStore
+	if cfg.StorageDriver == "s3" {
+		s3Store, s3Err := storage.NewS3Store(storage.S3Config{
+			Provider:      cfg.StorageProvider,
+			Endpoint:      cfg.S3Endpoint,
+			Bucket:        cfg.S3Bucket,
+			Region:        cfg.S3Region,
+			AccessKey:     cfg.S3AccessKey,
+			SecretKey:     cfg.S3SecretKey,
+			UsePathStyle:  cfg.S3UsePathStyle,
+			PublicBaseURL: cfg.S3PublicBaseURL,
+		})
+		if s3Err != nil {
+			if cfg.AppEnv == "development" {
+				log.Printf("WARNING: init default S3 storage gagal (%v); fallback ke local store", s3Err)
+			} else {
+				log.Fatalf("init S3 storage: %v", s3Err)
+			}
+		} else {
+			defaultStore = s3Store
+			hcCtx, hcCancel := context.WithTimeout(rootCtx, 5*time.Second)
+			if hcErr := s3Store.HealthCheck(hcCtx); hcErr != nil {
+				log.Printf("WARNING: health check default S3 (%s -> %s/%s) gagal: %v", s3Store.Provider(), s3Store.Endpoint(), s3Store.Bucket(), hcErr)
+			} else {
+				log.Printf("Object storage ready: %s -> %s/%s", s3Store.Provider(), s3Store.Endpoint(), s3Store.Bucket())
+			}
+			hcCancel()
+		}
+	}
+	presignTTL := time.Duration(cfg.S3PresignTTLMinutes) * time.Minute
+	storageResolver := storage.NewResolver(pool, encKeyBytes, defaultStore, localStore, presignTTL)
+	sopHandler := sopflow.NewHandlerWithStorageResolver(pool, cfg.ReportImageDir, storageResolver)
+	sysStorageHandler := sysstorage.NewHandler(pool, encKeyBytes, storageResolver)
 	opsService := ops.NewService(pool, ops.NewRepository())
 	opsHandler := ops.NewHandler(opsService)
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
@@ -88,7 +127,6 @@ func main() {
 	dynHandler := dynmaster.NewHandler(dynmaster.NewService(pool, dynmaster.NewRepository()))
 
 	intRepo := integration.NewRepository()
-	encKeyBytes := pkg.DeriveAES256Key(cfg.IntegrationEncKey)
 	webhookDispatcher := integration.NewDispatcher(pool, intRepo, encKeyBytes)
 	intService := integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey)
 	intHandler := integration.NewHandler(intService)
@@ -158,11 +196,32 @@ func main() {
 				return
 			}
 
+			storageInfo := map[string]any{
+				"driver":   defaultStore.Driver(),
+				"provider": defaultStore.Provider(),
+				"bucket":   defaultStore.Bucket(),
+				"status":   "ok",
+			}
+			var activeTenantID uuid.UUID
+			if tErr := pool.QueryRow(pingCtx, `SELECT id FROM sys_tenants WHERE is_active = TRUE ORDER BY created_at ASC LIMIT 1`).Scan(&activeTenantID); tErr == nil {
+				resolved := storageResolver.ForTenant(pingCtx, activeTenantID)
+				if resolved.Store != nil {
+					storageInfo["driver"] = resolved.Store.Driver()
+					storageInfo["provider"] = resolved.Store.Provider()
+					storageInfo["bucket"] = resolved.Store.Bucket()
+					if hcErr := resolved.Store.HealthCheck(pingCtx); hcErr != nil {
+						storageInfo["status"] = "degraded"
+						storageInfo["error"] = hcErr.Error()
+					}
+				}
+			}
+
 			pkg.RespondOK(w, http.StatusOK, "Pool Station EAM API v2.8.0 running", map[string]any{
 				"status":   "ok",
 				"version":  "2.8.0",
 				"env":      cfg.AppEnv,
 				"database": "connected",
+				"storage":  storageInfo,
 			}, nil)
 		})
 
@@ -240,6 +299,7 @@ func main() {
 
 			// 3b. comm: Email SMTP, WhatsApp Gateway & Telegram alerts
 			commHandler.RegisterProtectedRoutes(protected)
+			sysStorageHandler.RegisterProtectedRoutes(protected)
 
 			// 4. integration: Connectors, Webhooks, Delivery Logs & Replay
 			protected.With(appmw.RequirePermission("integration:view")).Get("/integrations/connectors", intHandler.ListConnectors)

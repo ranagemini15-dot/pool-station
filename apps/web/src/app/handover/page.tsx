@@ -1,7 +1,7 @@
 "use client";
 import { SecurityGateSopConsole } from "@/components/domain/SecurityGateSopConsole";
 import * as React from "react";
-import { AlertCircle, CheckCircle2, MapPin, QrCode, RefreshCw } from "lucide-react";
+import { AlertCircle, CheckCircle2, MapPin, QrCode, RefreshCw, Upload } from "lucide-react";
 import {
   ApiClientError,
   checkInBooking,
@@ -10,6 +10,8 @@ import {
   getFleetCards,
   getInspectionTemplates,
   getVehicles,
+  resolveMediaUrl,
+  uploadMediaFile,
 } from "@/lib/api";
 import type { DocumentVerifyResult } from "@/lib/bookingDocumentsApi";
 import type { Booking, FleetCard, InspectionTemplate, Vehicle } from "@/lib/types";
@@ -44,6 +46,7 @@ function HandoverContent() {
   const [cardBalance, setCardBalance] = React.useState("");
   const [checklist, setChecklist] = React.useState<Record<string, boolean>>({});
   const [photoUrl, setPhotoUrl] = React.useState("");
+  const [uploadingPhoto, setUploadingPhoto] = React.useState(false);
   const [lat, setLat] = React.useState("-6.9435");
   const [lng, setLng] = React.useState("107.6512");
   const [notes, setNotes] = React.useState("");
@@ -417,8 +420,59 @@ function HandoverContent() {
           )}
 
           <div className="space-y-1.5">
-            <Label htmlFor="ho-photo">URL Foto Bukti Inspeksi (Wajib jika ada FAIL)</Label>
-            <Input id="ho-photo" placeholder="https://storage.../foto-bodi.jpg" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
+            <Label htmlFor="ho-photo">Foto Bukti Inspeksi (Wajib jika ada FAIL)</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary">
+                <Upload className="h-3.5 w-3.5 text-primary" />
+                {uploadingPhoto ? "Mengunggah..." : "Unggah Foto"}
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  disabled={uploadingPhoto}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadingPhoto(true);
+                    setFormError(null);
+                    try {
+                      const uploaded = await uploadMediaFile(file, "inspections");
+                      setPhotoUrl(uploaded.media_url);
+                    } catch (err) {
+                      setFormError(
+                        err instanceof ApiClientError
+                          ? err.message
+                          : "Gagal mengunggah foto inspeksi."
+                      );
+                    } finally {
+                      setUploadingPhoto(false);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+              </label>
+              {photoUrl && (
+                <a
+                  href={resolveMediaUrl(photoUrl)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  Buka Foto
+                </a>
+              )}
+            </div>
+            <Input id="ho-photo" placeholder="/pool/report/image/... atau https://..." value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
+            {photoUrl && (
+              <div className="overflow-hidden rounded-lg border border-border bg-muted/40 p-1">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={resolveMediaUrl(photoUrl)}
+                  alt="Preview bukti inspeksi"
+                  className="max-h-36 w-auto rounded object-contain"
+                />
+              </div>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="ho-notes">Catatan</Label>

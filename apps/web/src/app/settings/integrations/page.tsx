@@ -1,10 +1,12 @@
 "use client";
 
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  HardDrive,
   Pencil,
   Play,
   PlugZap,
@@ -33,6 +35,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
+import { ObjectStorageSettingsPanel } from "@/components/domain/ObjectStorageSettingsPanel";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
 const HEADER_NAME_REGEX = /^[A-Za-z0-9-]+$/;
@@ -95,7 +98,11 @@ function asStringArray(summary: Record<string, unknown>, key: string): string[] 
 
 function IntegrationsContent() {
   const { can } = useRole();
+  const searchParams = useSearchParams();
   const canManage = can("action:manage_integrations");
+  const [pageTab, setPageTab] = React.useState<"connectors" | "storage">(
+    searchParams.get("tab") === "storage" ? "storage" : "connectors"
+  );
 
   const [connectors, setConnectors] = React.useState<IntegrationConnector[]>([]);
   const [statusFilter, setStatusFilter] = React.useState<
@@ -530,26 +537,62 @@ function IntegrationsContent() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={loadData}
-            disabled={loading}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-            />
-            Muat Ulang
-          </Button>
-          {canManage && (
-            <Button variant="accent" size="sm" onClick={openCreateModal}>
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Konektor
-            </Button>
+          {pageTab === "connectors" && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={loadData}
+                disabled={loading}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                />
+                Muat Ulang
+              </Button>
+              {canManage && (
+                <Button variant="accent" size="sm" onClick={openCreateModal}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Konektor
+                </Button>
+              )}
+            </>
           )}
         </div>
       </div>
 
+      {/* Top Page Tabs: Konektor API vs Object Storage */}
+      <div className="inline-flex rounded-lg border border-border bg-card p-1">
+        <button
+          type="button"
+          onClick={() => setPageTab("connectors")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+            pageTab === "connectors"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <PlugZap className="h-3.5 w-3.5" />
+          Konektor API (HRIS / ERP / WA / GPS)
+        </button>
+        <button
+          type="button"
+          onClick={() => setPageTab("storage")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+            pageTab === "storage"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <HardDrive className="h-3.5 w-3.5" />
+          Object Storage (MinIO / RustFS / GCS / S3)
+        </button>
+      </div>
+
+      {pageTab === "storage" ? (
+        <ObjectStorageSettingsPanel canManage={canManage} />
+      ) : (
+        <>
       {connectors.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
@@ -1452,6 +1495,8 @@ function IntegrationsContent() {
           </div>
         )}
       </DrawerModal>
+        </>
+      )}
     </div>
   );
 }
@@ -1459,7 +1504,15 @@ function IntegrationsContent() {
 export default function IntegrationsPage() {
   return (
     <RouteGuard permission="view:settings_integrations">
-      <IntegrationsContent />
+      <React.Suspense
+        fallback={
+          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+            Memuat pengaturan integrasi...
+          </div>
+        }
+      >
+        <IntegrationsContent />
+      </React.Suspense>
     </RouteGuard>
   );
 }

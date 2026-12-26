@@ -237,6 +237,13 @@ WHERE b.tenant_id = $1 AND b.id = $2`
 			return qErr
 		}
 
+		if middleware.IsDriverOnly(meta) {
+			isOwn := meta.UserID != nil && (requesterID == *meta.UserID || (driverUserID != nil && *driverUserID == *meta.UserID))
+			if !isOwn {
+				return pkg.NewAppError(http.StatusForbidden, "FORBIDDEN", "Supir hanya dapat melihat dokumen perjalanan untuk penugasan miliknya sendiri")
+			}
+		}
+
 		// Role & ownership authorization
 		isPrivileged := actorRole == "SUPER_ADMIN" || actorRole == "ADMIN_GA" || actorRole == "SECURITY" || actorRole == "APPROVER"
 		isRequester := meta.UserID != nil && *meta.UserID == requesterID

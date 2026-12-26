@@ -199,7 +199,13 @@ func (r *Repository) EnsureDriverProfile(ctx context.Context, tx pgx.Tx, tenantI
 }
 
 // ListDrivers returns all active internal drivers registered for the tenant (single source of truth: role DRIVER).
-func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]AvailableDriver, error) {
+func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, driverUserID *uuid.UUID) ([]AvailableDriver, error) {
+	args := []any{tenantID}
+	userClause := ""
+	if driverUserID != nil {
+		userClause = "\n\t\t  AND d.user_id = $2"
+		args = append(args, *driverUserID)
+	}
 	query := `
 		SELECT
 			d.id AS driver_id,
@@ -214,11 +220,11 @@ func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 		FROM emp_driver d
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
 		WHERE d.tenant_id = $1
-		  AND ` + activeDriverRoleFilter + `
+		  AND ` + activeDriverRoleFilter + userClause + `
 		ORDER BY u.full_name ASC
 	`
 
-	rows, err := tx.Query(ctx, query, tenantID)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list drivers: %w", err)
 	}
@@ -251,7 +257,13 @@ func (r *Repository) ListDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 // ListAvailableDrivers returns internal drivers available 24/7.
 // Regular SHIFT and normal weekend/holiday OFF rows do NOT block availability;
 // only LEAVE/SICK/PERMIT, ALPA/mangkir OFF rows, active pool bookings, or active driver-only assignments block.
-func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, start, end, blockedEnd time.Time) ([]AvailableDriver, error) {
+func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, start, end, blockedEnd time.Time, driverUserID *uuid.UUID) ([]AvailableDriver, error) {
+	args := []any{tenantID, start, end, blockedEnd}
+	userClause := ""
+	if driverUserID != nil {
+		userClause = "\n\t\t  AND d.user_id = $5"
+		args = append(args, *driverUserID)
+	}
 	query := `
 		SELECT
 			d.id AS driver_id,
@@ -287,7 +299,7 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 		INNER JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
 		WHERE d.tenant_id = $1
 		  AND d.is_available = true
-		  AND ` + activeDriverRoleFilter + `
+		  AND ` + activeDriverRoleFilter + userClause + `
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM emp_driver_schedules s
@@ -325,7 +337,7 @@ func (r *Repository) ListAvailableDrivers(ctx context.Context, tx pgx.Tx, tenant
 		ORDER BY u.full_name ASC
 	`
 
-	rows, err := tx.Query(ctx, query, tenantID, start, end, blockedEnd)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list available drivers: %w", err)
 	}
@@ -563,6 +575,11 @@ func (r *Repository) ListDriverSchedules(ctx context.Context, tx pgx.Tx, tenantI
 	if filter.DriverID != nil {
 		conditions = append(conditions, fmt.Sprintf("s.driver_id = $%d", idx))
 		args = append(args, *filter.DriverID)
+		idx++
+	}
+	if filter.DriverUserID != nil {
+		conditions = append(conditions, fmt.Sprintf("d.user_id = $%d", idx))
+		args = append(args, *filter.DriverUserID)
 		idx++
 	}
 	if filter.ScheduleType != "" {

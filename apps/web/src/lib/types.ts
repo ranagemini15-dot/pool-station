@@ -1148,3 +1148,72 @@ export interface CreateVehicleMedicalRecordPayload {
   findings?: string;
   replacement_plate?: string;
 }
+
+export type StorageProvider =
+  | "LOCAL"
+  | "MINIO"
+  | "RUSTFS"
+  | "GCS_S3"
+  | "AWS_S3"
+  | "CLOUDFLARE_R2"
+  | "S3_CUSTOM";
+
+export interface ObjectStorageSettings {
+  tenant_id: string;
+  provider: StorageProvider;
+  endpoint: string;
+  bucket: string;
+  region: string;
+  access_key_masked: string;
+  has_access_key: boolean;
+  has_secret_key: boolean;
+  use_path_style: boolean;
+  public_base_url: string;
+  presign_ttl_minutes: number;
+  fallback_local_read: boolean;
+  is_active: boolean;
+  last_test_at?: string | null;
+  last_test_status?: "OK" | "FAILED" | null;
+  last_test_message: string;
+  updated_at?: string | null;
+  active_runtime_driver: string;
+  active_runtime_provider: string;
+  active_runtime_bucket: string;
+}
+
+export interface UpdateObjectStoragePayload {
+  provider: StorageProvider;
+  endpoint: string;
+  bucket: string;
+  region: string;
+  access_key?: string;
+  secret_key?: string;
+  use_path_style: boolean;
+  public_base_url: string;
+  presign_ttl_minutes: number;
+  fallback_local_read: boolean;
+  is_active: boolean;
+}
+
+export interface StorageTestResult {
+  reachable: boolean;
+  can_write: boolean;
+  latency_ms: number;
+  provider: string;
+  endpoint: string;
+  bucket: string;
+  message: string;
+}
+
+export interface MediaUploadResult {
+  receipt_image_url: string;
+  media_url: string;
+  object_key: string;
+  category: string;
+  storage_driver: string;
+  storage_provider: string;
+  bucket: string;
+  presigned_url?: string;
+  file_size_bytes: number;
+  content_type: string;
+}

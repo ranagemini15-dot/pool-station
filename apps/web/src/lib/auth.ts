@@ -131,6 +131,35 @@ export function clearAuthSession(): void {
   }
 }
 
+export function isDriverOnlyRole(
+  roles?: string[] | null,
+  fallbackRole?: string | null
+): boolean {
+  const candidates = new Set<string>();
+  for (const r of roles ?? []) {
+    const clean = r.trim().toUpperCase();
+    if (clean) candidates.add(clean);
+  }
+  const fb = (fallbackRole ?? "").trim().toUpperCase();
+  if (fb) candidates.add(fb);
+
+  if (!candidates.has("DRIVER")) return false;
+  return (
+    !candidates.has("SUPER_ADMIN") &&
+    !candidates.has("ADMIN_GA") &&
+    !candidates.has("APPROVER") &&
+    !candidates.has("SECURITY")
+  );
+}
+
+export function isAllowedDriverWebPath(pathname: string): boolean {
+  const clean = pathname.split("?")[0] || "/";
+  if (clean === "/drivers/schedule") return true;
+  if (clean === "/help") return true;
+  if (clean === "/login" || clean.startsWith("/m/")) return true;
+  return /^\/bookings\/[^/]+\/print$/.test(clean);
+}
+
 export function homeRouteForRole(role: string): string {
   switch (role.toUpperCase()) {
     case "SECURITY":
@@ -138,7 +167,7 @@ export function homeRouteForRole(role: string): string {
     case "APPROVER":
       return "/approvals";
     case "DRIVER":
-      return "/board";
+      return "/drivers/schedule";
     case "USER":
       return "/bookings";
     default:

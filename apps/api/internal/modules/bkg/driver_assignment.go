@@ -415,8 +415,12 @@ func (s *Service) ListDriverAssignments(ctx context.Context, filter ListDriverAs
 			return nil, pkg.ApiMeta{}, pkg.NewAppError(http.StatusBadRequest, "INVALID_STATUS", "Status penugasan supir harus SCHEDULED, IN_PROGRESS, COMPLETED, atau CANCELLED")
 		}
 	}
-	if meta.UserID != nil && !middleware.HasRole(meta, "SUPER_ADMIN", "ADMIN_GA") && middleware.HasRole(meta, "DRIVER") {
+	if middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			return []DriverAssignment{}, pkg.ApiMeta{Page: 1, Limit: 50, Total: 0}, nil
+		}
 		filter.DriverUserID = meta.UserID
+		filter.DriverID = nil
 	}
 	if filter.Page <= 0 {
 		filter.Page = 1

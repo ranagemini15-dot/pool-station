@@ -138,6 +138,16 @@ List<RoleTabItem> tabsForRole(AppRole role) {
 
 /// Filter tab dinamis mengikuti izin efektif (/auth/me) termasuk Extra Allow / Explicit Deny.
 List<RoleTabItem> tabsForSession(UserSession session) {
+  if (session.isDriverOnly) {
+    final driverBase = tabsForRole(AppRole.driver);
+    final driverVisible = driverBase
+        .where((tab) => session.hasAnyPermission(tab.anyPermissions))
+        .toList();
+    return driverVisible.isNotEmpty
+        ? driverVisible
+        : <RoleTabItem>[driverBase.first];
+  }
+
   final base = tabsForRole(session.role);
   final visible = base
       .where((tab) => session.hasAnyPermission(tab.anyPermissions))
@@ -161,6 +171,17 @@ List<RoleTabItem> tabsForSession(UserSession session) {
   return visible.isNotEmpty ? visible : <RoleTabItem>[base.first];
 }
 
+bool _isAllowedDriverMobilePath(String path) {
+  if (path == '/driver' ||
+      path == '/driver/schedule' ||
+      path == '/driver/expenses' ||
+      path == '/incident' ||
+      path == '/help') {
+    return true;
+  }
+  return RegExp(r'^/bookings/[^/]+/document$').hasMatch(path);
+}
+
 String homeRouteForRole(AppRole role) => tabsForRole(role).first.route;
 
 String homeRouteForSession(UserSession session) =>
@@ -182,6 +203,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       if (!session.authHydrated) return null;
       if (!session.isAuthenticated && !isLoginRoute) return '/login';
       if (session.isAuthenticated && isLoginRoute) {
+        return homeRouteForSession(session);
+      }
+      if (session.isAuthenticated &&
+          session.isDriverOnly &&
+          !_isAllowedDriverMobilePath(state.uri.path)) {
         return homeRouteForSession(session);
       }
       return null;

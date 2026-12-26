@@ -34,6 +34,7 @@ interface DriverJobHistoryTabProps {
   summary: DriverJobHistorySummary;
   loading: boolean;
   driverFilter: string;
+  hideDriverColumn?: boolean;
 }
 
 export function DriverJobHistoryTab({
@@ -41,6 +42,7 @@ export function DriverJobHistoryTab({
   summary,
   loading,
   driverFilter,
+  hideDriverColumn = false,
 }: DriverJobHistoryTabProps) {
   const [statusFilter, setStatusFilter] = React.useState<
     "ALL" | "COMPLETED" | "CANCELLED"
@@ -155,7 +157,11 @@ export function DriverJobHistoryTab({
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari kode, supir, pemohon, plat, tujuan..."
+            placeholder={
+              hideDriverColumn
+                ? "Cari kode, pemohon, plat, tujuan..."
+                : "Cari kode, supir, pemohon, plat, tujuan..."
+            }
             className="h-8 pl-8 text-xs"
           />
         </div>
@@ -179,7 +185,9 @@ export function DriverJobHistoryTab({
         <table className="w-full text-left text-xs">
           <thead className="border-b border-border bg-muted text-muted-foreground">
             <tr>
-              <th className="px-4 py-2.5 font-medium">Supir</th>
+              {!hideDriverColumn && (
+                <th className="px-4 py-2.5 font-medium">Supir</th>
+              )}
               <th className="px-4 py-2.5 font-medium">Jenis &amp; Kendaraan</th>
               <th className="px-4 py-2.5 font-medium">Pemohon &amp; Tujuan</th>
               <th className="px-4 py-2.5 font-medium">Waktu &amp; Durasi</th>
@@ -191,7 +199,7 @@ export function DriverJobHistoryTab({
             {loading ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={hideDriverColumn ? 5 : 6}
                   className="px-4 py-8 text-center text-muted-foreground"
                 >
                   Memuat riwayat pekerjaan supir...
@@ -200,7 +208,7 @@ export function DriverJobHistoryTab({
             ) : filtered.length === 0 ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={hideDriverColumn ? 5 : 6}
                   className="px-4 py-8 text-center text-muted-foreground"
                 >
                   Belum ada riwayat pekerjaan supir untuk filter ini.
@@ -212,14 +220,16 @@ export function DriverJobHistoryTab({
                   key={`${it.task_kind}-${it.task_id}`}
                   className="transition-colors hover:bg-secondary/30"
                 >
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-foreground">
-                      {it.driver_name}
-                    </p>
-                    <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                      {it.driver_employee_id} · {it.task_code}
-                    </p>
-                  </td>
+                  {!hideDriverColumn && (
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-foreground">
+                        {it.driver_name}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {it.driver_employee_id} · {it.task_code}
+                      </p>
+                    </td>
+                  )}
                   <td className="px-4 py-3">
                     <span
                       className={`inline-flex items-center gap-1 rounded border px-1.5 py-0 text-[10px] font-semibold ${

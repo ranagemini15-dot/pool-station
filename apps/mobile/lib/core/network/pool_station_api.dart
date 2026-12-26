@@ -281,11 +281,15 @@ class PoolStationApi {
   }
 
   /// Upload file media lokal untuk tahap 1 OfflineSyncService.
-  Future<String> uploadOfflineMediaFile(String localFilePath) async {
+  Future<String> uploadOfflineMediaFile(
+    String localFilePath, {
+    String category = 'inspections',
+  }) async {
     try {
       final filename = localFilePath.split(RegExp(r'[/\\]')).last;
       final form = FormData.fromMap({
         'file': await MultipartFile.fromFile(localFilePath, filename: filename),
+        'category': category,
       });
       final res = await _dio.post<dynamic>(
         '/driver/expenses/upload-receipt',

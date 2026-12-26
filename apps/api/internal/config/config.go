@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -11,14 +12,24 @@ import (
 
 // Config holds application configuration loaded from environment variables.
 type Config struct {
-	AppEnv             string
-	AppPort            string
-	DBURL              string
-	JWTSecret          string
-	HRISWebhookSecret  string
-	IntegrationEncKey  string
-	ReportImageDir     string
-	CORSAllowedOrigins []string
+	AppEnv              string
+	AppPort             string
+	DBURL               string
+	JWTSecret           string
+	HRISWebhookSecret   string
+	IntegrationEncKey   string
+	ReportImageDir      string
+	StorageDriver       string
+	StorageProvider     string
+	S3Endpoint          string
+	S3Bucket            string
+	S3Region            string
+	S3AccessKey         string
+	S3SecretKey         string
+	S3UsePathStyle      bool
+	S3PublicBaseURL     string
+	S3PresignTTLMinutes int
+	CORSAllowedOrigins  []string
 }
 
 // Load reads .env (if present) and parses required environment variables.
@@ -27,14 +38,51 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	s3Endpoint := strings.TrimSpace(os.Getenv("S3_ENDPOINT"))
+	s3Bucket := getEnv("S3_BUCKET", "pool-station-media")
+	s3AccessKey := strings.TrimSpace(os.Getenv("S3_ACCESS_KEY"))
+	s3SecretKey := strings.TrimSpace(os.Getenv("S3_SECRET_KEY"))
+	storageDriver := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_DRIVER")))
+	if storageDriver == "" {
+		if s3Endpoint != "" && s3Bucket != "" && s3AccessKey != "" && s3SecretKey != "" {
+			storageDriver = "s3"
+		} else {
+			storageDriver = "local"
+		}
+	}
+
+	usePathStyle := true
+	if raw := strings.TrimSpace(os.Getenv("S3_USE_PATH_STYLE")); raw != "" {
+		if b, err := strconv.ParseBool(raw); err == nil {
+			usePathStyle = b
+		}
+	}
+
+	presignTTL := 15
+	if raw := strings.TrimSpace(os.Getenv("S3_PRESIGN_TTL_MINUTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 10080 {
+			presignTTL = n
+		}
+	}
+
 	cfg := &Config{
-		AppEnv:            getEnv("APP_ENV", "development"),
-		AppPort:           getEnv("APP_PORT", "8080"),
-		DBURL:             strings.TrimSpace(os.Getenv("DB_URL")),
-		JWTSecret:         strings.TrimSpace(os.Getenv("JWT_SECRET")),
-		HRISWebhookSecret: strings.TrimSpace(os.Getenv("HRIS_WEBHOOK_SECRET")),
-		IntegrationEncKey: strings.TrimSpace(os.Getenv("INTEGRATION_ENC_KEY")),
-		ReportImageDir:    getEnv("REPORT_IMAGE_DIR", "pool/report/image"),
+		AppEnv:              getEnv("APP_ENV", "development"),
+		AppPort:             getEnv("APP_PORT", "8080"),
+		DBURL:               strings.TrimSpace(os.Getenv("DB_URL")),
+		JWTSecret:           strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		HRISWebhookSecret:   strings.TrimSpace(os.Getenv("HRIS_WEBHOOK_SECRET")),
+		IntegrationEncKey:   strings.TrimSpace(os.Getenv("INTEGRATION_ENC_KEY")),
+		ReportImageDir:      getEnv("REPORT_IMAGE_DIR", "pool/report/image"),
+		StorageDriver:       storageDriver,
+		StorageProvider:     strings.ToUpper(getEnv("STORAGE_PROVIDER", "MINIO")),
+		S3Endpoint:          s3Endpoint,
+		S3Bucket:            s3Bucket,
+		S3Region:            getEnv("S3_REGION", "us-east-1"),
+		S3AccessKey:         s3AccessKey,
+		S3SecretKey:         s3SecretKey,
+		S3UsePathStyle:      usePathStyle,
+		S3PublicBaseURL:     strings.TrimSpace(os.Getenv("S3_PUBLIC_BASE_URL")),
+		S3PresignTTLMinutes: presignTTL,
 	}
 	if rawOrigins := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); rawOrigins != "" {
 		for _, part := range strings.Split(rawOrigins, ",") {

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pool-station/api/internal/middleware"
 	"pool-station/api/internal/modules/aud"
 	"pool-station/api/internal/pkg"
 )
@@ -919,7 +920,17 @@ func (s *Service) GetDriverSafetyScores(ctx context.Context) ([]DriverSafetyScor
 		return nil, err
 	}
 
-	const q = `
+	userFilter := ""
+	queryArgs := []any{meta.TenantID}
+	if middleware.IsDriverOnly(meta) {
+		if meta.UserID == nil {
+			return []DriverSafetyScore{}, nil
+		}
+		userFilter = " AND d.user_id = $2"
+		queryArgs = append(queryArgs, *meta.UserID)
+	}
+
+	q := `
 SELECT d.id, d.user_id, u.full_name, u.employee_id,
        COALESCE((
            SELECT COUNT(*)::int FROM bkg_bookings b
@@ -955,12 +966,12 @@ SELECT d.id, d.user_id, u.full_name, u.employee_id,
        ), 0) AS fine_90
 FROM emp_driver d
 JOIN emp_user u ON u.id = d.user_id AND u.tenant_id = d.tenant_id
-WHERE d.tenant_id = $1 AND u.status = 'ACTIVE'
+WHERE d.tenant_id = $1 AND u.status = 'ACTIVE'` + userFilter + `
 ORDER BY u.full_name ASC
 `
 	out := make([]DriverSafetyScore, 0)
 	err = pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
-		rows, qErr := tx.Query(ctx, q, meta.TenantID)
+		rows, qErr := tx.Query(ctx, q, queryArgs...)
 		if qErr != nil {
 			return qErr
 		}

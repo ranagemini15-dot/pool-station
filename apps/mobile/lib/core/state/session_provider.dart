@@ -127,6 +127,15 @@ class UserSession {
       role == AppRole.superAdmin ||
       activeRoles.any((r) => r.toUpperCase() == 'SUPER_ADMIN');
 
+  bool get isDriverOnly {
+    final upper = activeRoles.map((r) => r.toUpperCase()).toSet();
+    if (!upper.contains('DRIVER')) return false;
+    return !upper.contains('SUPER_ADMIN') &&
+        !upper.contains('ADMIN_GA') &&
+        !upper.contains('APPROVER') &&
+        !upper.contains('SECURITY');
+  }
+
   bool hasPermission(String code) {
     if (isSuperAdmin) return true;
     final target = code.trim().toLowerCase();

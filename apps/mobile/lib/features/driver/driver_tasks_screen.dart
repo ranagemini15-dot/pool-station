@@ -105,7 +105,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     try {
       final api = ref.read(poolStationApiProvider);
       final session = ref.read(sessionProvider);
-      final isAdminViewer = session.role == AppRole.adminGa;
+      final isAdminViewer =
+          session.role == AppRole.adminGa || session.role == AppRole.superAdmin;
 
       // Parallel fetch tanpa N+1: tugas supir (1 query), penugasan non-pool, & kepatuhan GPS.
       final tasksFuture =

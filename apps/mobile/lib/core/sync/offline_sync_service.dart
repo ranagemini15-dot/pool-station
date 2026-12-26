@@ -303,7 +303,15 @@ class OfflineSyncNotifier extends Notifier<OfflineSyncState> {
         }
 
         try {
-          final remoteUrl = await api.uploadOfflineMediaFile(m.localFilePath);
+          final folderCat = switch (m.category.toUpperCase()) {
+            'RECEIPT' => 'receipts',
+            'DAMAGE' => 'incidents',
+            _ => 'inspections',
+          };
+          final remoteUrl = await api.uploadOfflineMediaFile(
+            m.localFilePath,
+            category: folderCat,
+          );
           await db.updateMediaItem(
             m.id,
             status: 'UPLOADED',

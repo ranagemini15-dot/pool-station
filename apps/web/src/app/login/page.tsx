@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import {
   homeRouteForRole,
+  isAllowedDriverWebPath,
+  isDriverOnlyRole,
   resolvePrimaryRole,
   saveAuthSession,
 } from "@/lib/auth";
@@ -28,7 +30,7 @@ function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next");
-  const { isAuthenticated, role, authReady, applyLoginSession } = useRole();
+  const { isAuthenticated, role, roles, authReady, applyLoginSession } = useRole();
 
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -38,13 +40,16 @@ function LoginContent() {
 
   React.useEffect(() => {
     if (authReady && isAuthenticated) {
-      const target =
-        nextPath && nextPath.startsWith("/") && !nextPath.startsWith("/login")
-          ? nextPath
-          : homeRouteForRole(role);
+      const driverOnly = isDriverOnlyRole(roles, role);
+      const validNext =
+        nextPath &&
+        nextPath.startsWith("/") &&
+        !nextPath.startsWith("/login") &&
+        (!driverOnly || isAllowedDriverWebPath(nextPath));
+      const target = validNext ? nextPath : homeRouteForRole(role);
       router.replace(target);
     }
-  }, [authReady, isAuthenticated, role, nextPath, router]);
+  }, [authReady, isAuthenticated, role, roles, nextPath, router]);
 
   const doLogin = async (idVal: string, pwVal: string) => {
     setErrorMsg(null);
@@ -73,10 +78,13 @@ function LoginContent() {
       applyLoginSession(res);
 
       const primaryRole = resolvePrimaryRole(res.roles, res.user.role);
-      const target =
-        nextPath && nextPath.startsWith("/") && !nextPath.startsWith("/login")
-          ? nextPath
-          : homeRouteForRole(primaryRole);
+      const driverOnly = isDriverOnlyRole(res.roles, res.user.role);
+      const validNext =
+        nextPath &&
+        nextPath.startsWith("/") &&
+        !nextPath.startsWith("/login") &&
+        (!driverOnly || isAllowedDriverWebPath(nextPath));
+      const target = validNext ? nextPath : homeRouteForRole(primaryRole);
       router.replace(target);
     } catch (err) {
       if (err instanceof RbacApiError) {

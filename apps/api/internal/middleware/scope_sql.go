@@ -175,6 +175,17 @@ return fmt.Sprintf("(%s = $%d OR %s = $%d OR %s = $%d)", pickupCol, startArg, re
 if HasRole(meta, "SUPER_ADMIN") {
 return "", nil
 }
+if IsDriverOnly(meta) {
+if meta.UserID == nil {
+return "FALSE", nil
+}
+tenantCol := qualCol(bookingAlias, "tenant_id")
+intDriverCol := qualCol(bookingAlias, "internal_driver_id")
+return fmt.Sprintf(
+"(%s = $%d OR EXISTS (SELECT 1 FROM emp_driver ed WHERE ed.tenant_id = %s AND ed.id = %s AND ed.user_id = $%d))",
+reqCol, startArg, tenantCol, intDriverCol, startArg,
+), []any{*meta.UserID}
+}
 if len(meta.Scopes) == 0 {
 if HasRole(meta, "USER") && !HasRole(meta, "ADMIN_GA", "APPROVER", "SECURITY") && meta.UserID != nil {
 return fmt.Sprintf("%s = $%d", reqCol, startArg), []any{*meta.UserID}
