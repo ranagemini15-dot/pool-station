@@ -175,6 +175,16 @@ func (h *Handler) ListDriverSchedules(w http.ResponseWriter, r *http.Request) {
 	if l, err := strconv.Atoi(strings.TrimSpace(q.Get("limit"))); err == nil && l > 0 {
 		filter.Limit = l
 	}
+	if rawFrom := strings.TrimSpace(q.Get("from")); rawFrom != "" {
+		if t, err := time.Parse(time.RFC3339, rawFrom); err == nil {
+			filter.From = &t
+		}
+	}
+	if rawTo := strings.TrimSpace(q.Get("to")); rawTo != "" {
+		if t, err := time.Parse(time.RFC3339, rawTo); err == nil {
+			filter.To = &t
+		}
+	}
 
 	items, meta, err := h.svc.ListDriverSchedules(r.Context(), filter)
 	if err != nil {

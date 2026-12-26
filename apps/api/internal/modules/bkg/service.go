@@ -996,6 +996,7 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 				"booking_id":   resp.Booking.ID,
 				"booking_code": resp.Booking.BookingCode,
 				"vehicle_id":   resp.Booking.VehicleID,
+				"requester_id": resp.Booking.RequesterID,
 				"status":       resp.Booking.Status,
 			})
 		}
@@ -1398,6 +1399,7 @@ func (s *Service) CancelBooking(ctx context.Context, bookingID uuid.UUID, req Ca
 		"booking_id":   updated.ID,
 		"booking_code": updated.BookingCode,
 		"vehicle_id":   updated.VehicleID,
+		"requester_id": updated.RequesterID,
 		"status":       updated.Status,
 	})
 	return updated, nil
@@ -1748,6 +1750,7 @@ func (s *Service) RescheduleBooking(ctx context.Context, bookingID uuid.UUID, re
 			"booking_id":   updated.ID,
 			"booking_code": updated.BookingCode,
 			"vehicle_id":   updated.VehicleID,
+			"requester_id": updated.RequesterID,
 			"start_time":   updated.StartTime,
 			"end_time":     updated.EndTime,
 			"status":       updated.Status,

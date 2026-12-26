@@ -93,6 +93,11 @@ func (r *Repository) ListEmployees(ctx context.Context, tx pgx.Tx, tenantID uuid
 	args := []any{tenantID}
 	idx := 2
 
+	if filter.OnlyUserID != nil {
+		conditions = append(conditions, fmt.Sprintf("id = $%d", idx))
+		args = append(args, *filter.OnlyUserID)
+		idx++
+	}
 	if filter.Status != "" {
 		conditions = append(conditions, fmt.Sprintf("status = $%d::public.employee_status", idx))
 		args = append(args, filter.Status)
@@ -585,6 +590,19 @@ func (r *Repository) ListDriverSchedules(ctx context.Context, tx pgx.Tx, tenantI
 	if filter.ScheduleType != "" {
 		conditions = append(conditions, fmt.Sprintf("s.schedule_type = $%d::public.driver_schedule_type", idx))
 		args = append(args, filter.ScheduleType)
+		idx++
+	}
+	if filter.From != nil && filter.To != nil {
+		conditions = append(conditions, fmt.Sprintf("s.time_range && tstzrange($%d, $%d, '[)')", idx, idx+1))
+		args = append(args, *filter.From, *filter.To)
+		idx += 2
+	} else if filter.From != nil {
+		conditions = append(conditions, fmt.Sprintf("upper(s.time_range) >= $%d", idx))
+		args = append(args, *filter.From)
+		idx++
+	} else if filter.To != nil {
+		conditions = append(conditions, fmt.Sprintf("lower(s.time_range) <= $%d", idx))
+		args = append(args, *filter.To)
 		idx++
 	}
 

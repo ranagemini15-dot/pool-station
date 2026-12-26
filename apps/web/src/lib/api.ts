@@ -99,6 +99,55 @@ interface RequestOptions extends Omit<RequestInit, "headers"> {
   skipTenant?: boolean;
 }
 
+let inFlightRefreshPromise: Promise<boolean> | null = null;
+
+async function refreshAccessTokenSingleFlight(tenantId: string): Promise<boolean> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+  const rt = getStoredRefreshToken();
+  if (!rt) return false;
+
+  inFlightRefreshPromise = (async () => {
+    try {
+      const refRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-Tenant-ID": tenantId,
+          "X-Platform": "WEB",
+        },
+        body: JSON.stringify({ refresh_token: rt }),
+        cache: "no-store",
+      });
+      if (!refRes.ok) return false;
+      const refJson = (await refRes.json()) as {
+        data?: {
+          access_token?: string;
+          refresh_token?: string;
+          user?: unknown;
+        };
+      };
+      if (refJson.data?.access_token && refJson.data?.refresh_token) {
+        saveAuthSession({
+          accessToken: refJson.data.access_token,
+          refreshToken: refJson.data.refresh_token,
+          user: (refJson.data.user as never) ?? null,
+        });
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+
+  return inFlightRefreshPromise;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestOptions = {},
@@ -143,6 +192,7 @@ export async function apiFetch<T>(
   }
 
   // Silent refresh token sekali saat access token kedaluwarsa (401)
+  // — single-flight agar request paralel tidak saling membatalkan refresh token rotasi.
   if (
     response.status === 401 &&
     !isRetry &&
@@ -150,40 +200,9 @@ export async function apiFetch<T>(
     !path.startsWith("/auth/login") &&
     !path.startsWith("/auth/refresh")
   ) {
-    const rt = getStoredRefreshToken();
-    if (rt) {
-      try {
-        const refRes = await fetch(`${API_BASE_URL}/auth/refresh`, {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            "X-Tenant-ID": tenantId,
-            "X-Platform": "WEB",
-          },
-          body: JSON.stringify({ refresh_token: rt }),
-          cache: "no-store",
-        });
-        if (refRes.ok) {
-          const refJson = (await refRes.json()) as {
-            data?: {
-              access_token?: string;
-              refresh_token?: string;
-              user?: unknown;
-            };
-          };
-          if (refJson.data?.access_token && refJson.data?.refresh_token) {
-            saveAuthSession({
-              accessToken: refJson.data.access_token,
-              refreshToken: refJson.data.refresh_token,
-              user: (refJson.data.user as never) ?? null,
-            });
-            return apiFetch<T>(path, options, true);
-          }
-        }
-      } catch {
-        // jatuh ke clearAuthSession di bawah
-      }
+    const refreshed = await refreshAccessTokenSingleFlight(tenantId);
+    if (refreshed) {
+      return apiFetch<T>(path, options, true);
     }
     clearAuthSession();
   }
@@ -515,12 +534,16 @@ export async function getVehicleUsageHistory(
 export async function getDriverSchedules(params?: {
   driver_id?: string;
   schedule_type?: string;
+  from?: string;
+  to?: string;
   page?: number;
   limit?: number;
 }): Promise<{ items: DriverScheduleView[]; meta?: ApiMeta }> {
   const qs = buildQuery({
     driver_id: params?.driver_id,
     schedule_type: params?.schedule_type,
+    from: params?.from,
+    to: params?.to,
     page: params?.page ?? 1,
     limit: params?.limit ?? 100,
   });
@@ -1809,6 +1832,20 @@ export async function updateStorageSettings(
       method: "PUT",
       body: JSON.stringify(payload),
     }
+  );
+  return res.data;
+}
+
+export async function getAlertsSummary(params?: {
+  doc_days?: number;
+  pool_id?: string;
+}): Promise<import("./types").AlertsSummaryResponse> {
+  const qs = buildQuery({
+    doc_days: params?.doc_days,
+    pool_id: params?.pool_id,
+  });
+  const res = await apiFetch<import("./types").AlertsSummaryResponse>(
+    `/alerts/summary${qs}`
   );
   return res.data;
 }

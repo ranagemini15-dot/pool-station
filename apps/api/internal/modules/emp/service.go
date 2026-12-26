@@ -93,6 +93,13 @@ func (s *Service) ListEmployees(ctx context.Context, filter ListEmployeesFilter)
 		filter.Limit = 1000
 	}
 
+	if middleware.IsDriverOnly(meta) || middleware.IsUserOnly(meta) {
+		if meta.UserID == nil {
+			return []Employee{}, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: 0}, nil
+		}
+		filter.OnlyUserID = meta.UserID
+	}
+
 	var (
 		items []Employee
 		total int

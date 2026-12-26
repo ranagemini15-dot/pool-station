@@ -608,6 +608,8 @@ func (s *Service) CreateDriverAssignment(ctx context.Context, req CreateDriverAs
 			"assignment_id":   created.ID,
 			"assignment_code": created.AssignmentCode,
 			"driver_id":       created.DriverID,
+			"driver_user_id":  created.DriverUserID,
+			"requester_id":    created.RequesterID,
 			"status":          created.Status,
 		})
 	}
@@ -726,6 +728,8 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			"assignment_id":   updated.ID,
 			"assignment_code": updated.AssignmentCode,
 			"driver_id":       updated.DriverID,
+			"driver_user_id":  updated.DriverUserID,
+			"requester_id":    updated.RequesterID,
 			"status":          updated.Status,
 		})
 	}
@@ -869,6 +873,8 @@ func (s *Service) RescheduleDriverAssignment(ctx context.Context, id uuid.UUID, 
 			"assignment_id":   updated.ID,
 			"assignment_code": updated.AssignmentCode,
 			"driver_id":       updated.DriverID,
+			"driver_user_id":  updated.DriverUserID,
+			"requester_id":    updated.RequesterID,
 			"start_time":      updated.StartTime,
 			"end_time":        updated.EndTime,
 		})

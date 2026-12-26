@@ -13,13 +13,24 @@ import (
 
 // NewDBPool initializes a pgxpool.Pool with sensible defaults and verifies connectivity with Ping.
 func NewDBPool(ctx context.Context, dbURL string) (*pgxpool.Pool, error) {
+	return NewDBPoolWithLimits(ctx, dbURL, 25, 2)
+}
+
+// NewDBPoolWithLimits initializes a pgxpool.Pool with configurable min/max connection limits.
+func NewDBPoolWithLimits(ctx context.Context, dbURL string, maxConns, minConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse db url: %w", err)
 	}
+	if maxConns < 2 {
+		maxConns = 15
+	}
+	if minConns < 0 || minConns > maxConns {
+		minConns = 2
+	}
 
-	cfg.MaxConns = 15
-	cfg.MinConns = 2
+	cfg.MaxConns = maxConns
+	cfg.MinConns = minConns
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 

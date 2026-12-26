@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pool-station/api/internal/pkg"
 	"pool-station/api/internal/pkg/storage"
 )
 
@@ -474,9 +475,10 @@ func (h *Handler) AcknowledgeDriverTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	h.publishEvent(tenantID, "driver.task_confirmed", map[string]any{
-		"task_kind": taskKind,
-		"task_id":   taskID,
-		"task_code": taskCode,
+		"task_kind":      taskKind,
+		"task_id":        taskID,
+		"task_code":      taskCode,
+		"driver_user_id": driverUserID,
 	})
 	writeOK(w, http.StatusOK, "Penugasan berhasil dikonfirmasi. Selamat bertugas!", map[string]any{
 		"task_kind":    taskKind,
@@ -621,6 +623,7 @@ func (h *Handler) AppealDriverTask(w http.ResponseWriter, r *http.Request) {
 		"task_id":         taskID,
 		"task_code":       taskCode,
 		"appeal_category": cat,
+		"driver_user_id":  driverUserID,
 	})
 	writeOK(w, http.StatusOK, "Banding penolakan penugasan berhasil diajukan ke Admin GA.", map[string]any{
 		"task_kind":       taskKind,
@@ -917,7 +920,7 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		}
 	}
 
-	proxyURL := receiptURLPrefix + objectKey
+	proxyURL := h.signMediaURL(receiptURLPrefix+objectKey, 2*time.Hour)
 	respData := map[string]any{
 		"receipt_image_url": proxyURL,
 		"media_url":         proxyURL,
@@ -964,7 +967,7 @@ func (h *Handler) GetMediaPresignedURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyURL := receiptURLPrefix + key
+	proxyURL := h.signMediaURL(receiptURLPrefix+key, 15*time.Minute)
 	if h.storageResolver == nil {
 		writeOK(w, http.StatusOK, "URL media lokal.", map[string]any{
 			"object_key":       key,
@@ -978,6 +981,7 @@ func (h *Handler) GetMediaPresignedURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resolved := h.storageResolver.ForTenant(ctx, tenantID)
+	proxyURL = h.signMediaURL(receiptURLPrefix+key, resolved.PresignTTL)
 	presigned := ""
 	driverName, providerName, bucketName := "local", "LOCAL", ""
 	if resolved.Store != nil {
@@ -1017,6 +1021,37 @@ func (h *Handler) ServeReportImage(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(filepath.Ext(cleanKey))
 	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
 		writeErr(w, http.StatusForbidden, "FORBIDDEN_FILE_TYPE", "Hanya file gambar yang dapat diakses.")
+		return
+	}
+
+	// Authorize access via valid Bearer JWT (tenant-checked) OR valid short-lived HMAC signed URL (?exp=&sig=).
+	authorized := false
+	if len(h.mediaSignKey) > 0 {
+		expStr := r.URL.Query().Get("exp")
+		sigHex := r.URL.Query().Get("sig")
+		if expStr != "" && sigHex != "" && pkg.VerifyMediaProxySignature(h.mediaSignKey, cleanKey, expStr, sigHex) {
+			authorized = true
+		}
+	}
+	if !authorized {
+		authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") && strings.TrimSpace(h.jwtSecret) != "" {
+			claims, vErr := pkg.VerifyHS256JWT(h.jwtSecret, strings.TrimSpace(authHdr[7:]))
+			if vErr == nil {
+				jwtTID, _ := claims["tenant_id"].(string)
+				firstSeg := strings.SplitN(cleanKey, "/", 2)[0]
+				if _, isUUID := uuid.Parse(firstSeg); isUUID == nil {
+					if strings.EqualFold(strings.TrimSpace(jwtTID), firstSeg) {
+						authorized = true
+					}
+				} else if strings.TrimSpace(jwtTID) != "" {
+					authorized = true
+				}
+			}
+		}
+	}
+	if !authorized {
+		writeErr(w, http.StatusUnauthorized, "MEDIA_AUTH_REQUIRED", "Akses foto memerlukan token login JWT atau URL bertanda tangan yang valid.")
 		return
 	}
 
@@ -1172,6 +1207,7 @@ func (h *Handler) ListDriverExpenses(w http.ResponseWriter, r *http.Request) {
 				v := liters.Float64
 				it.Liters = &v
 			}
+			it.ReceiptImageURL = h.signMediaURL(it.ReceiptImageURL, 2*time.Hour)
 			totalAmount += it.Amount
 			if it.Status == "SUBMITTED" {
 				submittedCount++
@@ -1229,7 +1265,7 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "INVALID_AMOUNT", "Nominal biaya wajib lebih besar dari 0.")
 		return
 	}
-	receiptURL := strings.TrimSpace(req.ReceiptImageURL)
+	receiptURL := pkg.StripMediaSignature(strings.TrimSpace(req.ReceiptImageURL))
 	if !strings.HasPrefix(receiptURL, receiptURLPrefix) || strings.Contains(receiptURL, "..") {
 		writeErr(w, http.StatusUnprocessableEntity, "RECEIPT_IMAGE_REQUIRED", "Foto nota wajib diunggah terlebih dahulu ke /pool/report/image.")
 		return
@@ -1445,7 +1481,7 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		}
 		nextReceipt := curReceipt
 		if req.ReceiptImageURL != nil {
-			u := strings.TrimSpace(*req.ReceiptImageURL)
+			u := pkg.StripMediaSignature(strings.TrimSpace(*req.ReceiptImageURL))
 			if !strings.HasPrefix(u, receiptURLPrefix) || strings.Contains(u, "..") {
 				return errors.New("VALIDATION:URL foto nota harus valid di bawah /pool/report/image/.")
 			}

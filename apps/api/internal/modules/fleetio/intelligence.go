@@ -642,6 +642,7 @@ func (s *Service) ListSmartUploads(ctx context.Context, status, docType string) 
 			if sErr != nil {
 				return sErr
 			}
+			u.FileURL = pkg.SignMediaProxyURL(s.mediaSignKey, u.FileURL, 2*time.Hour)
 			out = append(out, *u)
 		}
 		return rows.Err()
@@ -693,7 +694,7 @@ INSERT INTO ops_smart_uploads (
     linked_entity_type, linked_entity_id, uploaded_by
 ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)
 RETURNING `+smartUploadCols,
-			meta.TenantID, req.DocType, req.FileURL, req.FileName, req.MimeType,
+			meta.TenantID, req.DocType, pkg.StripMediaSignature(req.FileURL), req.FileName, req.MimeType,
 			status, string(extBytes), confPtr,
 			req.LinkedEntityType, req.LinkedEntityID, *meta.UserID,
 		))

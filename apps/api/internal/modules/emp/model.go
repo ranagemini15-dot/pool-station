@@ -30,6 +30,7 @@ type Employee struct {
 
 // ListEmployeesFilter holds optional query filters for GET /api/v1/employees.
 type ListEmployeesFilter struct {
+	OnlyUserID *uuid.UUID
 	Status     string
 	Role       string
 	Department string
@@ -124,6 +125,8 @@ type ListDriverSchedulesFilter struct {
 	DriverID     *uuid.UUID
 	DriverUserID *uuid.UUID
 	ScheduleType string
+	From         *time.Time
+	To           *time.Time
 	Page         int
 	Limit        int
 }

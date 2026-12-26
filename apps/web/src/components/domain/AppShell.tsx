@@ -49,15 +49,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import {
-  getBookings,
-  getDriverAppeals,
-  getGeofenceAlerts,
-  getHealth,
-  getIssues,
-  getVehicleDocuments,
-  getVehicles,
-} from "@/lib/api";
+import { getAlertsSummary, getHealth } from "@/lib/api";
 import {
   describeRealtimeEvent,
   type RealtimeStatus,
@@ -494,46 +486,32 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
-      const [vehRes, bkgRes, issueRes, geoRes, appealRes] = await Promise.all([
-        getVehicles({ limit: 50 }).catch(() => ({ items: [] })),
-        getBookings({ status: "PENDING_APPROVAL", limit: 20 }).catch(() => ({ items: [] })),
-        getIssues({ priority: "CRITICAL", status: "OPEN", limit: 10 }).catch(() => ({ items: [] })),
-        getGeofenceAlerts().catch(() => []),
-        can("view:drivers")
-          ? getDriverAppeals("APPEALED").catch(() => ({
-              pending_count: 0,
-              total: 0,
-              items: [],
-            }))
-          : Promise.resolve({ pending_count: 0, total: 0, items: [] }),
-      ]);
+      const summary = await getAlertsSummary({ doc_days: 30 });
 
-      setPendingApprovalsCount(bkgRes.items.length);
-      setCriticalIssuesCount(issueRes.items.length);
-      setPendingAppealsCount(appealRes.pending_count ?? 0);
+      setPendingApprovalsCount(summary.pending_approvals_count ?? 0);
+      setCriticalIssuesCount(summary.critical_issues_count ?? 0);
+      setPendingAppealsCount(summary.pending_appeals_count ?? 0);
 
       const next: AlertItem[] = [];
-      if ((appealRes.pending_count ?? 0) > 0) {
+      if ((summary.pending_appeals_count ?? 0) > 0) {
         next.push({
           id: "pending-driver-appeals",
-          label: `${appealRes.pending_count} Banding Supir`,
+          label: `${summary.pending_appeals_count} Banding Supir`,
           detail: "Klik untuk meninjau & menunjuk supir pengganti.",
           href: "/drivers/schedule?tab=appeals",
           tone: "maintenance",
         });
       }
-      for (const v of vehRes.items) {
-        if (v.status === "OVERDUE") {
-          next.push({
-            id: `ov-${v.id}`,
-            label: `Overdue · ${v.plate_number}`,
-            detail: `${v.brand} ${v.model} terlambat kembali.`,
-            href: "/board",
-            tone: "overdue",
-          });
-        }
+      for (const v of summary.overdue_vehicles ?? []) {
+        next.push({
+          id: `ov-${v.id}`,
+          label: `Overdue · ${v.plate_number}`,
+          detail: `${v.brand} ${v.model} terlambat kembali.`,
+          href: "/board",
+          tone: "overdue",
+        });
       }
-      for (const iss of issueRes.items) {
+      for (const iss of summary.critical_issues ?? []) {
         next.push({
           id: `iss-${iss.id}`,
           label: `Issue Kritis · ${iss.issue_number}`,
@@ -542,16 +520,16 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           tone: "overdue",
         });
       }
-      if (bkgRes.items.length > 0) {
+      if ((summary.pending_approvals_count ?? 0) > 0) {
         next.push({
           id: "pending-approvals",
-          label: `${bkgRes.items.length} Menunggu Approval`,
+          label: `${summary.pending_approvals_count} Menunggu Approval`,
           detail: "Klik untuk memproses antrean persetujuan.",
           href: "/approvals",
           tone: "due-soon",
         });
       }
-      for (const ga of geoRes.slice(0, 3)) {
+      for (const ga of (summary.geofence_alerts ?? []).slice(0, 3)) {
         next.push({
           id: `geo-${ga.id}`,
           label: `Geofence · ${ga.alert_type}`,
@@ -560,25 +538,17 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           tone: "maintenance",
         });
       }
-      const docArrays = await Promise.all(
-        vehRes.items.slice(0, 8).map((v) =>
-          getVehicleDocuments(v.id)
-            .then((docs) => docs.map((d) => ({ ...d, plate: v.plate_number })))
-            .catch(() => [])
-        )
-      );
-      const today = new Date().setHours(0, 0, 0, 0);
-      for (const d of docArrays.flat()) {
-        const diff = Math.ceil(
-          (new Date(`${d.expiry_date}T00:00:00`).getTime() - today) / 86400000
-        );
-        if (diff <= 30) {
+      for (const d of summary.expiring_documents ?? []) {
+        if (d.days_left <= 30) {
           next.push({
             id: `doc-${d.id}`,
-            label: `${d.doc_type} · ${d.plate}`,
-            detail: diff < 0 ? `Lewat tempo (${d.expiry_date})` : `Jatuh tempo H-${diff}`,
+            label: `${d.doc_type} · ${d.plate_number}`,
+            detail:
+              d.days_left < 0
+                ? `Lewat tempo (${d.expiry_date})`
+                : `Jatuh tempo H-${d.days_left}`,
             href: "/fleet",
-            tone: diff < 0 ? "overdue" : "due-soon",
+            tone: d.days_left < 0 ? "overdue" : "due-soon",
           });
         }
       }
@@ -586,7 +556,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     } catch {
       // silent in header poll
     }
-  }, [can, isDriverOnly]);
+  }, [isDriverOnly]);
 
   React.useEffect(() => {
     if (isKiosk || !authReady) return;

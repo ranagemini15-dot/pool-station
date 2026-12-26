@@ -1,11 +1,16 @@
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/rbac_models.dart';
 
 const String _kMobileSessionKey = 'pool_station_mobile_session_v1';
+const String _kSecureAccessTokenKey = 'pool_station_secure_access_token_v1';
+const String _kSecureRefreshTokenKey = 'pool_station_secure_refresh_token_v1';
+
+const FlutterSecureStorage _kSecureStorage = FlutterSecureStorage();
 
 enum AppRole {
   superAdmin('SUPER_ADMIN', 'Super Admin / IT'),
@@ -247,6 +252,60 @@ class SessionNotifier extends Notifier<UserSession> {
     );
   }
 
+  Future<void> _writeSecureTokens({
+    String? accessToken,
+    String? refreshToken,
+  }) async {
+    try {
+      if (accessToken == null || accessToken.trim().isEmpty) {
+        await _kSecureStorage.delete(key: _kSecureAccessTokenKey);
+      } else {
+        await _kSecureStorage.write(
+          key: _kSecureAccessTokenKey,
+          value: accessToken.trim(),
+        );
+      }
+      if (refreshToken == null || refreshToken.trim().isEmpty) {
+        await _kSecureStorage.delete(key: _kSecureRefreshTokenKey);
+      } else {
+        await _kSecureStorage.write(
+          key: _kSecureRefreshTokenKey,
+          value: refreshToken.trim(),
+        );
+      }
+    } catch (_) {
+      // ignore secure storage errors on unsupported desktop test runners
+    }
+  }
+
+  Future<void> _writeProfilePrefs({
+    required SharedPreferences prefs,
+    required String userId,
+    required String? employeeId,
+    required String fullName,
+    required String? email,
+    required String? department,
+    required AppRole role,
+    required List<String> roles,
+    required List<String> permissions,
+    required int permVersion,
+  }) async {
+    await prefs.setString(
+      _kMobileSessionKey,
+      jsonEncode(<String, dynamic>{
+        'user_id': userId,
+        'employee_id': employeeId,
+        'full_name': fullName,
+        'email': email,
+        'department': department,
+        'role': role.apiValue,
+        'roles': roles,
+        'permissions': permissions,
+        'perm_version': permVersion,
+      }),
+    );
+  }
+
   Future<void> _restoreFromStorage() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -256,7 +315,32 @@ class SessionNotifier extends Notifier<UserSession> {
         return;
       }
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      final token = (map['access_token'] as String?) ?? '';
+
+      String token = '';
+      String refreshToken = '';
+      try {
+        token = (await _kSecureStorage.read(key: _kSecureAccessTokenKey)) ?? '';
+        refreshToken =
+            (await _kSecureStorage.read(key: _kSecureRefreshTokenKey)) ?? '';
+      } catch (_) {}
+
+      // Migrasi otomatis token lama dari SharedPreferences ke SecureStorage (tanpa menyimpan plaintext lagi).
+      final legacyAccess = (map['access_token'] as String?) ?? '';
+      final legacyRefresh = (map['refresh_token'] as String?) ?? '';
+      if (token.isEmpty && legacyAccess.isNotEmpty) {
+        token = legacyAccess;
+        refreshToken = legacyRefresh;
+        await _writeSecureTokens(
+          accessToken: token,
+          refreshToken: refreshToken.isEmpty ? null : refreshToken,
+        );
+      }
+      if (map.containsKey('access_token') || map.containsKey('refresh_token')) {
+        map.remove('access_token');
+        map.remove('refresh_token');
+        await prefs.setString(_kMobileSessionKey, jsonEncode(map));
+      }
+
       if (token.isEmpty) {
         state = state.copyWith(isAuthenticated: false, authHydrated: true);
         return;
@@ -273,7 +357,7 @@ class SessionNotifier extends Notifier<UserSession> {
         isAuthenticated: true,
         authHydrated: true,
         accessToken: token,
-        refreshToken: map['refresh_token'] as String?,
+        refreshToken: refreshToken.isEmpty ? null : refreshToken,
         roles: ((map['roles'] as List<dynamic>?) ?? const [])
             .map((e) => e.toString())
             .toList(),
@@ -310,23 +394,23 @@ class SessionNotifier extends Notifier<UserSession> {
       authSource: 'backend',
     );
 
+    await _writeSecureTokens(
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+    );
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _kMobileSessionKey,
-        jsonEncode(<String, dynamic>{
-          'access_token': res.accessToken,
-          'refresh_token': res.refreshToken,
-          'user_id': res.userId,
-          'employee_id': res.employeeId,
-          'full_name': res.fullName,
-          'email': res.email,
-          'department': res.department,
-          'role': matchedRole.apiValue,
-          'roles': state.roles,
-          'permissions': res.permissions,
-          'perm_version': res.permVersion,
-        }),
+      await _writeProfilePrefs(
+        prefs: prefs,
+        userId: res.userId,
+        employeeId: res.employeeId,
+        fullName: res.fullName,
+        email: res.email,
+        department: res.department,
+        role: matchedRole,
+        roles: state.roles,
+        permissions: res.permissions,
+        permVersion: res.permVersion,
       );
     } catch (_) {
       // ignore storage error
@@ -334,6 +418,7 @@ class SessionNotifier extends Notifier<UserSession> {
   }
 
   Future<void> logout() async {
+    await _writeSecureTokens(accessToken: null, refreshToken: null);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_kMobileSessionKey);
@@ -381,8 +466,10 @@ class SessionNotifier extends Notifier<UserSession> {
     final clean = token?.trim();
     if (clean == null || clean.isEmpty) {
       state = state.copyWith(clearAccessToken: true);
+      _writeSecureTokens(accessToken: null, refreshToken: state.refreshToken);
     } else {
       state = state.copyWith(accessToken: clean);
+      _writeSecureTokens(accessToken: clean, refreshToken: state.refreshToken);
     }
   }
 
@@ -394,23 +481,23 @@ class SessionNotifier extends Notifier<UserSession> {
       accessToken: accessToken,
       refreshToken: refreshToken,
     );
+    await _writeSecureTokens(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+    );
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _kMobileSessionKey,
-        jsonEncode(<String, dynamic>{
-          'access_token': accessToken,
-          'refresh_token': refreshToken,
-          'user_id': state.userId,
-          'employee_id': state.employeeId,
-          'full_name': state.fullName,
-          'email': state.email,
-          'department': state.department,
-          'role': state.role.apiValue,
-          'roles': state.roles,
-          'permissions': state.effectivePermissions ?? const <String>[],
-          'perm_version': state.permVersion,
-        }),
+      await _writeProfilePrefs(
+        prefs: prefs,
+        userId: state.userId,
+        employeeId: state.employeeId,
+        fullName: state.fullName,
+        email: state.email,
+        department: state.department,
+        role: state.role,
+        roles: state.roles,
+        permissions: state.effectivePermissions ?? const <String>[],
+        permVersion: state.permVersion,
       );
     } catch (_) {
       // ignore storage errors

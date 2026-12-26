@@ -186,6 +186,12 @@ return fmt.Sprintf(
 reqCol, startArg, tenantCol, intDriverCol, startArg,
 ), []any{*meta.UserID}
 }
+if IsUserOnly(meta) {
+if meta.UserID == nil {
+return "FALSE", nil
+}
+return fmt.Sprintf("%s = $%d", reqCol, startArg), []any{*meta.UserID}
+}
 if len(meta.Scopes) == 0 {
 if HasRole(meta, "USER") && !HasRole(meta, "ADMIN_GA", "APPROVER", "SECURITY") && meta.UserID != nil {
 return fmt.Sprintf("%s = $%d", reqCol, startArg), []any{*meta.UserID}

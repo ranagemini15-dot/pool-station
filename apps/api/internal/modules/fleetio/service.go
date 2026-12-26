@@ -23,9 +23,10 @@ type EventDispatcher interface {
 }
 
 type Service struct {
-	pool       *pgxpool.Pool
-	repo       *Repository
-	dispatcher EventDispatcher
+	pool         *pgxpool.Pool
+	repo         *Repository
+	dispatcher   EventDispatcher
+	mediaSignKey []byte
 }
 
 func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
@@ -34,6 +35,10 @@ func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
 
 func (s *Service) SetEventDispatcher(d EventDispatcher) {
 	s.dispatcher = d
+}
+
+func (s *Service) SetMediaSigningKey(key []byte) {
+	s.mediaSignKey = key
 }
 
 func requireTenant(ctx context.Context) (middleware.RequestMeta, error) {

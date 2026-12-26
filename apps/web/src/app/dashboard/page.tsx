@@ -20,20 +20,15 @@ import {
 } from "lucide-react";
 import {
   ApiClientError,
+  getAlertsSummary,
   getBookings,
-  getDriverAppeals,
-  getGeofenceAlerts,
-  getIssues,
-  getVehicleDocuments,
   getVehicles,
   getWorkOrders,
 } from "@/lib/api";
 import type {
+  AlertsSummaryResponse,
   Booking,
-  GeofenceAlert,
-  Issue,
   Vehicle,
-  VehicleDocument,
   WorkOrder,
 } from "@/lib/types";
 import { formatDateTimeID, formatNumberID, formatTimeID } from "@/lib/utils";
@@ -67,9 +62,11 @@ function DashboardContent() {
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [bookings, setBookings] = React.useState<Booking[]>([]);
   const [workOrders, setWorkOrders] = React.useState<WorkOrder[]>([]);
-  const [issues, setIssues] = React.useState<Issue[]>([]);
-  const [alerts, setAlerts] = React.useState<GeofenceAlert[]>([]);
-  const [dueDocs, setDueDocs] = React.useState<Array<VehicleDocument & { plate: string }>>([]);
+  const [issues, setIssues] = React.useState<AlertsSummaryResponse["critical_issues"]>([]);
+  const [alerts, setAlerts] = React.useState<AlertsSummaryResponse["geofence_alerts"]>([]);
+  const [dueDocs, setDueDocs] = React.useState<
+    Array<AlertsSummaryResponse["expiring_documents"][number] & { plate: string }>
+  >([]);
   const [pendingAppeals, setPendingAppeals] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
@@ -80,35 +77,35 @@ function DashboardContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [vehRes, bkgRes, woRes, geoAlerts, issRes, appealRes] = await Promise.all([
+      const [vehRes, bkgRes, woRes, summary] = await Promise.all([
         getVehicles({ pool_id: activePoolId || undefined, limit: 100 }),
         getBookings({ limit: 50 }),
         getWorkOrders({ limit: 50 }),
-        getGeofenceAlerts().catch(() => []),
-        getIssues({ status: "OPEN", limit: 20 }).catch(() => ({ items: [] as Issue[] })),
-        can("view:drivers")
-          ? getDriverAppeals("APPEALED").catch(() => ({ pending_count: 0, total: 0, items: [] }))
-          : Promise.resolve({ pending_count: 0, total: 0, items: [] }),
+        getAlertsSummary({
+          doc_days: 45,
+          pool_id: activePoolId || undefined,
+        }).catch(() => ({
+          pending_approvals_count: 0,
+          pending_appeals_count: 0,
+          critical_issues_count: 0,
+          overdue_vehicles: [],
+          critical_issues: [],
+          geofence_alerts: [],
+          expiring_documents: [],
+        })),
       ]);
       setVehicles(vehRes.items);
       setBookings(bkgRes.items);
       setWorkOrders(woRes.items);
-      setAlerts(geoAlerts);
-      setIssues(issRes.items);
-      setPendingAppeals(appealRes.pending_count ?? 0);
-
-      const docArrays = await Promise.all(
-        vehRes.items.slice(0, 20).map((v) =>
-          getVehicleDocuments(v.id)
-            .then((docs) => docs.map((d) => ({ ...d, plate: v.plate_number })))
-            .catch(() => [])
-        )
+      setAlerts(summary.geofence_alerts ?? []);
+      setIssues(summary.critical_issues ?? []);
+      setPendingAppeals(summary.pending_appeals_count ?? 0);
+      setDueDocs(
+        (summary.expiring_documents ?? []).map((d) => ({
+          ...d,
+          plate: d.plate_number,
+        }))
       );
-      const upcoming = docArrays
-        .flat()
-        .filter((d) => daysUntil(d.expiry_date) <= 45)
-        .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
-      setDueDocs(upcoming);
     } catch (err) {
       setErrorMsg(
         err instanceof ApiClientError
@@ -118,7 +115,7 @@ function DashboardContent() {
     } finally {
       setLoading(false);
     }
-  }, [activePoolId, can]);
+  }, [activePoolId]);
 
   React.useEffect(() => {
     loadData();

@@ -15,6 +15,8 @@ type Config struct {
 	AppEnv              string
 	AppPort             string
 	DBURL               string
+	DBMaxConns          int32
+	DBMinConns          int32
 	JWTSecret           string
 	HRISWebhookSecret   string
 	IntegrationEncKey   string
@@ -65,10 +67,25 @@ func Load() (*Config, error) {
 		}
 	}
 
+	dbMaxConns := int32(25)
+	if raw := strings.TrimSpace(os.Getenv("DB_MAX_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 2 && n <= 200 {
+			dbMaxConns = int32(n)
+		}
+	}
+	dbMinConns := int32(2)
+	if raw := strings.TrimSpace(os.Getenv("DB_MIN_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= int(dbMaxConns) {
+			dbMinConns = int32(n)
+		}
+	}
+
 	cfg := &Config{
 		AppEnv:              getEnv("APP_ENV", "development"),
 		AppPort:             getEnv("APP_PORT", "8080"),
 		DBURL:               strings.TrimSpace(os.Getenv("DB_URL")),
+		DBMaxConns:          dbMaxConns,
+		DBMinConns:          dbMinConns,
 		JWTSecret:           strings.TrimSpace(os.Getenv("JWT_SECRET")),
 		HRISWebhookSecret:   strings.TrimSpace(os.Getenv("HRIS_WEBHOOK_SECRET")),
 		IntegrationEncKey:   strings.TrimSpace(os.Getenv("INTEGRATION_ENC_KEY")),

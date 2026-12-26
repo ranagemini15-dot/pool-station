@@ -367,6 +367,11 @@ func IsDriverOnly(meta RequestMeta) bool {
 return HasRole(meta, "DRIVER") && !HasRole(meta, "SUPER_ADMIN", "ADMIN_GA", "APPROVER", "SECURITY")
 }
 
+// IsUserOnly returns true when the actor holds only the basic employee requester role (USER).
+func IsUserOnly(meta RequestMeta) bool {
+return HasRole(meta, "USER") && !HasRole(meta, "SUPER_ADMIN", "ADMIN_GA", "APPROVER", "SECURITY", "DRIVER")
+}
+
 // HasPermission returns true if user is SUPER_ADMIN, or holds the permission (or "*")
 // without an explicit deny in DeniedPermissions.
 func HasPermission(meta RequestMeta, permission string) bool {

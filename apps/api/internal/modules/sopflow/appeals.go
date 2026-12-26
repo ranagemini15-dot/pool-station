@@ -297,12 +297,12 @@ func (h *Handler) ReviewDriverAppeal(w http.ResponseWriter, r *http.Request) {
 		taskCode      string
 		nextAckStatus string
 		replacedID    *uuid.UUID
+		driverUserID  uuid.UUID
 	)
 
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var (
 			ackID        uuid.UUID
-			driverUserID uuid.UUID
 			ackStatus    string
 			taskStatus   string
 			destination  string
@@ -585,6 +585,7 @@ func (h *Handler) ReviewDriverAppeal(w http.ResponseWriter, r *http.Request) {
 		"task_id":               taskID,
 		"task_code":             taskCode,
 		"ack_status":            nextAckStatus,
+		"driver_user_id":        driverUserID,
 		"replacement_driver_id": replacedID,
 	})
 	writeOK(w, http.StatusOK, "Keputusan banding supir berhasil disimpan.", map[string]any{

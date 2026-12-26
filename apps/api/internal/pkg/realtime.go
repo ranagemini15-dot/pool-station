@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,27 +20,46 @@ type RealtimeEvent struct {
 	Payload   map[string]any `json:"payload,omitempty"`
 }
 
-// RealtimeHub manages in-memory SSE subscribers isolated strictly by tenant_id.
+// RealtimeSubscriberFilter restricts SSE delivery for single-user roles (DRIVER-only / USER-only).
+type RealtimeSubscriberFilter struct {
+	UserID          *uuid.UUID
+	RestrictedToOwn bool
+}
+
+type realtimeSubscriber struct {
+	ch     chan RealtimeEvent
+	filter RealtimeSubscriberFilter
+}
+
+// RealtimeHub manages in-memory SSE subscribers isolated strictly by tenant_id and optional user filter.
 type RealtimeHub struct {
 	mu      sync.RWMutex
-	clients map[uuid.UUID]map[chan RealtimeEvent]struct{}
+	clients map[uuid.UUID]map[*realtimeSubscriber]struct{}
 }
 
 // NewRealtimeHub creates an empty tenant-isolated SSE hub.
 func NewRealtimeHub() *RealtimeHub {
 	return &RealtimeHub{
-		clients: make(map[uuid.UUID]map[chan RealtimeEvent]struct{}),
+		clients: make(map[uuid.UUID]map[*realtimeSubscriber]struct{}),
 	}
 }
 
-// Subscribe registers a buffered event channel for the given tenant and returns an idempotent unsubscribe func.
+// Subscribe registers an unfiltered tenant-level subscriber.
 func (h *RealtimeHub) Subscribe(tenantID uuid.UUID) (<-chan RealtimeEvent, func()) {
-	ch := make(chan RealtimeEvent, 32)
+	return h.SubscribeWithFilter(tenantID, RealtimeSubscriberFilter{})
+}
+
+// SubscribeWithFilter registers a buffered event channel scoped by tenantID and subscriber filter.
+func (h *RealtimeHub) SubscribeWithFilter(tenantID uuid.UUID, filter RealtimeSubscriberFilter) (<-chan RealtimeEvent, func()) {
+	sub := &realtimeSubscriber{
+		ch:     make(chan RealtimeEvent, 32),
+		filter: filter,
+	}
 	h.mu.Lock()
 	if h.clients[tenantID] == nil {
-		h.clients[tenantID] = make(map[chan RealtimeEvent]struct{})
+		h.clients[tenantID] = make(map[*realtimeSubscriber]struct{})
 	}
-	h.clients[tenantID][ch] = struct{}{}
+	h.clients[tenantID][sub] = struct{}{}
 	h.mu.Unlock()
 
 	var once sync.Once
@@ -47,20 +67,52 @@ func (h *RealtimeHub) Subscribe(tenantID uuid.UUID) (<-chan RealtimeEvent, func(
 		once.Do(func() {
 			h.mu.Lock()
 			if subs, ok := h.clients[tenantID]; ok {
-				delete(subs, ch)
+				delete(subs, sub)
 				if len(subs) == 0 {
 					delete(h.clients, tenantID)
 				}
 			}
-			close(ch)
+			close(sub.ch)
 			h.mu.Unlock()
 		})
 	}
-	return ch, unsubscribe
+	return sub.ch, unsubscribe
 }
 
-// Publish broadcasts an event non-blockingly to all connected SSE clients within tenantID.
-// Slow clients drop events rather than blocking DB transactions or HTTP handlers.
+func matchesSubscriberFilter(sub *realtimeSubscriber, payload map[string]any) bool {
+	if !sub.filter.RestrictedToOwn {
+		return true
+	}
+	if sub.filter.UserID == nil || *sub.filter.UserID == uuid.Nil || len(payload) == 0 {
+		return false
+	}
+	target := strings.ToLower(sub.filter.UserID.String())
+	for _, key := range []string{"driver_user_id", "requester_id", "target_user_id", "old_driver_user_id"} {
+		raw, ok := payload[key]
+		if !ok || raw == nil {
+			continue
+		}
+		var val string
+		switch v := raw.(type) {
+		case uuid.UUID:
+			val = v.String()
+		case *uuid.UUID:
+			if v != nil {
+				val = v.String()
+			}
+		case string:
+			val = v
+		default:
+			val = fmt.Sprint(v)
+		}
+		if strings.ToLower(strings.TrimSpace(val)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// Publish broadcasts an event non-blockingly to matching SSE clients within tenantID.
 func (h *RealtimeHub) Publish(tenantID uuid.UUID, eventName string, payload map[string]any) {
 	if h == nil || tenantID == uuid.Nil || eventName == "" {
 		return
@@ -79,17 +131,25 @@ func (h *RealtimeHub) Publish(tenantID uuid.UUID, eventName string, payload map[
 		h.mu.RUnlock()
 		return
 	}
-	for ch := range subs {
+	for sub := range subs {
+		if !matchesSubscriberFilter(sub, payload) {
+			continue
+		}
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
 		}
 	}
 	h.mu.RUnlock()
 }
 
-// ServeSSE upgrades the HTTP response to a Server-Sent Events stream scoped strictly to tenantID.
+// ServeSSE upgrades the HTTP response to a tenant-wide SSE stream.
 func (h *RealtimeHub) ServeSSE(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID) {
+	h.ServeSSEWithFilter(w, r, tenantID, RealtimeSubscriberFilter{})
+}
+
+// ServeSSEWithFilter upgrades the HTTP response to an SSE stream filtered by tenant and role/user scope.
+func (h *RealtimeHub) ServeSSEWithFilter(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, filter RealtimeSubscriberFilter) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		RespondError(w, http.StatusInternalServerError, "SSE_UNSUPPORTED", "Streaming SSE tidak didukung oleh server")
@@ -102,7 +162,7 @@ func (h *RealtimeHub) ServeSSE(w http.ResponseWriter, r *http.Request, tenantID 
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	ch, unsubscribe := h.Subscribe(tenantID)
+	ch, unsubscribe := h.SubscribeWithFilter(tenantID, filter)
 	defer unsubscribe()
 
 	connectedPayload, _ := json.Marshal(map[string]any{

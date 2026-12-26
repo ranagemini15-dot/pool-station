@@ -64,11 +64,14 @@ func main() {
 	rootCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
 
-	pool, err := pkg.NewDBPool(rootCtx, cfg.DBURL)
+	pool, err := pkg.NewDBPoolWithLimits(rootCtx, cfg.DBURL, cfg.DBMaxConns, cfg.DBMinConns)
 	if err != nil {
 		log.Fatalf("init db pool: %v", err)
 	}
 	defer pool.Close()
+
+	appmw.SetIdempotencyPool(pool)
+	go appmw.StartIdempotencyCleanup(rootCtx, pool)
 
 	sysHandler := sys.NewHandler(sys.NewService(pool, sys.NewRepository()))
 	empHandler := emp.NewHandler(emp.NewService(pool, emp.NewRepository(), cfg.HRISWebhookSecret))
@@ -131,6 +134,10 @@ func main() {
 	intService := integration.NewService(pool, intRepo, webhookDispatcher, cfg.IntegrationEncKey)
 	intHandler := integration.NewHandler(intService)
 
+	mediaSignKey := pkg.DeriveMediaSigningKey(cfg.JWTSecret, cfg.IntegrationEncKey)
+	fleetioService.SetMediaSigningKey(mediaSignKey)
+	sopHandler.SetMediaAuth(cfg.JWTSecret, mediaSignKey)
+
 	realtimeHub := pkg.NewRealtimeHub()
 	fleetioService.SetEventDispatcher(webhookDispatcher)
 	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService, realtime: realtimeHub}
@@ -173,15 +180,22 @@ func main() {
 					pkg.RespondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sesi tidak valid untuk stream real-time")
 					return
 				}
-				realtimeHub.ServeSSE(w, req, meta.TenantID)
+				realtimeHub.ServeSSEWithFilter(w, req, meta.TenantID, pkg.RealtimeSubscriberFilter{
+					UserID:          meta.UserID,
+					RestrictedToOwn: appmw.IsDriverOnly(meta) || appmw.IsUserOnly(meta),
+				})
 			})
 		})
 
 		api.Group(func(rest chi.Router) {
 			rest.Use(chimw.Timeout(30 * time.Second))
+			rest.Use(chimw.Compress(5))
 			rest.Get("/pool/report/image/*", sopHandler.ServeReportImage)
-			// Public SOP v2.7 & Communication endpoints (registered once at startup)
-			sopHandler.RegisterPublicRoutes(rest, "")
+			// Public SOP v2.7 endpoints with per-IP rate limiting against enumeration/spam
+			rest.Group(func(pub chi.Router) {
+				pub.Use(appmw.RateLimit(20, time.Minute))
+				sopHandler.RegisterPublicRoutes(pub, "")
+			})
 			commHandler.RegisterPublicRoutes(rest, "")
 		})
 
@@ -225,9 +239,9 @@ func main() {
 			}, nil)
 		})
 
-		// Public Auth endpoints
-		api.Post("/auth/login", rbacHandler.Login)
-		api.Post("/auth/refresh", rbacHandler.Refresh)
+		// Public Auth endpoints (rate-limited per IP against brute-force)
+		api.With(appmw.RateLimit(10, time.Minute)).Post("/auth/login", rbacHandler.Login)
+		api.With(appmw.RateLimit(30, time.Minute)).Post("/auth/refresh", rbacHandler.Refresh)
 
 		// Inbound Webhooks (HMAC-SHA256 authenticated & idempotent)
 		api.Post("/webhooks/hris/employees", empHandler.WebhookEmployees)
@@ -237,6 +251,7 @@ func main() {
 		// Read-only Kiosk Device Token route (/board?kiosk=true)
 		api.Group(func(kiosk chi.Router) {
 			kiosk.Use(chimw.Timeout(30 * time.Second))
+			kiosk.Use(chimw.Compress(5))
 			kiosk.Use(appmw.KioskAuth(pool))
 			kiosk.With(appmw.RequirePermission("board:kiosk")).Get("/kiosk/board", rbacHandler.GetKioskBoard)
 		})
@@ -244,6 +259,7 @@ func main() {
 		// Tenant-scoped REST API routes (RLS + Env-Strict JWT + RBAC 3.5D)
 		api.Group(func(protected chi.Router) {
 			protected.Use(chimw.Timeout(30 * time.Second))
+			protected.Use(chimw.Compress(5))
 			protected.Use(appmw.TenantContextWithConfig(cfg.JWTSecret, cfg.AppEnv))
 			protected.Use(appmw.LoadRBAC3D(pool))
 
@@ -329,7 +345,8 @@ func main() {
 			protected.Get("/drivers/available", empHandler.ListAvailableDrivers)
 			protected.Get("/drivers/schedules", empHandler.ListDriverSchedules)
 
-			// 6. flt: Vehicles, Vendors, Documents & Fleet Cards
+			// 6. flt: Vehicles, Vendors, Documents, Alerts Summary & Fleet Cards
+			protected.Get("/alerts/summary", fltHandler.GetAlertsSummary)
 			protected.Get("/vehicles", fltHandler.ListVehicles)
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles", fltHandler.CreateVehicle)
 			protected.Get("/vehicles/{id}", fltHandler.GetVehicle)
@@ -337,21 +354,21 @@ func main() {
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/replacement", fltHandler.LinkReplacement)
 			protected.Get("/vehicles/{id}/documents", fltHandler.ListVehicleDocuments)
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/documents", fltHandler.CreateVehicleDocument)
-			protected.Get("/vehicles/{id}/medical-history", fltHandler.GetVehicleMedicalHistory)
-			protected.Get("/vehicles/{id}/usage-history", fltHandler.GetVehicleUsageHistory)
+			protected.With(appmw.RequireAnyPermission("fleet:view", "maintenance:view", "booking:dispatch")).Get("/vehicles/{id}/medical-history", fltHandler.GetVehicleMedicalHistory)
+			protected.With(appmw.RequireAnyPermission("fleet:view", "maintenance:view", "booking:dispatch")).Get("/vehicles/{id}/usage-history", fltHandler.GetVehicleUsageHistory)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/medical-records", fltHandler.CreateVehicleMedicalRecord)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs", fltHandler.CreateMaintenanceProgram)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs/apply-standard", fltHandler.ApplyStandardMaintenancePrograms)
 			protected.Get("/vehicles/{id}/location", geoHandler.GetVehicleLocation)
 
-			protected.Get("/maintenance-programs", fltHandler.ListMaintenancePrograms)
+			protected.With(appmw.RequireAnyPermission("maintenance:view", "fleet:view")).Get("/maintenance-programs", fltHandler.ListMaintenancePrograms)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Patch("/maintenance-programs/{id}", fltHandler.UpdateMaintenanceProgram)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/maintenance-programs/{id}/complete", fltHandler.CompleteMaintenanceProgram)
 
-			protected.Get("/rental-vendors", fltHandler.ListRentalVendors)
+			protected.With(appmw.RequireAnyPermission("vendor:view", "fleet:view", "maintenance:view")).Get("/rental-vendors", fltHandler.ListRentalVendors)
 			protected.With(appmw.RequirePermission("vendor:manage")).Post("/rental-vendors", fltHandler.CreateRentalVendor)
 
-			protected.Get("/fleet-cards", fltHandler.ListFleetCards)
+			protected.With(appmw.RequireAnyPermission("fuel:view", "fuel:manage", "handover:view", "fleet:view")).Get("/fleet-cards", fltHandler.ListFleetCards)
 			protected.With(appmw.RequirePermission("fuel:manage")).Post("/fleet-cards", fltHandler.CreateFleetCard)
 
 			// 7. bkg + ops + aud endpoints under /bookings
@@ -378,10 +395,10 @@ func main() {
 			protected.With(appmw.RequireAnyPermission("booking:dispatch", "driver:view", "driver:manage")).Patch("/driver-assignments/{id}/status", bkgHandler.UpdateDriverAssignmentStatus)
 
 			// 8. ops: Issue Triage
-			protected.Get("/issues", opsHandler.ListIssues)
+			protected.With(appmw.RequireAnyPermission("issue:view", "issue:report", "issue:manage", "maintenance:view")).Get("/issues", opsHandler.ListIssues)
 			protected.With(appmw.Idempotency, appmw.RequirePermission("issue:report")).Post("/issues", opsHandler.CreateIssue)
 			protected.With(appmw.RequirePermission("issue:manage")).Post("/issues/convert-to-work-order", opsHandler.ConvertIssuesToWorkOrder)
-			protected.Get("/issues/{id}", opsHandler.GetIssueDetail)
+			protected.With(appmw.RequireAnyPermission("issue:view", "issue:report", "issue:manage", "maintenance:view")).Get("/issues/{id}", opsHandler.GetIssueDetail)
 			protected.With(appmw.RequirePermission("issue:manage")).Patch("/issues/{id}", opsHandler.UpdateIssue)
 
 			// 9. ops: Inspection templates, Work orders + Items, Incidents & Traffic fines
@@ -389,25 +406,25 @@ func main() {
 			protected.With(appmw.RequirePermission("master:manage")).Post("/inspection-templates", opsHandler.CreateInspectionTemplate)
 			protected.With(appmw.RequirePermission("master:manage")).Patch("/inspection-templates/{id}", opsHandler.UpdateInspectionTemplate)
 
-			protected.Get("/work-orders", opsHandler.ListWorkOrders)
+			protected.With(appmw.RequireAnyPermission("maintenance:view", "fleet:view")).Get("/work-orders", opsHandler.ListWorkOrders)
 			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/work-orders", opsHandler.CreateWorkOrder)
-			protected.Get("/work-orders/{id}", opsHandler.GetWorkOrderDetail)
+			protected.With(appmw.RequireAnyPermission("maintenance:view", "fleet:view")).Get("/work-orders/{id}", opsHandler.GetWorkOrderDetail)
 			protected.With(appmw.RequirePermission("maintenance:manage")).Patch("/work-orders/{id}/status", opsHandler.UpdateWorkOrderStatus)
-			protected.Get("/work-orders/{id}/items", opsHandler.ListWorkOrderItems)
+			protected.With(appmw.RequireAnyPermission("maintenance:view", "fleet:view")).Get("/work-orders/{id}/items", opsHandler.ListWorkOrderItems)
 			protected.With(appmw.RequirePermission("maintenance:manage")).Post("/work-orders/{id}/items", opsHandler.CreateWorkOrderItem)
 			protected.With(appmw.RequirePermission("maintenance:manage")).Patch("/work-orders/{id}/items/{item_id}", opsHandler.UpdateWorkOrderItem)
 			protected.With(appmw.RequirePermission("maintenance:manage")).Delete("/work-orders/{id}/items/{item_id}", opsHandler.DeleteWorkOrderItem)
 
-			protected.Get("/incidents", opsHandler.ListIncidents)
+			protected.With(appmw.RequireAnyPermission("incident:view", "incident:report", "incident:manage", "fleet:view")).Get("/incidents", opsHandler.ListIncidents)
 			protected.With(appmw.Idempotency, appmw.RequirePermission("incident:report")).Post("/incidents", opsHandler.CreateIncident)
-			protected.Get("/traffic-fines", opsHandler.ListTrafficFines)
+			protected.With(appmw.RequireAnyPermission("incident:view", "incident:manage")).Get("/traffic-fines", opsHandler.ListTrafficFines)
 			protected.With(appmw.RequirePermission("incident:manage")).Post("/traffic-fines", opsHandler.CreateTrafficFine)
 
 			// 10. geo: Geofences, Telemetry & Alerts
-			protected.Get("/geofences", geoHandler.ListGeofences)
+			protected.With(appmw.RequireAnyPermission("map:view", "fleet:view")).Get("/geofences", geoHandler.ListGeofences)
 			protected.With(appmw.RequirePermission("master:manage")).Post("/geofences", geoHandler.CreateGeofence)
 			protected.With(appmw.Idempotency).Post("/telemetry/ingest", geoHandler.IngestTelemetry)
-			protected.Get("/geofence-alerts", geoHandler.ListAlerts)
+			protected.With(appmw.RequireAnyPermission("map:view", "fleet:view")).Get("/geofence-alerts", geoHandler.ListAlerts)
 			protected.With(appmw.RequireAnyPermission("map:view", "fleet:manage", "booking:override", "master:manage")).Post("/geofence-alerts/{id}/acknowledge", geoHandler.AcknowledgeAlert)
 
 			// 10b. fleetio: Tires, Warranties, Lifecycle, Parts, PO (ERP PR_CREATE), True TCO & Fuel Anomalies

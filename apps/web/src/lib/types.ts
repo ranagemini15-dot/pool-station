@@ -1217,3 +1217,38 @@ export interface MediaUploadResult {
   file_size_bytes: number;
   content_type: string;
 }
+
+export interface AlertsSummaryResponse {
+  pending_approvals_count: number;
+  pending_appeals_count: number;
+  critical_issues_count: number;
+  overdue_vehicles: Array<{
+    id: string;
+    plate_number: string;
+    brand: string;
+    model: string;
+  }>;
+  critical_issues: Array<{
+    id: string;
+    vehicle_id: string;
+    issue_number: string;
+    title: string;
+    priority: string;
+    is_unsafe_to_drive: boolean;
+  }>;
+  geofence_alerts: Array<{
+    id: string;
+    alert_type: string;
+    message: string;
+    created_at: string;
+  }>;
+  expiring_documents: Array<{
+    id: string;
+    vehicle_id: string;
+    plate_number: string;
+    doc_type: string;
+    doc_number: string;
+    expiry_date: string;
+    days_left: number;
+  }>;
+}

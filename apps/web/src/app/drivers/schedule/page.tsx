@@ -119,11 +119,23 @@ function defaultRange(daysOffset: number, startH: number, endH: number) {
 }
 
 async function fetchAllSchedules(): Promise<DriverScheduleView[]> {
+  const fromDate = new Date();
+  fromDate.setDate(fromDate.getDate() - 30);
+  fromDate.setHours(0, 0, 0, 0);
+  const toDate = new Date();
+  toDate.setDate(toDate.getDate() + 60);
+  toDate.setHours(23, 59, 59, 999);
+
   const all: DriverScheduleView[] = [];
   let page = 1;
   const limit = 100;
-  for (let i = 0; i < 30; i++) {
-    const res = await getDriverSchedules({ page, limit });
+  for (let i = 0; i < 5; i++) {
+    const res = await getDriverSchedules({
+      from: fromDate.toISOString(),
+      to: toDate.toISOString(),
+      page,
+      limit,
+    });
     const batch = res.items ?? [];
     all.push(...batch);
     const total = res.meta?.total ?? all.length;

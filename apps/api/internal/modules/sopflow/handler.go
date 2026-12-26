@@ -23,6 +23,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"pool-station/api/internal/middleware"
+	"pool-station/api/internal/pkg"
 	"pool-station/api/internal/pkg/storage"
 )
 
@@ -36,8 +37,19 @@ type Handler struct {
 	pool            *pgxpool.Pool
 	reportImageDir  string
 	storageResolver *storage.Resolver
+	jwtSecret       string
+	mediaSignKey    []byte
 	notifier        AlertNotifier
 	eventPublisher  func(tenantID uuid.UUID, eventName string, payload map[string]any)
+}
+
+func (h *Handler) SetMediaAuth(jwtSecret string, signKey []byte) {
+	h.jwtSecret = jwtSecret
+	h.mediaSignKey = signKey
+}
+
+func (h *Handler) signMediaURL(rawURL string, ttl time.Duration) string {
+	return pkg.SignMediaProxyURL(h.mediaSignKey, rawURL, ttl)
 }
 
 func (h *Handler) SetNotifier(n AlertNotifier) {
