@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/models/models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
+import '../../core/sync/offline_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_confirm_dialog.dart';
@@ -71,20 +73,24 @@ class _IncidentScreenState extends ConsumerState<IncidentScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_vehicleId == null) return;
 
+    final txId = const Uuid().v4();
+    final lat = double.tryParse(_latCtrl.text.trim());
+    final lon = double.tryParse(_lonCtrl.text.trim());
+    final payload = CreateIncidentPayload(
+      vehicleId: _vehicleId!,
+      incidentType: _incidentType,
+      chronology: _chronoCtrl.text.trim(),
+      occurredAt: formatRfc3339Local(DateTime.now()),
+      location: (lat != null && lon != null)
+          ? GpsPointPayload(latitude: lat, longitude: lon)
+          : null,
+    );
+
     setState(() => _submitting = true);
     try {
-      final lat = double.tryParse(_latCtrl.text.trim());
-      final lon = double.tryParse(_lonCtrl.text.trim());
       await ref.read(poolStationApiProvider).createIncident(
-            CreateIncidentPayload(
-              vehicleId: _vehicleId!,
-              incidentType: _incidentType,
-              chronology: _chronoCtrl.text.trim(),
-              occurredAt: formatRfc3339Local(DateTime.now()),
-              location: (lat != null && lon != null)
-                  ? GpsPointPayload(latitude: lat, longitude: lon)
-                  : null,
-            ),
+            payload,
+            idempotencyKey: txId,
           );
       if (!mounted) return;
       _chronoCtrl.clear();
@@ -97,12 +103,31 @@ class _IncidentScreenState extends ConsumerState<IncidentScreen> {
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: AppTokens.overdue,
-          content: Text(e.toString()),
-        ),
-      );
+      if (e.isNetworkError) {
+        await ref.read(offlineSyncProvider.notifier).enqueueTransaction(
+              clientTxId: txId,
+              actionType: 'INCIDENT_REPORT',
+              endpoint: '/incidents',
+              payload: Map<String, dynamic>.from(payload.toJson()),
+            );
+        _chronoCtrl.clear();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTokens.maintenance,
+            content: Text(
+              'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTokens.overdue,
+            content: Text(e.toString()),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _submitting = false);
     }

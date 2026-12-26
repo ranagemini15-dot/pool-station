@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, CarFront, Database, HeartPulse, RefreshCw } from "lucide-react";
+import { AlertCircle, CarFront, Database, HeartPulse, History, RefreshCw } from "lucide-react";
 import {
   ApiClientError,
   getPools,
@@ -22,6 +22,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
 import { EntityDetailRail } from "@/components/domain/EntityDetailRail";
 import { VehicleMedicalHistoryDrawer } from "@/components/domain/VehicleMedicalHistoryDrawer";
+import { VehicleUsageHistoryDrawer } from "@/components/domain/VehicleUsageHistoryDrawer";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
 function FleetContent() {
@@ -40,6 +41,7 @@ function FleetContent() {
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [selectedVehicle, setSelectedVehicle] = React.useState<Vehicle | null>(null);
   const [medicalVehId, setMedicalVehId] = React.useState<string | null>(null);
+  const [usageVehId, setUsageVehId] = React.useState<string | null>(null);
   const [bookingOpen, setBookingOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -192,6 +194,25 @@ function FleetContent() {
         header: "Status",
         cell: ({ row }) => <StatusBadge status={row.original.status} />,
       },
+      {
+        id: "quick_history",
+        header: "Riwayat",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-[11px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              setUsageVehId(row.original.id);
+            }}
+          >
+            <History className="h-3 w-3" />
+            Pemakaian
+          </Button>
+        ),
+      },
     ],
     [poolMap, vendorMap]
   );
@@ -318,6 +339,13 @@ function FleetContent() {
                 <HeartPulse className="h-4 w-4" />
                 Rekam Medis & PM
               </Button>
+              <Button
+                variant="outline"
+                onClick={() => setUsageVehId(selectedVehicle.id)}
+              >
+                <History className="h-4 w-4" />
+                Riwayat Pemakaian
+              </Button>
               {can("action:create_booking") && (
                 <Button
                   variant="accent"
@@ -416,6 +444,11 @@ function FleetContent() {
         onClose={() => setMedicalVehId(null)}
         onUpdated={loadData}
         canManage={can("action:edit_master")}
+      />
+
+      <VehicleUsageHistoryDrawer
+        vehicleId={usageVehId}
+        onClose={() => setUsageVehId(null)}
       />
 
       <BookingCreateDialog

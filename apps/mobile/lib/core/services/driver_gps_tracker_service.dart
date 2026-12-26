@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/sop_workflow_models.dart';
 import '../network/pool_station_api.dart';
+import '../storage/offline_db.dart';
 
 const String _kOfflineQueueKey = 'sop_gps_offline_queue_v2';
 const int _kMaxOfflineQueueSize = 300;
@@ -132,42 +133,58 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
 
   Future<void> _restoreOfflineQueue() async {
     try {
+      // Migrasi satu kali dari SharedPreferences lama ke SQLite offline_gps_buffer
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_kOfflineQueueKey);
-      if (raw == null || raw.isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is List<dynamic>) {
-        final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 2));
-        _offlineQueue.clear();
-        for (final item in decoded) {
-          if (item is Map<String, dynamic>) {
-            final pt = SopTelemetryPoint.fromJson(item);
-            if (pt.bookingId != null &&
-                pt.bookingId!.isNotEmpty &&
-                pt.recordedAt.isAfter(cutoff)) {
-              _offlineQueue.add(pt);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List<dynamic>) {
+          final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 2));
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final pt = SopTelemetryPoint.fromJson(item);
+              if (pt.bookingId != null &&
+                  pt.bookingId!.isNotEmpty &&
+                  pt.recordedAt.isAfter(cutoff)) {
+                await OfflineDb.instance.insertGpsPoint(
+                  bookingId: pt.bookingId!,
+                  lat: pt.latitude,
+                  lon: pt.longitude,
+                  speed: pt.speedKmh,
+                  eventType: 'PING',
+                  recordedAt: pt.recordedAt,
+                );
+              }
             }
           }
         }
-        state = state.copyWith(
-          queuedOfflineCount: _queueCountFor(state.activeBookingId),
+        await prefs.remove(_kOfflineQueueKey);
+      }
+
+      final rows = await OfflineDb.instance.listUnsyncedGpsBatch(limit: _kMaxOfflineQueueSize);
+      _offlineQueue.clear();
+      for (final r in rows) {
+        _offlineQueue.add(
+          SopTelemetryPoint(
+            bookingId: r.bookingId,
+            latitude: r.lat,
+            longitude: r.lon,
+            speedKmh: r.speed ?? 0,
+            heading: 0,
+            recordedAt: DateTime.tryParse(r.recordedAt)?.toUtc() ?? DateTime.now().toUtc(),
+          ),
         );
       }
+      state = state.copyWith(
+        queuedOfflineCount: _queueCountFor(state.activeBookingId),
+      );
     } catch (_) {
       // Abaikan korupsi storage lokal.
     }
   }
 
   Future<void> _persistOfflineQueue() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final encoded = jsonEncode(
-        _offlineQueue.map((e) => e.toJson(includeBookingId: true)).toList(),
-      );
-      await prefs.setString(_kOfflineQueueKey, encoded);
-    } catch (_) {
-      // ignore
-    }
+    // Sinkronisasi utama kini tersimpan langsung di SQLite offline_gps_buffer.
   }
 
   Future<void> _enqueueOfflinePoint(SopTelemetryPoint pt) async {
@@ -176,7 +193,16 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       _offlineQueue.removeAt(0);
     }
     _offlineQueue.add(pt);
-    await _persistOfflineQueue();
+    try {
+      await OfflineDb.instance.insertGpsPoint(
+        bookingId: pt.bookingId!,
+        lat: pt.latitude,
+        lon: pt.longitude,
+        speed: pt.speedKmh,
+        eventType: 'PING',
+        recordedAt: pt.recordedAt,
+      );
+    } catch (_) {}
     state = state.copyWith(
       queuedOfflineCount: _queueCountFor(state.activeBookingId),
     );
@@ -408,7 +434,9 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     if (response['should_stop_gps'] == true) {
       // Hapus sisa queue milik booking yang sudah masuk gerbang agar tidak dikirim ulang.
       _offlineQueue.removeWhere((p) => p.bookingId == bookingId);
-      await _persistOfflineQueue();
+      try {
+        await OfflineDb.instance.deleteGpsRowsForBooking(bookingId);
+      } catch (_) {}
       _teardownStreams();
       state = DriverGpsState(
         isTracking: false,

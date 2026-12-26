@@ -15,6 +15,7 @@ import {
   Clock,
   GanttChart,
   Gavel,
+  History,
   Lock,
   Phone,
   Play,
@@ -31,6 +32,7 @@ import {
   getBookings,
   getDriverAppeals,
   getDriverAssignments,
+  getDriverJobHistory,
   getDriverSchedules,
   getDrivers,
   getEmployees,
@@ -45,6 +47,8 @@ import type {
   Booking,
   DriverAppealItem,
   DriverAssignment,
+  DriverJobHistoryItem,
+  DriverJobHistorySummary,
   DriverScheduleView,
   Employee,
   Vehicle,
@@ -67,6 +71,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
 import { DriverAppealsTab } from "@/components/domain/DriverAppealsTab";
 import { DriverAvailabilityPill } from "@/components/domain/DriverAvailabilityPill";
+import { DriverJobHistoryTab } from "@/components/domain/DriverJobHistoryTab";
 import {
   type DriverCalendarItem,
   DriverInteractiveCalendar,
@@ -134,8 +139,15 @@ function DriverScheduleContent() {
   const searchParams = useSearchParams();
   const canAssignDriver = role === "SUPER_ADMIN" || role === "ADMIN_GA";
   const initialTabParam = searchParams.get("tab");
-  const initialTab: "timeline" | "calendar" | "agenda" | "appeals" | "hris" =
+  const initialTab:
+    | "timeline"
+    | "calendar"
+    | "agenda"
+    | "history"
+    | "appeals"
+    | "hris" =
     initialTabParam === "appeals" ||
+    initialTabParam === "history" ||
     initialTabParam === "calendar" ||
     initialTabParam === "agenda" ||
     initialTabParam === "hris"
@@ -150,6 +162,18 @@ function DriverScheduleContent() {
   const [schedules, setSchedules] = React.useState<DriverScheduleView[]>([]);
   const [appeals, setAppeals] = React.useState<DriverAppealItem[]>([]);
   const [pendingAppealsCount, setPendingAppealsCount] = React.useState(0);
+  const [historyItems, setHistoryItems] = React.useState<
+    DriverJobHistoryItem[]
+  >([]);
+  const [historySummary, setHistorySummary] =
+    React.useState<DriverJobHistorySummary>({
+      total_completed: 0,
+      total_cancelled: 0,
+      pool_trips: 0,
+      non_pool_trips: 0,
+      total_distance_km: 0,
+      total_duration_minutes: 0,
+    });
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
@@ -168,7 +192,7 @@ function DriverScheduleContent() {
 
   // Bottom tabs
   const [activeTab, setActiveTab] = React.useState<
-    "timeline" | "calendar" | "agenda" | "appeals" | "hris"
+    "timeline" | "calendar" | "agenda" | "history" | "appeals" | "hris"
   >(initialTab);
   const [driverFilter, setDriverFilter] = React.useState("");
   const [typeFilter, setTypeFilter] = React.useState("");
@@ -211,24 +235,43 @@ function DriverScheduleContent() {
       setErrorMsg(null);
     }
     try {
-      const [drvList, asgRes, bkgRes, empRes, vehRes, schedItems, appealRes] =
-        await Promise.all([
-          getDrivers().catch(() => [] as AvailableDriver[]),
-          getDriverAssignments({ limit: 200 }).catch(() => ({
-            items: [] as DriverAssignment[],
-          })),
-          getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
-          getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
-            items: [] as Employee[],
-          })),
-          getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
-          fetchAllSchedules(),
-          getDriverAppeals("ALL").catch(() => ({
-            pending_count: 0,
-            total: 0,
-            items: [] as DriverAppealItem[],
-          })),
-        ]);
+      const [
+        drvList,
+        asgRes,
+        bkgRes,
+        empRes,
+        vehRes,
+        schedItems,
+        appealRes,
+        historyRes,
+      ] = await Promise.all([
+        getDrivers().catch(() => [] as AvailableDriver[]),
+        getDriverAssignments({ limit: 200 }).catch(() => ({
+          items: [] as DriverAssignment[],
+        })),
+        getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
+        getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
+          items: [] as Employee[],
+        })),
+        getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
+        fetchAllSchedules(),
+        getDriverAppeals("ALL").catch(() => ({
+          pending_count: 0,
+          total: 0,
+          items: [] as DriverAppealItem[],
+        })),
+        getDriverJobHistory({ status: "ALL", limit: 100 }).catch(() => ({
+          summary: {
+            total_completed: 0,
+            total_cancelled: 0,
+            pool_trips: 0,
+            non_pool_trips: 0,
+            total_distance_km: 0,
+            total_duration_minutes: 0,
+          },
+          items: [] as DriverJobHistoryItem[],
+        })),
+      ]);
 
       setDrivers(drvList);
       setAssignments(asgRes.items);
@@ -238,6 +281,8 @@ function DriverScheduleContent() {
       setSchedules(schedItems);
       setAppeals(appealRes.items);
       setPendingAppealsCount(appealRes.pending_count ?? 0);
+      setHistoryItems(historyRes.items);
+      setHistorySummary(historyRes.summary);
     } catch (err) {
       if (!silent) {
         setErrorMsg(
@@ -1020,6 +1065,18 @@ function DriverScheduleContent() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab("history")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "history"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              Riwayat Selesai ({historySummary.total_completed})
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab("appeals")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                 activeTab === "appeals"
@@ -1099,6 +1156,13 @@ function DriverScheduleContent() {
             onSelectItem={(item) => setDetailItem(item)}
             onRescheduleAssignment={handleRescheduleAssignment}
             onRescheduleBooking={handleRescheduleBooking}
+          />
+        ) : activeTab === "history" ? (
+          <DriverJobHistoryTab
+            items={historyItems}
+            summary={historySummary}
+            loading={loading}
+            driverFilter={driverFilter}
           />
         ) : activeTab === "appeals" ? (
           <DriverAppealsTab

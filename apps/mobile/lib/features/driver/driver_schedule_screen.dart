@@ -42,7 +42,8 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
   bool _loading = true;
   String? _error;
   DriverUnifiedScheduleModel? _schedule;
-  String _filter = 'ALL'; // ALL | POOL | ASSIGNMENT | HRIS
+  List<DriverJobHistoryItem> _completedHistory = const [];
+  String _filter = 'ALL'; // ALL | POOL | ASSIGNMENT | HRIS | DONE
   String? _ackingTaskId;
 
   @override
@@ -57,11 +58,18 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
       _error = null;
     });
     try {
-      final sched = await ref
-          .read(poolStationApiProvider)
-          .getDriverUnifiedSchedule();
+      final api = ref.read(poolStationApiProvider);
+      final schedFuture = api.getDriverUnifiedSchedule();
+      final doneFuture = api
+          .getDriverJobHistory(status: 'COMPLETED', limit: 40)
+          .then((r) => r.items)
+          .catchError((_) => <DriverJobHistoryItem>[]);
+      final results = await Future.wait<dynamic>([schedFuture, doneFuture]);
       if (!mounted) return;
-      setState(() => _schedule = sched);
+      setState(() {
+        _schedule = results[0] as DriverUnifiedScheduleModel;
+        _completedHistory = results[1] as List<DriverJobHistoryItem>;
+      });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
@@ -230,6 +238,11 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                             selected: _filter == 'HRIS',
                             onTap: () => setState(() => _filter = 'HRIS'),
                           ),
+                          _FilterPill(
+                            label: 'Selesai (${_completedHistory.length})',
+                            selected: _filter == 'DONE',
+                            onTap: () => setState(() => _filter = 'DONE'),
+                          ),
                         ],
                       ),
                     ],
@@ -267,6 +280,87 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                           CircularProgressIndicator(color: AppTokens.primary),
                     ),
                   )
+                else if (_filter == 'DONE') ...[
+                  if (_completedHistory.isEmpty)
+                    const AppCard(
+                      child: Text(
+                        'Belum ada pekerjaan supir yang selesai.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTokens.textSecondary,
+                        ),
+                      ),
+                    )
+                  else
+                    for (final h in _completedHistory) ...[
+                      AppCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTokens.availableSoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    h.isPool ? 'POOL · SELESAI' : 'NON-POOL · SELESAI',
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTokens.available,
+                                    ),
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  h.taskCode,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTokens.textMuted,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              h.vehicleLabel,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppTokens.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${h.requesterName} → ${h.destination}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTokens.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${_fmtRange(h.actualStartAt ?? h.startTime, h.actualEndAt ?? h.endTime)}'
+                              '${h.distanceKm != null ? " · +${h.distanceKm} km" : ""}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppTokens.textMuted,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.s2),
+                    ],
+                ]
                 else if (entries.isEmpty)
                   const AppCard(
                     child: Text(

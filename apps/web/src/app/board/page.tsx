@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Clock,
   Eye,
+  History,
   Lock,
   Maximize2,
   Minimize2,
@@ -86,6 +87,7 @@ import { DispatchBookingDrawer } from "@/components/domain/DispatchBookingDrawer
 import { EmergencyOverrideDrawer } from "@/components/domain/EmergencyOverrideDrawer";
 import { useRole } from "@/components/domain/RoleContext";
 import { SwapVehicleModal } from "@/components/domain/SwapVehicleModal";
+import { VehicleUsageHistoryDrawer } from "@/components/domain/VehicleUsageHistoryDrawer";
 import {
   TimelineHoverCard,
   type TimelineHoverState,
@@ -168,6 +170,9 @@ function BoardContent() {
   const [piiError, setPiiError] = React.useState<string | null>(null);
   const [swapOpen, setSwapOpen] = React.useState(false);
   const [dispatchOpen, setDispatchOpen] = React.useState(false);
+  const [usageHistoryVehicleId, setUsageHistoryVehicleId] = React.useState<
+    string | null
+  >(null);
 
   const [actionLoading, setActionLoading] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -1989,6 +1994,18 @@ function BoardContent() {
                   {selectedBooking.gate_pass_qr || "-"}
                 </p>
               </div>
+              <div className="col-span-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setUsageHistoryVehicleId(selectedBooking.vehicle_id)
+                  }
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Lihat Riwayat Penggunaan Unit Ini →
+                </button>
+              </div>
               {(selectedBooking.is_schedule_locked ||
                 selectedBooking.driver_ack_status === "CONFIRMED") && (
                 <div className="col-span-2 flex items-center gap-2 rounded-lg border border-status-available/35 bg-status-available-soft px-3 py-2 text-[11px] font-semibold text-status-available">
@@ -2204,6 +2221,11 @@ function BoardContent() {
         defaultStartTime={createDefaultRange?.start}
         defaultEndTime={createDefaultRange?.end}
         onSuccess={loadBoard}
+      />
+
+      <VehicleUsageHistoryDrawer
+        vehicleId={usageHistoryVehicleId}
+        onClose={() => setUsageHistoryVehicleId(null)}
       />
 
       <EmergencyOverrideDrawer

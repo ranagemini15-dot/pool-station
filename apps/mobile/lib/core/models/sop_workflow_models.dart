@@ -742,3 +742,119 @@ class DriverExpenseListResponse {
     );
   }
 }
+
+class DriverJobHistoryItem {
+  const DriverJobHistoryItem({
+    required this.taskKind,
+    required this.taskId,
+    required this.taskCode,
+    required this.status,
+    required this.driverName,
+    required this.requesterName,
+    required this.vehicleLabel,
+    required this.destination,
+    this.plateNumber,
+    this.startTime,
+    this.endTime,
+    this.actualStartAt,
+    this.actualEndAt,
+    this.startOdometerKm,
+    this.endOdometerKm,
+    this.distanceKm,
+    this.durationMinutes,
+    this.completedAt,
+  });
+
+  final String taskKind; // POOL_BOOKING | DRIVER_ASSIGNMENT
+  final String taskId;
+  final String taskCode;
+  final String status;
+  final String driverName;
+  final String requesterName;
+  final String vehicleLabel;
+  final String? plateNumber;
+  final String destination;
+  final DateTime? startTime;
+  final DateTime? endTime;
+  final DateTime? actualStartAt;
+  final DateTime? actualEndAt;
+  final int? startOdometerKm;
+  final int? endOdometerKm;
+  final int? distanceKm;
+  final int? durationMinutes;
+  final DateTime? completedAt;
+
+  bool get isCompleted => status == 'COMPLETED' || status == 'CHECKED_IN';
+  bool get isPool => taskKind == 'POOL_BOOKING';
+
+  factory DriverJobHistoryItem.fromJson(SopJsonMap json) {
+    return DriverJobHistoryItem(
+      taskKind: _sopStr(json['task_kind'], 'POOL_BOOKING'),
+      taskId: _sopStr(json['task_id']),
+      taskCode: _sopStr(json['task_code'], '-'),
+      status: _sopStr(json['status'], 'COMPLETED').toUpperCase(),
+      driverName: _sopStr(json['driver_name'], '-'),
+      requesterName: _sopStr(json['requester_name'], '-'),
+      vehicleLabel: _sopStr(json['vehicle_label'], '-'),
+      plateNumber: _sopOptStr(json['plate_number']),
+      destination: _sopStr(json['destination'], '-'),
+      startTime: _sopDate(json['start_time']),
+      endTime: _sopDate(json['end_time']),
+      actualStartAt: _sopDate(json['actual_start_at']),
+      actualEndAt: _sopDate(json['actual_end_at']),
+      startOdometerKm: _sopOptInt(json['start_odometer_km']),
+      endOdometerKm: _sopOptInt(json['end_odometer_km']),
+      distanceKm: _sopOptInt(json['distance_km']),
+      durationMinutes: _sopOptInt(json['duration_minutes']),
+      completedAt: _sopDate(json['completed_at']),
+    );
+  }
+}
+
+class DriverJobHistorySummary {
+  const DriverJobHistorySummary({
+    this.totalCompleted = 0,
+    this.totalCancelled = 0,
+    this.poolTrips = 0,
+    this.nonPoolTrips = 0,
+    this.totalDistanceKm = 0,
+    this.totalDurationMinutes = 0,
+  });
+
+  final int totalCompleted;
+  final int totalCancelled;
+  final int poolTrips;
+  final int nonPoolTrips;
+  final int totalDistanceKm;
+  final int totalDurationMinutes;
+
+  factory DriverJobHistorySummary.fromJson(SopJsonMap json) {
+    return DriverJobHistorySummary(
+      totalCompleted: _sopInt(json['total_completed']),
+      totalCancelled: _sopInt(json['total_cancelled']),
+      poolTrips: _sopInt(json['pool_trips']),
+      nonPoolTrips: _sopInt(json['non_pool_trips']),
+      totalDistanceKm: _sopInt(json['total_distance_km']),
+      totalDurationMinutes: _sopInt(json['total_duration_minutes']),
+    );
+  }
+}
+
+class DriverJobHistoryResponse {
+  const DriverJobHistoryResponse({
+    required this.summary,
+    required this.items,
+  });
+
+  final DriverJobHistorySummary summary;
+  final List<DriverJobHistoryItem> items;
+
+  factory DriverJobHistoryResponse.fromJson(SopJsonMap json) {
+    return DriverJobHistoryResponse(
+      summary: DriverJobHistorySummary.fromJson(_sopMap(json['summary'])),
+      items: _sopMapList(json['items'])
+          .map(DriverJobHistoryItem.fromJson)
+          .toList(),
+    );
+  }
+}

@@ -230,11 +230,15 @@ class PoolStationApi {
   Future<void> checkOut({
     required String bookingId,
     required HandoverPayload payload,
+    String? idempotencyKey,
   }) async {
     try {
       await _dio.post<dynamic>(
         '/bookings/$bookingId/check-out',
         data: payload.toJson(),
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
     } on DioException catch (e) {
       throw _unwrapError(e);
@@ -244,23 +248,102 @@ class PoolStationApi {
   Future<void> checkIn({
     required String bookingId,
     required HandoverPayload payload,
+    String? idempotencyKey,
   }) async {
     try {
       await _dio.post<dynamic>(
         '/bookings/$bookingId/check-in',
         data: payload.toJson(),
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
     } on DioException catch (e) {
       throw _unwrapError(e);
     }
   }
 
-  Future<void> createIncident(CreateIncidentPayload payload) async {
+  Future<void> createIncident(
+    CreateIncidentPayload payload, {
+    String? idempotencyKey,
+  }) async {
     try {
       await _dio.post<dynamic>(
         '/incidents',
         data: payload.toJson(),
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  /// Upload file media lokal untuk tahap 1 OfflineSyncService.
+  Future<String> uploadOfflineMediaFile(String localFilePath) async {
+    try {
+      final filename = localFilePath.split(RegExp(r'[/\\]')).last;
+      final form = FormData.fromMap({
+        'file': await MultipartFile.fromFile(localFilePath, filename: filename),
+      });
+      final res = await _dio.post<dynamic>(
+        '/driver/expenses/upload-receipt',
+        data: form,
+      );
+      final url = (_dataMap(res.data)['receipt_image_url'] ?? '').toString();
+      if (url.isEmpty) {
+        throw const ApiException(
+          statusCode: 500,
+          code: 'UPLOAD_FAILED',
+          message: 'Server tidak mengembalikan URL foto hasil unggah.',
+        );
+      }
+      return url;
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  /// Eksekusi request utama dari SQLite offline_sync_queue dengan header Idempotency-Key.
+  Future<void> executeQueuedRequest({
+    required String method,
+    required String endpoint,
+    required Map<String, dynamic> payload,
+    required String idempotencyKey,
+  }) async {
+    try {
+      final upper = method.toUpperCase();
+      final opts = Options(
+        method: upper,
+        headers: {'Idempotency-Key': idempotencyKey},
+      );
+      await _dio.request<dynamic>(
+        endpoint,
+        data: payload,
+        options: opts,
+      );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  /// Kirim batch titik GPS offline ke POST /api/v1/telemetry/ingest (HTTP 200).
+  Future<int> ingestTelemetryBatch({
+    required List<Map<String, dynamic>> points,
+    required String idempotencyKey,
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        '/telemetry/ingest',
+        data: <String, dynamic>{'points': points},
+        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
+      );
+      final data = _dataMap(res.data);
+      final ingested = data['ingested'];
+      if (ingested is int) return ingested;
+      if (ingested is num) return ingested.toInt();
+      return points.length;
     } on DioException catch (e) {
       throw _unwrapError(e);
     }
@@ -481,6 +564,25 @@ class PoolStationApi {
     }
   }
 
+  Future<DriverJobHistoryResponse> getDriverJobHistory({
+    String status = 'ALL',
+    int limit = 60,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/driver/history',
+        queryParameters: {
+          if (status.trim().isNotEmpty && status.toUpperCase() != 'ALL')
+            'status': status.trim().toUpperCase(),
+          'limit': limit,
+        },
+      );
+      return DriverJobHistoryResponse.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
   Future<String> uploadExpenseReceipt({
     required List<int> bytes,
     required String filename,
@@ -659,6 +761,7 @@ class PoolStationApi {
     bool isUnsafeToDrive = false,
     int? odometerKm,
     List<String> photoUrls = const [],
+    String? idempotencyKey,
   }) async {
     try {
       final res = await _dio.post<dynamic>(
@@ -677,6 +780,9 @@ class PoolStationApi {
           if (odometerKm != null && odometerKm > 0) 'odometer_km': odometerKm,
           'photo_urls': photoUrls,
         },
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
       return _dataMap(res.data);
     } on DioException catch (e) {
@@ -724,6 +830,7 @@ class PoolStationApi {
     required Map<String, bool> checklist,
     required List<String> photoUrls,
     String channel = 'DRIVER_APP',
+    String? idempotencyKey,
   }) async {
     try {
       final res = await _dio.post<dynamic>(
@@ -736,6 +843,9 @@ class PoolStationApi {
           'photo_urls': photoUrls,
           'channel': channel,
         },
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
       return SopWorkflowModel.fromJson(_dataMap(res.data));
     } on DioException catch (e) {
@@ -788,6 +898,7 @@ class PoolStationApi {
     required double etollBalance,
     required List<String> photoUrls,
     String notes = '',
+    String? idempotencyKey,
   }) async {
     try {
       final res = await _dio.post<dynamic>(
@@ -799,6 +910,9 @@ class PoolStationApi {
           'photo_urls': photoUrls,
           if (notes.trim().isNotEmpty) 'notes': notes.trim(),
         },
+        options: idempotencyKey != null && idempotencyKey.isNotEmpty
+            ? Options(headers: {'Idempotency-Key': idempotencyKey})
+            : null,
       );
       return SopWorkflowModel.fromJson(_dataMap(res.data));
     } on DioException catch (e) {

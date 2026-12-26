@@ -1,12 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/models/document_verify_model.dart';
 import '../../core/models/models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
-import '../../core/services/handover_offline_queue.dart';
+import '../../core/sync/offline_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_confirm_dialog.dart';
@@ -30,9 +31,8 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   bool _loading = true;
   bool _submitting = false;
   String? _errorMsg;
-  int _offlineQueueCount = 0;
-  bool _flushingQueue = false;
   DateTime _inspectionStartedAt = DateTime.now();
+  static const Uuid _txUuid = Uuid();
 
   List<BookingModel> _bookings = const [];
   List<VehicleModel> _vehicles = const [];
@@ -51,40 +51,7 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   @override
   void initState() {
     super.initState();
-    _loadOfflineQueueCount();
     _loadData();
-  }
-
-  Future<void> _loadOfflineQueueCount() async {
-    final items = await HandoverOfflineQueue.loadAll();
-    if (!mounted) return;
-    setState(() => _offlineQueueCount = items.length);
-  }
-
-  Future<void> _flushOfflineQueue() async {
-    if (_flushingQueue) return;
-    setState(() => _flushingQueue = true);
-    try {
-      final res = await HandoverOfflineQueue.flushAll(
-        ref.read(poolStationApiProvider),
-      );
-      if (!mounted) return;
-      setState(() => _offlineQueueCount = res.remaining);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor:
-              res.remaining == 0 ? AppTokens.available : AppTokens.dueSoon,
-          content: Text(
-            res.remaining == 0
-                ? '${res.synced} form offline berhasil dikirim.'
-                : '${res.synced} terkirim, ${res.remaining} masih menunggu sinyal.',
-          ),
-        ),
-      );
-      if (res.synced > 0) await _loadData();
-    } finally {
-      if (mounted) setState(() => _flushingQueue = false);
-    }
   }
 
   @override
@@ -199,6 +166,9 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       final list = await ref
           .read(poolStationApiProvider)
           .getInspectionTemplates(vehicleCategory: veh.category);
+      await ref
+          .read(offlineSyncProvider.notifier)
+          .cacheInspectionTemplates(veh.category, list);
       if (!mounted) return;
       setState(() {
         _templates = list;
@@ -210,8 +180,18 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
         }
       });
     } catch (_) {
+      final cached = await ref
+          .read(offlineSyncProvider.notifier)
+          .loadCachedInspectionTemplates(veh.category);
       if (!mounted) return;
-      setState(() => _templates = const []);
+      setState(() {
+        _templates = cached;
+        _checklistState.clear();
+        _inspectionStartedAt = DateTime.now();
+        for (final t in cached) {
+          _checklistState[t.itemCode] = false;
+        }
+      });
     }
   }
 
@@ -272,13 +252,22 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       offlineQueued: false,
     );
 
+    final txId = _txUuid.v4();
     setState(() => _submitting = true);
     try {
       final api = ref.read(poolStationApiProvider);
       if (_mode == 'CHECK_OUT') {
-        await api.checkOut(bookingId: _selectedBookingId!, payload: payload);
+        await api.checkOut(
+          bookingId: _selectedBookingId!,
+          payload: payload,
+          idempotencyKey: txId,
+        );
       } else {
-        await api.checkIn(bookingId: _selectedBookingId!, payload: payload);
+        await api.checkIn(
+          bookingId: _selectedBookingId!,
+          payload: payload,
+          idempotencyKey: txId,
+        );
       }
       if (!mounted) return;
       await AppConfirmDialog.show(
@@ -295,16 +284,30 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isNetworkError) {
-        final totalQueued = await HandoverOfflineQueue.enqueue(
-          bookingId: _selectedBookingId!,
-          mode: _mode,
-          payload: payload,
-        );
+        final offlineMap = Map<String, dynamic>.from(payload.toJson());
+        offlineMap['offline_queued'] = true;
+        final endpoint = _mode == 'CHECK_OUT'
+            ? '/bookings/${_selectedBookingId!}/check-out'
+            : '/bookings/${_selectedBookingId!}/check-in';
+        await ref.read(offlineSyncProvider.notifier).enqueueTransaction(
+              clientTxId: txId,
+              bookingId: _selectedBookingId!,
+              actionType: _mode,
+              endpoint: endpoint,
+              payload: offlineMap,
+            );
         if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTokens.maintenance,
+            content: Text(
+              'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+            ),
+          ),
+        );
         setState(() {
-          _offlineQueueCount = totalQueued;
           _errorMsg =
-              'Sinyal lemah/offline. Data disimpan permanen ke antrean lokal ($totalQueued item).';
+              'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.';
         });
       } else {
         setState(() => _errorMsg = e.toString());
@@ -393,44 +396,6 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                 SecurityQrVerifyCard(
                   onVerifiedBooking: _handleSecurityQrVerified,
                 ),
-
-                if (_offlineQueueCount > 0)
-                  Container(
-                    padding: const EdgeInsets.all(AppTokens.s3),
-                    margin: const EdgeInsets.only(bottom: AppTokens.s3),
-                    decoration: BoxDecoration(
-                      color: AppTokens.dueSoonSoft,
-                      borderRadius: BorderRadius.circular(AppTokens.rMd),
-                      border: Border.all(
-                        color: AppTokens.dueSoon.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Antrean Offline: $_offlineQueueCount form tersimpan lokal.',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppTokens.dueSoon,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _flushingQueue ? null : _flushOfflineQueue,
-                          child: Text(
-                            _flushingQueue ? 'Mengirim...' : 'Kirim Sekarang',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: AppTokens.primary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
 
                 if (_errorMsg != null)
                   Container(

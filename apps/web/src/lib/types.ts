@@ -498,6 +498,86 @@ export interface DriverAppealListResponse {
   items: DriverAppealItem[];
 }
 
+export interface DriverJobHistoryItem {
+  task_kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  task_id: string;
+  task_code: string;
+  status: string;
+  driver_id: string;
+  driver_name: string;
+  driver_employee_id: string;
+  requester_name: string;
+  requester_department?: string;
+  vehicle_label: string;
+  plate_number?: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+  actual_start_at?: string;
+  actual_end_at?: string;
+  start_odometer_km?: number;
+  end_odometer_km?: number;
+  distance_km?: number;
+  duration_minutes?: number;
+  completed_at: string;
+}
+
+export interface DriverJobHistorySummary {
+  total_completed: number;
+  total_cancelled: number;
+  pool_trips: number;
+  non_pool_trips: number;
+  total_distance_km: number;
+  total_duration_minutes: number;
+}
+
+export interface DriverJobHistoryResponse {
+  summary: DriverJobHistorySummary;
+  items: DriverJobHistoryItem[];
+}
+
+export interface VehicleUsageHistoryItem {
+  booking_id: string;
+  booking_code: string;
+  status: string;
+  trip_purpose: string;
+  driver_mode: string;
+  requester_name: string;
+  requester_department?: string;
+  driver_name?: string;
+  pickup_pool_name?: string;
+  return_pool_name?: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+  actual_start_at?: string;
+  actual_end_at?: string;
+  start_odometer_km?: number;
+  end_odometer_km?: number;
+  distance_km?: number;
+  duration_minutes?: number;
+  trip_cost: number;
+}
+
+export interface VehicleUsageHistorySummary {
+  total_trips: number;
+  completed_trips: number;
+  active_trips: number;
+  cancelled_trips: number;
+  total_distance_km: number;
+  total_duration_minutes: number;
+  total_trip_cost: number;
+  unique_requesters: number;
+}
+
+export interface VehicleUsageHistoryResponse {
+  vehicle_id: string;
+  plate_number: string;
+  vehicle_name: string;
+  summary: VehicleUsageHistorySummary;
+  items: VehicleUsageHistoryItem[];
+}
+
 export interface WorkOrder {
   id: string;
   tenant_id: string;

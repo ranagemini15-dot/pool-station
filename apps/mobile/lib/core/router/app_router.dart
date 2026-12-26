@@ -19,6 +19,7 @@ import '../network/pool_station_api.dart';
 import '../services/driver_gps_tracker_service.dart';
 import '../state/session_provider.dart';
 import '../theme/app_tokens.dart';
+import '../../shared/widgets/offline_sync_banner.dart';
 
 class RoleTabItem {
   const RoleTabItem({
@@ -795,7 +796,12 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
           ),
         ],
       ),
-      body: widget.child,
+      body: Column(
+        children: [
+          const OfflineSyncBanner(),
+          Expanded(child: widget.child),
+        ],
+      ),
       floatingActionButton: canCreateBooking && widget.location == '/vehicles'
           ? FloatingActionButton.extended(
               onPressed: () => context.push('/booking/new'),

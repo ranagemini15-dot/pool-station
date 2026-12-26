@@ -155,6 +155,91 @@ func (s *Service) IngestTelemetry(ctx context.Context, req TelemetryIngestReques
 	return saved, alert, nil
 }
 
+// IngestTelemetryBatch persists up to 100 buffered GPS points (resolving vehicle_id from booking_id when omitted).
+func (s *Service) IngestTelemetryBatch(ctx context.Context, points []TelemetryBatchPoint) (int, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return 0, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if len(points) == 0 {
+		return 0, nil
+	}
+	if len(points) > 100 {
+		return 0, pkg.NewAppError(http.StatusBadRequest, "BATCH_TOO_LARGE", "Maksimal 100 titik GPS per batch ingest")
+	}
+
+	ingested := 0
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		vehicleCache := make(map[uuid.UUID]uuid.UUID)
+		for _, pt := range points {
+			evType := strings.ToUpper(strings.TrimSpace(pt.EventType))
+			if evType != "" && evType != "PING" {
+				// Event non-koordinat (GPS_DISABLED / PERMISSION_REVOKED) tanpa koordinat valid tidak perlu gagal batch.
+				if pt.Latitude == 0 && pt.Longitude == 0 {
+					ingested++
+					continue
+				}
+			}
+			if pt.Latitude < -90 || pt.Latitude > 90 || pt.Longitude < -180 || pt.Longitude > 180 {
+				continue
+			}
+
+			var vehicleID uuid.UUID
+			if pt.VehicleID != nil && *pt.VehicleID != uuid.Nil {
+				vehicleID = *pt.VehicleID
+			} else if pt.BookingID != nil && *pt.BookingID != uuid.Nil {
+				if cached, found := vehicleCache[*pt.BookingID]; found {
+					vehicleID = cached
+				} else {
+					var resolved uuid.UUID
+					qErr := tx.QueryRow(ctx, `
+						SELECT vehicle_id
+						FROM bkg_bookings
+						WHERE tenant_id = $1 AND id = $2
+					`, meta.TenantID, *pt.BookingID).Scan(&resolved)
+					if qErr != nil {
+						continue
+					}
+					vehicleCache[*pt.BookingID] = resolved
+					vehicleID = resolved
+				}
+			} else {
+				continue
+			}
+
+			recAt := pt.RecordedAt
+			if recAt.IsZero() {
+				recAt = time.Now().UTC()
+			}
+			src := strings.ToUpper(strings.TrimSpace(pt.Source))
+			if src != "MOBILE_GPS" && src != "HARDWARE_GPS" {
+				src = "MOBILE_GPS"
+			}
+
+			single := TelemetryIngestRequest{
+				VehicleID:  vehicleID,
+				BookingID:  pt.BookingID,
+				Source:     src,
+				Latitude:   pt.Latitude,
+				Longitude:  pt.Longitude,
+				SpeedKMH:   pt.SpeedKMH,
+				Heading:    pt.Heading,
+				AccuracyM:  pt.AccuracyM,
+				RecordedAt: recAt,
+			}
+			if _, err := s.repo.InsertTelemetry(ctx, tx, meta.TenantID, single); err != nil {
+				return err
+			}
+			ingested++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return ingested, nil
+}
+
 func (s *Service) GetVehicleLocation(ctx context.Context, vehicleID uuid.UUID, from, to *time.Time, limit int) (*VehicleLocationResponse, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {

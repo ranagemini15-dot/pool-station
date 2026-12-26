@@ -466,6 +466,48 @@ export async function reviewDriverAppeal(
   return res.data;
 }
 
+export async function getDriverJobHistory(params?: {
+  driver_id?: string;
+  status?: "ALL" | "COMPLETED" | "CANCELLED";
+  limit?: number;
+}): Promise<import("./types").DriverJobHistoryResponse> {
+  const qs = buildQuery({
+    driver_id: params?.driver_id,
+    status: params?.status && params.status !== "ALL" ? params.status : undefined,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<import("./types").DriverJobHistoryResponse>(
+    `/driver/history${qs}`
+  );
+  return (
+    res.data ?? {
+      summary: {
+        total_completed: 0,
+        total_cancelled: 0,
+        pool_trips: 0,
+        non_pool_trips: 0,
+        total_distance_km: 0,
+        total_duration_minutes: 0,
+      },
+      items: [],
+    }
+  );
+}
+
+export async function getVehicleUsageHistory(
+  vehicleId: string,
+  params?: { status?: "ALL" | "COMPLETED" | "ACTIVE" | "CANCELLED"; limit?: number }
+): Promise<import("./types").VehicleUsageHistoryResponse> {
+  const qs = buildQuery({
+    status: params?.status && params.status !== "ALL" ? params.status : undefined,
+    limit: params?.limit ?? 100,
+  });
+  const res = await apiFetch<import("./types").VehicleUsageHistoryResponse>(
+    `/vehicles/${vehicleId}/usage-history${qs}`
+  );
+  return res.data;
+}
+
 export async function getDriverSchedules(params?: {
   driver_id?: string;
   schedule_type?: string;

@@ -2,6 +2,7 @@ package geo
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -48,10 +49,31 @@ func (h *Handler) CreateGeofence(w http.ResponseWriter, r *http.Request) {
 	pkg.RespondOK(w, http.StatusCreated, "Zona geofence berhasil ditambahkan", g, nil)
 }
 
-// IngestTelemetry handles POST /api/v1/telemetry/ingest.
+// IngestTelemetry handles POST /api/v1/telemetry/ingest (single point or batch {"points": [...]}).
 func (h *Handler) IngestTelemetry(w http.ResponseWriter, r *http.Request) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Gagal membaca body telemetry: "+err.Error())
+		return
+	}
+
+	var batchCheck struct {
+		Points []TelemetryBatchPoint `json:"points"`
+	}
+	if err := json.Unmarshal(bodyBytes, &batchCheck); err == nil && batchCheck.Points != nil {
+		count, err := h.svc.IngestTelemetryBatch(r.Context(), batchCheck.Points)
+		if err != nil {
+			pkg.HandleError(w, err)
+			return
+		}
+		pkg.RespondOK(w, http.StatusOK, "Batch telemetry GPS berhasil disinkronkan", map[string]any{
+			"ingested": count,
+		}, nil)
+		return
+	}
+
 	var req TelemetryIngestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		pkg.RespondError(w, http.StatusBadRequest, "INVALID_REQUEST_BODY", "Payload JSON tidak valid: "+err.Error())
 		return
 	}

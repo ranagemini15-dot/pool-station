@@ -278,6 +278,7 @@ func main() {
 			protected.Get("/vehicles/{id}/documents", fltHandler.ListVehicleDocuments)
 			protected.With(appmw.RequirePermission("fleet:manage")).Post("/vehicles/{id}/documents", fltHandler.CreateVehicleDocument)
 			protected.Get("/vehicles/{id}/medical-history", fltHandler.GetVehicleMedicalHistory)
+			protected.Get("/vehicles/{id}/usage-history", fltHandler.GetVehicleUsageHistory)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/medical-records", fltHandler.CreateVehicleMedicalRecord)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs", fltHandler.CreateMaintenanceProgram)
 			protected.With(appmw.RequireAnyPermission("fleet:manage", "maintenance:manage")).Post("/vehicles/{id}/maintenance-programs/apply-standard", fltHandler.ApplyStandardMaintenancePrograms)
@@ -318,7 +319,7 @@ func main() {
 
 			// 8. ops: Issue Triage
 			protected.Get("/issues", opsHandler.ListIssues)
-			protected.With(appmw.RequirePermission("issue:report")).Post("/issues", opsHandler.CreateIssue)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("issue:report")).Post("/issues", opsHandler.CreateIssue)
 			protected.With(appmw.RequirePermission("issue:manage")).Post("/issues/convert-to-work-order", opsHandler.ConvertIssuesToWorkOrder)
 			protected.Get("/issues/{id}", opsHandler.GetIssueDetail)
 			protected.With(appmw.RequirePermission("issue:manage")).Patch("/issues/{id}", opsHandler.UpdateIssue)
@@ -338,14 +339,14 @@ func main() {
 			protected.With(appmw.RequirePermission("maintenance:manage")).Delete("/work-orders/{id}/items/{item_id}", opsHandler.DeleteWorkOrderItem)
 
 			protected.Get("/incidents", opsHandler.ListIncidents)
-			protected.With(appmw.RequirePermission("incident:report")).Post("/incidents", opsHandler.CreateIncident)
+			protected.With(appmw.Idempotency, appmw.RequirePermission("incident:report")).Post("/incidents", opsHandler.CreateIncident)
 			protected.Get("/traffic-fines", opsHandler.ListTrafficFines)
 			protected.With(appmw.RequirePermission("incident:manage")).Post("/traffic-fines", opsHandler.CreateTrafficFine)
 
 			// 10. geo: Geofences, Telemetry & Alerts
 			protected.Get("/geofences", geoHandler.ListGeofences)
 			protected.With(appmw.RequirePermission("master:manage")).Post("/geofences", geoHandler.CreateGeofence)
-			protected.Post("/telemetry/ingest", geoHandler.IngestTelemetry)
+			protected.With(appmw.Idempotency).Post("/telemetry/ingest", geoHandler.IngestTelemetry)
 			protected.Get("/geofence-alerts", geoHandler.ListAlerts)
 			protected.With(appmw.RequireAnyPermission("map:view", "fleet:manage", "booking:override", "master:manage")).Post("/geofence-alerts/{id}/acknowledge", geoHandler.AcknowledgeAlert)
 

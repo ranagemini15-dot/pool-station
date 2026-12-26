@@ -106,8 +106,11 @@ func Idempotency(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(cw, r)
 
-		// Cache deterministic outcomes (success & conflict).
-		if cw.status == http.StatusOK || cw.status == http.StatusCreated || cw.status == http.StatusConflict {
+		// Cache deterministic outcomes (success, accepted & conflict).
+		if cw.status == http.StatusOK ||
+			cw.status == http.StatusCreated ||
+			cw.status == http.StatusAccepted ||
+			cw.status == http.StatusConflict {
 			defaultIdempotencyStore.set(cacheKey, idempotencyRecord{
 				status:      cw.status,
 				contentType: cw.Header().Get("Content-Type"),

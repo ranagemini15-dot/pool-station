@@ -59,6 +59,25 @@ type TelemetryIngestRequest struct {
 	RecordedAt time.Time  `json:"recorded_at"`
 }
 
+// TelemetryBatchPoint represents a single point inside a batch ingest payload from offline mobile sync.
+type TelemetryBatchPoint struct {
+	BookingID  *uuid.UUID `json:"booking_id,omitempty"`
+	VehicleID  *uuid.UUID `json:"vehicle_id,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Latitude   float64    `json:"latitude"`
+	Longitude  float64    `json:"longitude"`
+	SpeedKMH   *float64   `json:"speed_kmh,omitempty"`
+	Heading    *float64   `json:"heading,omitempty"`
+	AccuracyM  *float64   `json:"accuracy_m,omitempty"`
+	EventType  string     `json:"event_type,omitempty"`
+	RecordedAt time.Time  `json:"recorded_at"`
+}
+
+// TelemetryBatchIngestRequest supports batch backfill from SQLite offline_gps_buffer.
+type TelemetryBatchIngestRequest struct {
+	Points []TelemetryBatchPoint `json:"points"`
+}
+
 // VehicleLocationResponse bundles latest position and recent track history.
 type VehicleLocationResponse struct {
 	VehicleID uuid.UUID           `json:"vehicle_id"`

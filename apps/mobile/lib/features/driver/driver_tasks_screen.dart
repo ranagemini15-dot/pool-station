@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/models/sop_workflow_models.dart';
 import '../../core/network/api_error.dart';
@@ -15,6 +16,8 @@ import '../../core/services/active_trip_service.dart';
 import '../../core/services/driver_gps_tracker_service.dart';
 import '../../core/services/driver_notification_provider.dart';
 import '../../core/state/session_provider.dart';
+import '../../core/storage/offline_db.dart';
+import '../../core/sync/offline_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_status_chip.dart';
@@ -56,6 +59,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   String? _error;
   List<SopWorkflowModel> _workflows = const [];
   List<DriverAssignmentModel> _assignments = const [];
+  DriverJobHistoryResponse _history = const DriverJobHistoryResponse(
+    summary: DriverJobHistorySummary(),
+    items: [],
+  );
+  String _tasksView = 'ACTIVE'; // ACTIVE | HISTORY
+  String _historyFilter = 'ALL'; // ALL | COMPLETED | CANCELLED
   SopComplianceSummaryModel? _compliance;
   final ImagePicker _picker = ImagePicker();
   Timer? _countdownTimer;
@@ -108,11 +117,20 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
           .getSopUserCompliance(session.userId)
           .then<SopComplianceSummaryModel?>((v) => v)
           .catchError((_) => null);
+      final historyFuture = api
+          .getDriverJobHistory(status: 'ALL', limit: 60)
+          .catchError(
+            (_) => const DriverJobHistoryResponse(
+              summary: DriverJobHistorySummary(),
+              items: [],
+            ),
+          );
 
       final results = await Future.wait<dynamic>([
         tasksFuture,
         assignmentsFuture,
         complianceFuture,
+        historyFuture,
       ]);
 
       final loaded = results[0] as List<SopWorkflowModel>;
@@ -120,6 +138,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       final activeAssignments =
           allAssignments.where((a) => a.isActive).toList();
       final comp = results[2] as SopComplianceSummaryModel?;
+      final history = results[3] as DriverJobHistoryResponse;
 
       // Sinkronisasi Timer Perjalanan Persisten (tetap berjalan walau aplikasi ditutup berjam-jam / berhari-hari).
       await ref.read(activeTripProvider.notifier).syncFromBackend(
@@ -152,6 +171,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       setState(() {
         _workflows = loaded;
         _assignments = activeAssignments;
+        _history = history;
         _compliance = comp;
       });
     } on ApiException catch (e) {
@@ -742,6 +762,9 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   );
                                   return;
                                 }
+                                final txId = const Uuid().v4();
+                                final etollVal =
+                                    double.tryParse(etollCtrl.text.trim()) ?? 0;
                                 setSheetState(() {
                                   submitting = true;
                                   sheetErr = null;
@@ -756,14 +779,63 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                         bookingId: wf.bookingId,
                                         odometerKm: odo,
                                         fuelLevelPct: fuelPct.round(),
-                                        etollBalance: double.tryParse(
-                                                etollCtrl.text.trim()) ??
-                                            0,
+                                        etollBalance: etollVal,
                                         checklist: checklist,
                                         photoUrls: photoList,
+                                        idempotencyKey: txId,
                                       );
                                   if (ctx.mounted) Navigator.of(ctx).pop(true);
                                 } on ApiException catch (e) {
+                                  if (e.isNetworkError) {
+                                    final mediaDrafts = <OfflineMediaDraft>[];
+                                    for (final entry in sidePhotos.entries) {
+                                      final path =
+                                          await OfflineDb.persistDataUrlToAppDocs(
+                                        entry.value,
+                                        prefix: 'pre_${entry.key.toLowerCase()}',
+                                      );
+                                      if (path != null) {
+                                        mediaDrafts.add(
+                                          OfflineMediaDraft(
+                                            localFilePath: path,
+                                            category: 'BODY_${entry.key}',
+                                          ),
+                                        );
+                                      }
+                                    }
+                                    await ref
+                                        .read(offlineSyncProvider.notifier)
+                                        .enqueueTransaction(
+                                          clientTxId: txId,
+                                          bookingId: wf.bookingId,
+                                          actionType: 'PRE_CHECKOUT',
+                                          endpoint:
+                                              '/sop/bookings/${wf.bookingId}/pre-checkout',
+                                          payload: <String, dynamic>{
+                                            'odometer_km': odo,
+                                            'fuel_level_pct': fuelPct.round(),
+                                            'etoll_balance': etollVal,
+                                            'checklist': checklist,
+                                            'photo_urls': const <String>[],
+                                            'channel': 'DRIVER_APP',
+                                          },
+                                          media: mediaDrafts,
+                                        );
+                                    if (ctx.mounted) Navigator.of(ctx).pop(false);
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          backgroundColor:
+                                              AppTokens.maintenance,
+                                          content: Text(
+                                            'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return;
+                                  }
                                   setSheetState(() {
                                     submitting = false;
                                     sheetErr = e.message;
@@ -1126,6 +1198,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   );
                                   return;
                                 }
+                                final txId = const Uuid().v4();
+                                final issueTxId = const Uuid().v4();
+                                final etollVal =
+                                    double.tryParse(etollCtrl.text.trim()) ?? 0;
                                 setSheetState(() {
                                   submitting = true;
                                   sheetErr = null;
@@ -1136,11 +1212,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                     bookingId: wf.bookingId,
                                     odometerKm: odo,
                                     fuelLevelPct: fuelPct.round(),
-                                    etollBalance: double.tryParse(
-                                            etollCtrl.text.trim()) ??
-                                        0,
+                                    etollBalance: etollVal,
                                     photoUrls: photoList,
                                     notes: notesCtrl.text.trim(),
+                                    idempotencyKey: txId,
                                   );
 
                                   var msg =
@@ -1157,9 +1232,41 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                         isUnsafeToDrive: isUnsafeToDrive,
                                         odometerKm: odo,
                                         photoUrls: photoList,
+                                        idempotencyKey: issueTxId,
                                       );
                                       msg =
                                           'Inspeksi akhir & laporan issue terkirim! Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
+                                    } on ApiException catch (ie) {
+                                      if (ie.isNetworkError) {
+                                        await ref
+                                            .read(offlineSyncProvider.notifier)
+                                            .enqueueTransaction(
+                                              clientTxId: issueTxId,
+                                              bookingId: wf.bookingId,
+                                              actionType: 'ISSUE_REPORT',
+                                              endpoint: '/issues',
+                                              payload: <String, dynamic>{
+                                                'vehicle_id': wf.vehicleId,
+                                                'booking_id': wf.bookingId,
+                                                'source': 'DRIVER_REPORT',
+                                                'category': issueCategory,
+                                                'title':
+                                                    issueTitleCtrl.text.trim(),
+                                                'description':
+                                                    notesCtrl.text.trim(),
+                                                'priority': issuePriority,
+                                                'is_unsafe_to_drive':
+                                                    isUnsafeToDrive,
+                                                'odometer_km': odo,
+                                                'photo_urls': const <String>[],
+                                              },
+                                            );
+                                        msg =
+                                            'Inspeksi akhir terkirim; laporan issue Tersimpan Offline.';
+                                      } else {
+                                        msg =
+                                            'Inspeksi akhir tersimpan, tetapi laporan issue gagal dikirim. Laporkan manual via tab Insiden.';
+                                      }
                                     } catch (_) {
                                       msg =
                                           'Inspeksi akhir tersimpan, tetapi laporan issue gagal dikirim. Laporkan manual via tab Insiden.';
@@ -1168,6 +1275,77 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
 
                                   if (ctx.mounted) Navigator.of(ctx).pop(msg);
                                 } on ApiException catch (e) {
+                                  if (e.isNetworkError) {
+                                    final mediaDrafts = <OfflineMediaDraft>[];
+                                    for (final entry in sidePhotos.entries) {
+                                      final path =
+                                          await OfflineDb.persistDataUrlToAppDocs(
+                                        entry.value,
+                                        prefix:
+                                            'post_${entry.key.toLowerCase()}',
+                                      );
+                                      if (path != null) {
+                                        mediaDrafts.add(
+                                          OfflineMediaDraft(
+                                            localFilePath: path,
+                                            category: 'BODY_${entry.key}',
+                                          ),
+                                        );
+                                      }
+                                    }
+                                    await ref
+                                        .read(offlineSyncProvider.notifier)
+                                        .enqueueTransaction(
+                                          clientTxId: txId,
+                                          bookingId: wf.bookingId,
+                                          actionType: 'POST_CHECKIN',
+                                          endpoint:
+                                              '/sop/bookings/${wf.bookingId}/post-checkin',
+                                          payload: <String, dynamic>{
+                                            'odometer_km': odo,
+                                            'fuel_level_pct': fuelPct.round(),
+                                            'etoll_balance': etollVal,
+                                            'photo_urls': const <String>[],
+                                            if (notesCtrl.text
+                                                .trim()
+                                                .isNotEmpty)
+                                              'notes': notesCtrl.text.trim(),
+                                          },
+                                          media: mediaDrafts,
+                                        );
+                                    if (reportIssue &&
+                                        wf.vehicleId.isNotEmpty) {
+                                      await ref
+                                          .read(offlineSyncProvider.notifier)
+                                          .enqueueTransaction(
+                                            clientTxId: issueTxId,
+                                            bookingId: wf.bookingId,
+                                            actionType: 'ISSUE_REPORT',
+                                            endpoint: '/issues',
+                                            payload: <String, dynamic>{
+                                              'vehicle_id': wf.vehicleId,
+                                              'booking_id': wf.bookingId,
+                                              'source': 'DRIVER_REPORT',
+                                              'category': issueCategory,
+                                              'title':
+                                                  issueTitleCtrl.text.trim(),
+                                              'description':
+                                                  notesCtrl.text.trim(),
+                                              'priority': issuePriority,
+                                              'is_unsafe_to_drive':
+                                                  isUnsafeToDrive,
+                                              'odometer_km': odo,
+                                              'photo_urls': const <String>[],
+                                            },
+                                          );
+                                    }
+                                    if (ctx.mounted) {
+                                      Navigator.of(ctx).pop(
+                                        'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+                                      );
+                                    }
+                                    return;
+                                  }
                                   setSheetState(() {
                                     submitting = false;
                                     sheetErr = e.message;
@@ -1882,6 +2060,46 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                 ),
                 const SizedBox(height: AppTokens.s3),
 
+                // Switcher: Tugas Aktif vs Riwayat Pekerjaan Selesai
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: AppTokens.subtle,
+                    borderRadius: BorderRadius.circular(AppTokens.rMd),
+                    border: Border.all(color: AppTokens.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ViewSegmentButton(
+                          label:
+                              'Tugas Aktif (${_workflows.length + _assignments.length})',
+                          selected: _tasksView == 'ACTIVE',
+                          onTap: () => setState(() => _tasksView = 'ACTIVE'),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: _ViewSegmentButton(
+                          label:
+                              'Riwayat Selesai (${_history.summary.totalCompleted})',
+                          selected: _tasksView == 'HISTORY',
+                          onTap: () => setState(() => _tasksView = 'HISTORY'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppTokens.s3),
+
+                if (_tasksView == 'HISTORY') ...[
+                  _DriverHistorySection(
+                    history: _history,
+                    filter: _historyFilter,
+                    onFilterChanged: (f) => setState(() => _historyFilter = f),
+                    fmtDateTime: _fmtDateTime,
+                  ),
+                ] else ...[
                 // Section 1: Tugas Perjalanan Kendaraan Pool (SOP v2.7)
                 Row(
                   children: [
@@ -1985,6 +2203,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     ),
                     const SizedBox(height: AppTokens.s3),
                   ],
+                ],
                 ],
               ],
             ),
@@ -2728,6 +2947,283 @@ class _DriverAssignmentCard extends StatelessWidget {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewSegmentButton extends StatelessWidget {
+  const _ViewSegmentButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? AppTokens.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(AppTokens.rSm),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppTokens.rSm),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: selected ? AppTokens.surface : AppTokens.textSecondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverHistorySection extends StatelessWidget {
+  const _DriverHistorySection({
+    required this.history,
+    required this.filter,
+    required this.onFilterChanged,
+    required this.fmtDateTime,
+  });
+
+  final DriverJobHistoryResponse history;
+  final String filter;
+  final ValueChanged<String> onFilterChanged;
+  final String Function(DateTime?) fmtDateTime;
+
+  String _fmtDuration(int? mins) {
+    if (mins == null || mins <= 0) return '-';
+    final days = mins ~/ 1440;
+    final hours = (mins % 1440) ~/ 60;
+    final rem = mins % 60;
+    if (days > 0) return '${days}h ${hours}j ${rem}m';
+    if (hours > 0) return '${hours}j ${rem}m';
+    return '$rem mnt';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = history.summary;
+    final filtered = history.items.where((it) {
+      if (filter == 'COMPLETED') return it.isCompleted;
+      if (filter == 'CANCELLED') return !it.isCompleted;
+      return true;
+    }).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _HistoryMiniKpi(
+                label: 'Selesai',
+                value: '${s.totalCompleted}',
+                color: AppTokens.available,
+              ),
+            ),
+            const SizedBox(width: AppTokens.s2),
+            Expanded(
+              child: _HistoryMiniKpi(
+                label: 'Total KM',
+                value: '${s.totalDistanceKm} km',
+                color: AppTokens.booked,
+              ),
+            ),
+            const SizedBox(width: AppTokens.s2),
+            Expanded(
+              child: _HistoryMiniKpi(
+                label: 'Durasi',
+                value: _fmtDuration(s.totalDurationMinutes),
+                color: AppTokens.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.s3),
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: Text('Semua (${history.items.length})'),
+              selected: filter == 'ALL',
+              selectedColor: AppTokens.primarySoft,
+              onSelected: (_) => onFilterChanged('ALL'),
+            ),
+            ChoiceChip(
+              label: Text('Selesai (${s.totalCompleted})'),
+              selected: filter == 'COMPLETED',
+              selectedColor: AppTokens.availableSoft,
+              onSelected: (_) => onFilterChanged('COMPLETED'),
+            ),
+            ChoiceChip(
+              label: Text('Dibatalkan (${s.totalCancelled})'),
+              selected: filter == 'CANCELLED',
+              selectedColor: AppTokens.overdueSoft,
+              onSelected: (_) => onFilterChanged('CANCELLED'),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.s3),
+        if (filtered.isEmpty)
+          const AppCard(
+            child: Text(
+              'Belum ada riwayat pekerjaan supir pada filter ini.',
+              style: TextStyle(fontSize: 12, color: AppTokens.textSecondary),
+            ),
+          )
+        else
+          for (final it in filtered) ...[
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: it.isPool
+                              ? AppTokens.bookedSoft
+                              : AppTokens.dueSoonSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          it.isPool ? 'MOBIL POOL' : 'NON-POOL',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: it.isPool
+                                ? AppTokens.booked
+                                : AppTokens.maintenance,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          it.taskCode,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.textSecondary,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      AppStatusChip(status: it.status),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    it.vehicleLabel,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: AppTokens.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    '${it.requesterName} → ${it.destination}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTokens.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '${fmtDateTime(it.actualStartAt ?? it.startTime)} · ${_fmtDuration(it.durationMinutes)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTokens.textMuted,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (it.distanceKm != null)
+                        Text(
+                          '+${it.distanceKm} km',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: AppTokens.available,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppTokens.s2),
+          ],
+      ],
+    );
+  }
+}
+
+class _HistoryMiniKpi extends StatelessWidget {
+  const _HistoryMiniKpi({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(AppTokens.s2),
+      decoration: BoxDecoration(
+        color: AppTokens.surface,
+        borderRadius: BorderRadius.circular(AppTokens.rMd),
+        border: Border.all(color: AppTokens.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: AppTokens.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ],
       ),
     );
