@@ -1897,6 +1897,38 @@ export async function updateStorageSettings(
   return res.data;
 }
 
+export async function getTripFlightReports(params?: {
+  kind?: "ALL" | "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  status?: "ALL" | "ATTENTION" | "ACTIVE" | "COMPLETED";
+  search?: string;
+  driver_id?: string;
+  limit?: number;
+}): Promise<import("./types").TripFlightReportListResponse> {
+  const qs = buildQuery({
+    kind: params?.kind && params.kind !== "ALL" ? params.kind : undefined,
+    status:
+      params?.status && params.status !== "ALL" ? params.status : undefined,
+    search: params?.search?.trim() || undefined,
+    driver_id: params?.driver_id || undefined,
+    limit: params?.limit,
+  });
+  const res = await apiFetch<import("./types").TripFlightReportListResponse>(
+    `/reports/trips${qs}`
+  );
+  return res.data;
+}
+
+export async function getTripFlightDossier(
+  kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT",
+  id: string
+): Promise<import("./types").TripFlightDossier> {
+  const slug = kind === "POOL_BOOKING" ? "pool" : "assignment";
+  const res = await apiFetch<import("./types").TripFlightDossier>(
+    `/reports/trips/${slug}/${id}`
+  );
+  return res.data;
+}
+
 export async function getAlertsSummary(params?: {
   doc_days?: number;
   pool_id?: string;

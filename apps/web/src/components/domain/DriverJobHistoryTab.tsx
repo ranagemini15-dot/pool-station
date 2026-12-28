@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import {
+  Camera,
   Car,
   CheckCircle2,
   ChevronRight,
@@ -21,6 +22,7 @@ import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { TripFlightDossierDrawer } from "./TripFlightDossierDrawer";
 
 function formatDurationMinutes(mins?: number): string {
   if (mins == null || mins <= 0) return "-";
@@ -53,6 +55,10 @@ export function DriverJobHistoryTab({
   const [search, setSearch] = React.useState("");
   const [selectedItem, setSelectedItem] =
     React.useState<DriverJobHistoryItem | null>(null);
+  const [dossierTarget, setDossierTarget] = React.useState<{
+    kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+    id: string;
+  } | null>(null);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -311,13 +317,32 @@ export function DriverJobHistoryTab({
         description={selectedItem?.destination}
         size="md"
         footer={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSelectedItem(null)}
-          >
-            Tutup
-          </Button>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            {selectedItem && (
+              <Button
+                variant="outline-teal"
+                size="sm"
+                onClick={() => {
+                  const target = {
+                    kind: selectedItem.task_kind,
+                    id: selectedItem.task_id,
+                  };
+                  setSelectedItem(null);
+                  setDossierTarget(target);
+                }}
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Buka Laporan Pre/Post-Flight &amp; Foto
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedItem(null)}
+            >
+              Tutup
+            </Button>
+          </div>
         }
       >
         {selectedItem && (
@@ -398,6 +423,13 @@ export function DriverJobHistoryTab({
           </div>
         )}
       </DrawerModal>
+
+      <TripFlightDossierDrawer
+        open={Boolean(dossierTarget)}
+        onClose={() => setDossierTarget(null)}
+        taskKind={dossierTarget?.kind ?? null}
+        taskId={dossierTarget?.id ?? null}
+      />
     </div>
   );
 }

@@ -28,9 +28,10 @@ import { MetricStatCard } from "@/components/ui/MetricStatCard";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { RouteGuard } from "@/components/domain/RoleContext";
+import { TripFlightReportTab } from "@/components/domain/TripFlightReportTab";
 import { cn } from "@/lib/utils";
 
-type ReportTab = "tco" | "carpool" | "drivers" | "fuel";
+type ReportTab = "trips" | "tco" | "carpool" | "drivers" | "fuel";
 
 function downloadCSV(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const esc = (v: string | number) => `"${String(v).replaceAll('"', '""')}"`;
@@ -46,7 +47,7 @@ function downloadCSV(filename: string, headers: string[], rows: Array<Array<stri
 
 function ReportsContent() {
   const [months, setMonths] = React.useState(12);
-  const [tab, setTab] = React.useState<ReportTab>("tco");
+  const [tab, setTab] = React.useState<ReportTab>("trips");
   const [tco, setTco] = React.useState<FleetTCOSummary | null>(null);
   const [carpools, setCarpools] = React.useState<CarpoolMatchSuggestion[]>([]);
   const [scores, setScores] = React.useState<DriverSafetyScore[]>([]);
@@ -171,6 +172,7 @@ function ReportsContent() {
 
       <div className="no-print flex flex-wrap gap-2 border-b border-border pb-2">
         {[
+          { key: "trips" as ReportTab, label: "Laporan Perjalanan (Pre/Post-Flight)" },
           { key: "tco" as ReportTab, label: "True TCO Armada" },
           { key: "carpool" as ReportTab, label: `Peluang Carpool (${carpools.length})` },
           { key: "drivers" as ReportTab, label: `Skor Supir (${scores.length})` },
@@ -191,6 +193,8 @@ function ReportsContent() {
           </button>
         ))}
       </div>
+
+      {tab === "trips" && <TripFlightReportTab />}
 
       {tab === "tco" && (
         <Card>

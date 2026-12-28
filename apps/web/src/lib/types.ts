@@ -1331,3 +1331,133 @@ export interface AlertsSummaryResponse {
     days_left: number;
   }>;
 }
+
+// ---------- Aviation-Style Pre-Flight & Post-Flight Trip Report ----------
+
+export interface TripFlightChecklistItem {
+  code: string;
+  label: string;
+  checked: boolean;
+  group: "DOCUMENT" | "VEHICLE";
+}
+
+export interface TripFlightPhoto {
+  slot: "FRONT" | "LEFT" | "BACK" | "RIGHT" | "ODOMETER_FUEL" | "OTHER";
+  label: string;
+  url: string;
+  object_id?: string;
+}
+
+export interface TripFlightPhase {
+  completed_at?: string;
+  odometer_km?: number;
+  fuel_level_pct?: number;
+  etoll_balance?: number;
+  notes?: string;
+  ready_confirmed: boolean;
+  document_checklist: TripFlightChecklistItem[];
+  vehicle_checklist: TripFlightChecklistItem[];
+  photos: TripFlightPhoto[];
+  photo_count: number;
+}
+
+export interface TripFlightExpense {
+  id: string;
+  expense_category: string;
+  amount: number;
+  liters?: number;
+  merchant_name?: string;
+  description?: string;
+  receipt_image_url: string;
+  billed_to: "COMPANY" | "PERSONAL";
+  status: string;
+  expense_date: string;
+}
+
+export interface TripFlightLinkedIssue {
+  id: string;
+  issue_number: string;
+  title: string;
+  category: string;
+  priority: string;
+  status: string;
+  is_unsafe_to_drive: boolean;
+  created_at: string;
+}
+
+export interface TripFlightReportItem {
+  task_kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  task_id: string;
+  task_code: string;
+  status: string;
+  driver_id: string;
+  driver_name: string;
+  driver_employee_id: string;
+  requester_name: string;
+  requester_department?: string;
+  vehicle_id?: string;
+  vehicle_label: string;
+  plate_number?: string;
+  destination: string;
+  gate_pass_qr?: string;
+  scheduled_start: string;
+  scheduled_end: string;
+  driver_ack_at?: string;
+  task_started_at?: string;
+  gate_checkout_at?: string;
+  gate_returned_at?: string;
+  task_completed_at?: string;
+  effective_start_at?: string;
+  effective_end_at?: string;
+  is_live_running: boolean;
+  duration_minutes: number;
+  duration_basis:
+    | "GATE_TO_GATE"
+    | "START_TO_FINISH"
+    | "LIVE_RUNNING"
+    | "SCHEDULE_FALLBACK";
+  start_odometer_km?: number;
+  end_odometer_km?: number;
+  distance_km?: number;
+  start_fuel_pct?: number;
+  end_fuel_pct?: number;
+  pre_photo_count: number;
+  post_photo_count: number;
+  expense_count: number;
+  expense_total: number;
+  needs_attention: boolean;
+  attention_level: "CLEAR" | "WATCH" | "ACTION_REQUIRED";
+  attention_keywords: string[];
+  attention_summary?: string;
+  failed_checklist_items: string[];
+  start_notes?: string;
+  end_notes?: string;
+  sort_time: string;
+}
+
+export interface TripFlightReportSummary {
+  total_trips: number;
+  active_live_trips: number;
+  completed_trips: number;
+  attention_trips: number;
+  total_distance_km: number;
+  total_duration_minutes: number;
+  total_expenses: number;
+}
+
+export interface TripFlightReportListResponse {
+  server_now: string;
+  summary: TripFlightReportSummary;
+  items: TripFlightReportItem[];
+}
+
+export interface TripFlightDossier extends TripFlightReportItem {
+  server_now: string;
+  gate_checkout_by_name?: string;
+  gate_returned_by_name?: string;
+  keys_returned_at?: string;
+  pre_flight: TripFlightPhase;
+  post_flight: TripFlightPhase;
+  expenses: TripFlightExpense[];
+  linked_issues: TripFlightLinkedIssue[];
+}

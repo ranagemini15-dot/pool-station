@@ -45,6 +45,9 @@ func (s *Service) ListIssues(ctx context.Context, f ListIssuesFilter) ([]Issue, 
 	if err != nil {
 		return nil, pkg.ApiMeta{}, err
 	}
+	for i := range items {
+		items[i].PhotoURLs = s.signURLs(items[i].PhotoURLs)
+	}
 	return items, pkg.ApiMeta{Page: f.Page, Limit: f.Limit, Total: total}, nil
 }
 
@@ -72,7 +75,13 @@ func (s *Service) GetIssueDetail(ctx context.Context, id uuid.UUID) (*IssueDetai
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	if out != nil && out.Issue != nil {
+		out.Issue.PhotoURLs = s.signURLs(out.Issue.PhotoURLs)
+	}
+	return out, nil
 }
 
 func (s *Service) CreateIssue(ctx context.Context, req CreateIssueRequest) (*Issue, error) {
@@ -100,6 +109,10 @@ func (s *Service) CreateIssue(ctx context.Context, req CreateIssueRequest) (*Iss
 		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_PRIORITY", "priority harus LOW, MEDIUM, HIGH, atau CRITICAL")
 	}
 
+	if req.Title != "" && len(req.PhotoURLs) > 0 {
+		req.PhotoURLs = stripPhotoURLSignatures(req.PhotoURLs)
+	}
+
 	var created *Issue
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
 		issueNo := generateIssueNumber()
@@ -118,7 +131,13 @@ func (s *Service) CreateIssue(ctx context.Context, req CreateIssueRequest) (*Iss
 		created = it
 		return nil
 	})
-	return created, err
+	if err != nil {
+		return nil, err
+	}
+	if created != nil {
+		created.PhotoURLs = s.signURLs(created.PhotoURLs)
+	}
+	return created, nil
 }
 
 func (s *Service) UpdateIssue(ctx context.Context, id uuid.UUID, req UpdateIssueRequest) (*Issue, error) {
@@ -293,7 +312,10 @@ func (s *Service) GetWorkOrderDetail(ctx context.Context, woID uuid.UUID) (*Work
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Service) ListWorkOrderItems(ctx context.Context, woID uuid.UUID) ([]WorkOrderItem, error) {
@@ -310,7 +332,10 @@ func (s *Service) ListWorkOrderItems(ctx context.Context, woID uuid.UUID) ([]Wor
 		out = rows
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Service) CreateWorkOrderItem(ctx context.Context, woID uuid.UUID, req WorkOrderItemRequest) (*WorkOrderItem, error) {

@@ -231,13 +231,17 @@ func (h *Handler) ListDriverJobHistory(w http.ResponseWriter, r *http.Request) {
 				d.id, du.full_name, du.employee_id,
 				ru.full_name, COALESCE(ru.department, ''),
 				da.vehicle_note, da.destination,
-				da.start_time, da.end_time, da.updated_at
+				da.start_time, da.end_time,
+				COALESCE(da.gate_checkout_at, da.actual_started_at),
+				COALESCE(da.actual_completed_at, da.gate_returned_at),
+				da.start_odometer_km, da.end_odometer_km,
+				COALESCE(da.actual_completed_at, da.gate_returned_at, da.updated_at)
 			FROM bkg_driver_assignments da
 			JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
 			JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = da.tenant_id
 			JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
 			WHERE ` + asgWhere + `
-			ORDER BY da.updated_at DESC
+			ORDER BY COALESCE(da.actual_completed_at, da.gate_returned_at, da.updated_at) DESC
 			LIMIT ` + strconv.Itoa(limit)
 
 		aRows, aErr := tx.Query(ctx, asgQuery, asgArgs...)
@@ -246,19 +250,43 @@ func (h *Handler) ListDriverJobHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		for aRows.Next() {
 			var it DriverJobHistoryItem
+			var actStart, actEnd sql.NullTime
+			var startOdo, endOdo sql.NullInt32
 			it.TaskKind = "DRIVER_ASSIGNMENT"
 			if err := aRows.Scan(
 				&it.TaskID, &it.TaskCode, &it.Status,
 				&it.DriverID, &it.DriverName, &it.DriverEmployeeID,
 				&it.RequesterName, &it.RequesterDepartment,
 				&it.VehicleLabel, &it.Destination,
-				&it.StartTime, &it.EndTime, &it.CompletedAt,
+				&it.StartTime, &it.EndTime,
+				&actStart, &actEnd, &startOdo, &endOdo,
+				&it.CompletedAt,
 			); err != nil {
 				aRows.Close()
 				return err
 			}
+			if actStart.Valid {
+				t := actStart.Time
+				it.ActualStartAt = &t
+			}
+			if actEnd.Valid {
+				t := actEnd.Time
+				it.ActualEndAt = &t
+			}
+			if startOdo.Valid {
+				v := int(startOdo.Int32)
+				it.StartOdometerKM = &v
+			}
+			if endOdo.Valid {
+				v := int(endOdo.Int32)
+				it.EndOdometerKM = &v
+			}
+			if startOdo.Valid && endOdo.Valid && endOdo.Int32 >= startOdo.Int32 {
+				dist := int(endOdo.Int32 - startOdo.Int32)
+				it.DistanceKM = &dist
+			}
 			if it.Status == "COMPLETED" {
-				dur := computeDurationMinutes(it.StartTime, it.EndTime, nil, nil)
+				dur := computeDurationMinutes(it.StartTime, it.EndTime, it.ActualStartAt, it.ActualEndAt)
 				it.DurationMinutes = &dur
 			}
 			items = append(items, it)

@@ -136,6 +136,7 @@ func main() {
 
 	mediaSignKey := pkg.DeriveMediaSigningKey(cfg.JWTSecret, cfg.IntegrationEncKey)
 	fleetioService.SetMediaSigningKey(mediaSignKey)
+	opsService.SetMediaSigningKey(mediaSignKey)
 	sopHandler.SetMediaAuth(cfg.JWTSecret, mediaSignKey)
 
 	realtimeHub := pkg.NewRealtimeHub()

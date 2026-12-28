@@ -108,6 +108,8 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.With(middleware.RequireAnyPermission("booking:dispatch", "driver:manage", "booking:override")).Get("/driver/appeals", h.ListDriverAppeals)
 	r.With(middleware.RequireAnyPermission("booking:dispatch", "driver:manage", "booking:override")).Post("/driver/appeals/{kind}/{id}/review", h.ReviewDriverAppeal)
 	r.Get("/driver/history", h.ListDriverJobHistory)
+	r.Get("/reports/trips", h.ListTripFlightReports)
+	r.Get("/reports/trips/{kind}/{id}", h.GetTripFlightDossier)
 	r.Get("/driver/schedule", h.GetDriverUnifiedSchedule)
 	r.Post("/driver/expenses/upload-receipt", h.UploadExpenseReceipt)
 	r.Post("/media/upload", h.UploadMedia)

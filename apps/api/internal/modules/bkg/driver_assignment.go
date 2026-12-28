@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -363,22 +364,104 @@ func (r *Repository) CreateDriverAssignment(
 	return r.GetDriverAssignmentForUpdate(ctx, tx, tenantID, id)
 }
 
-// UpdateDriverAssignmentStatus updates the status (and optional cancel reason) of a driver assignment.
-func (r *Repository) UpdateDriverAssignmentStatus(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, status string, cancelReason *string) (*DriverAssignment, error) {
-	const updateQuery = `
-		UPDATE bkg_driver_assignments
-		SET
-			status = $3,
-			cancel_reason = COALESCE($4, cancel_reason),
-			gate_pass_qr = CASE
-				WHEN $5 THEN COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code)
-				ELSE gate_pass_qr
-			END,
-			updated_at = NOW()
-		WHERE tenant_id = $1 AND id = $2
-	`
-	if _, err := tx.Exec(ctx, updateQuery, tenantID, id, status, cancelReason, status == "IN_PROGRESS"); err != nil {
-		return nil, err
+// AssignmentInspectionPayload holds optional Pre-Flight / Post-Flight inspection columns persisted on bkg_driver_assignments.
+type AssignmentInspectionPayload struct {
+	OdometerKM     *int
+	FuelLevelPct   *int
+	ChecklistJSON  string
+	PhotoURLsJSON  string
+	Notes          *string
+	ReadyConfirmed bool
+}
+
+// UpdateDriverAssignmentStatus updates the status (and optional cancel reason / inspection dossier) of a driver assignment.
+func (r *Repository) UpdateDriverAssignmentStatus(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID, id uuid.UUID,
+	status string,
+	cancelReason *string,
+	insp *AssignmentInspectionPayload,
+) (*DriverAssignment, error) {
+	switch status {
+	case "IN_PROGRESS":
+		var odo, fuel *int
+		chkJSON := "{}"
+		photoJSON := "[]"
+		var notes *string
+		ready := false
+		if insp != nil {
+			odo = insp.OdometerKM
+			fuel = insp.FuelLevelPct
+			if strings.TrimSpace(insp.ChecklistJSON) != "" {
+				chkJSON = insp.ChecklistJSON
+			}
+			if strings.TrimSpace(insp.PhotoURLsJSON) != "" {
+				photoJSON = insp.PhotoURLsJSON
+			}
+			notes = insp.Notes
+			ready = insp.ReadyConfirmed
+		}
+		const startQuery = `
+			UPDATE bkg_driver_assignments
+			SET
+				status = 'IN_PROGRESS',
+				gate_pass_qr = COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code),
+				actual_started_at = COALESCE(actual_started_at, NOW()),
+				start_odometer_km = COALESCE($3, start_odometer_km),
+				start_fuel_pct = COALESCE($4, start_fuel_pct),
+				start_checklist_json = CASE WHEN $5::jsonb <> '{}'::jsonb THEN $5::jsonb ELSE start_checklist_json END,
+				start_photo_urls = CASE WHEN jsonb_array_length($6::jsonb) > 0 THEN $6::jsonb ELSE start_photo_urls END,
+				start_notes = COALESCE(NULLIF($7, ''), start_notes),
+				start_ready_confirmed = start_ready_confirmed OR $8,
+				updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`
+		if _, err := tx.Exec(ctx, startQuery, tenantID, id, odo, fuel, chkJSON, photoJSON, notes, ready); err != nil {
+			return nil, err
+		}
+	case "COMPLETED":
+		var odo, fuel *int
+		photoJSON := "[]"
+		var notes *string
+		ready := false
+		if insp != nil {
+			odo = insp.OdometerKM
+			fuel = insp.FuelLevelPct
+			if strings.TrimSpace(insp.PhotoURLsJSON) != "" {
+				photoJSON = insp.PhotoURLsJSON
+			}
+			notes = insp.Notes
+			ready = insp.ReadyConfirmed
+		}
+		const endQuery = `
+			UPDATE bkg_driver_assignments
+			SET
+				status = 'COMPLETED',
+				actual_completed_at = COALESCE(actual_completed_at, NOW()),
+				end_odometer_km = COALESCE($3, end_odometer_km),
+				end_fuel_pct = COALESCE($4, end_fuel_pct),
+				end_photo_urls = CASE WHEN jsonb_array_length($5::jsonb) > 0 THEN $5::jsonb ELSE end_photo_urls END,
+				end_notes = COALESCE(NULLIF($6, ''), end_notes),
+				end_ready_confirmed = end_ready_confirmed OR $7,
+				updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`
+		if _, err := tx.Exec(ctx, endQuery, tenantID, id, odo, fuel, photoJSON, notes, ready); err != nil {
+			return nil, err
+		}
+	default:
+		const cancelQuery = `
+			UPDATE bkg_driver_assignments
+			SET
+				status = $3,
+				cancel_reason = COALESCE($4, cancel_reason),
+				updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`
+		if _, err := tx.Exec(ctx, cancelQuery, tenantID, id, status, cancelReason); err != nil {
+			return nil, err
+		}
 	}
 	return r.GetDriverAssignmentForUpdate(ctx, tx, tenantID, id)
 }
@@ -788,7 +871,35 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 		if nextStatus == "CANCELLED" {
 			cancelReason = &reason
 		}
-		after, err := s.repo.UpdateDriverAssignmentStatus(ctx, tx, meta.TenantID, id, nextStatus, cancelReason)
+		var inspPayload *AssignmentInspectionPayload
+		if nextStatus == "IN_PROGRESS" || nextStatus == "COMPLETED" {
+			chkJSON := "{}"
+			if len(req.DocumentChecklist) > 0 {
+				if raw, mErr := json.Marshal(req.DocumentChecklist); mErr == nil {
+					chkJSON = string(raw)
+				}
+			}
+			photoJSON := "[]"
+			if len(cleanPhotos) > 0 {
+				if raw, mErr := json.Marshal(cleanPhotos); mErr == nil {
+					photoJSON = string(raw)
+				}
+			}
+			var notesPtr *string
+			if trimmedNotes != "" {
+				n := trimmedNotes
+				notesPtr = &n
+			}
+			inspPayload = &AssignmentInspectionPayload{
+				OdometerKM:     req.OdometerKM,
+				FuelLevelPct:   req.FuelLevelPct,
+				ChecklistJSON:  chkJSON,
+				PhotoURLsJSON:  photoJSON,
+				Notes:          notesPtr,
+				ReadyConfirmed: req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+			}
+		}
+		after, err := s.repo.UpdateDriverAssignmentStatus(ctx, tx, meta.TenantID, id, nextStatus, cancelReason, inspPayload)
 		if err != nil {
 			return err
 		}

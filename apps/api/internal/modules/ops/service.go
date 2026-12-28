@@ -27,12 +27,41 @@ type EventDispatcher interface {
 type Service struct {
 	pool       *pgxpool.Pool
 	repo       *Repository
-	dispatcher EventDispatcher
+	mediaSignKey []byte
+	dispatcher   EventDispatcher
 }
 
 // NewService creates a new ops Service.
 func NewService(pool *pgxpool.Pool, repo *Repository) *Service {
 	return &Service{pool: pool, repo: repo}
+}
+
+// SetMediaSigningKey attaches the HMAC signing key for /pool/report/image/* proxy URLs.
+func (s *Service) SetMediaSigningKey(key []byte) {
+	s.mediaSignKey = key
+}
+
+func (s *Service) signURL(raw string) string {
+	return pkg.SignMediaProxyURL(s.mediaSignKey, raw, 2*time.Hour)
+}
+
+func (s *Service) signURLs(urls []string) []string {
+	if len(urls) == 0 {
+		return urls
+	}
+	out := make([]string, len(urls))
+	for i, u := range urls {
+		out[i] = s.signURL(u)
+	}
+	return out
+}
+
+func (s *Service) signURLPtr(p *string) *string {
+	if p == nil || strings.TrimSpace(*p) == "" {
+		return p
+	}
+	signed := s.signURL(*p)
+	return &signed
 }
 
 // SetEventDispatcher attaches an outbound webhook dispatcher.
@@ -266,6 +295,9 @@ func (s *Service) CheckOut(ctx context.Context, bookingID uuid.UUID, req Handove
 		"handover_id": created.ID,
 		"odometer_km": req.OdometerKM,
 	})
+	if created != nil {
+		created.PhotoURLs = s.signURLs(created.PhotoURLs)
+	}
 	return created, nil
 }
 
@@ -373,6 +405,9 @@ func (s *Service) CheckIn(ctx context.Context, bookingID uuid.UUID, req Handover
 		"handover_id": created.ID,
 		"odometer_km": req.OdometerKM,
 	})
+	if created != nil {
+		created.PhotoURLs = s.signURLs(created.PhotoURLs)
+	}
 	return created, nil
 }
 
@@ -449,6 +484,9 @@ func (s *Service) CreateExpense(ctx context.Context, bookingID uuid.UUID, req Cr
 	})
 	if err != nil {
 		return nil, err
+	}
+	if created != nil {
+		created.ReceiptURL = s.signURLPtr(created.ReceiptURL)
 	}
 	return created, nil
 }
@@ -654,6 +692,9 @@ func (s *Service) ListIncidents(ctx context.Context, filter ListIncidentsFilter)
 	if err != nil {
 		return nil, pkg.ApiMeta{}, err
 	}
+	for i := range items {
+		items[i].PhotoURLs = s.signURLs(items[i].PhotoURLs)
+	}
 	return items, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: total}, nil
 }
 
@@ -712,6 +753,9 @@ func (s *Service) CreateIncident(ctx context.Context, req CreateIncidentRequest)
 	if err != nil {
 		return nil, err
 	}
+	if created != nil {
+		created.PhotoURLs = s.signURLs(created.PhotoURLs)
+	}
 	return created, nil
 }
 
@@ -745,6 +789,9 @@ func (s *Service) ListTrafficFines(ctx context.Context, filter ListTrafficFinesF
 	})
 	if err != nil {
 		return nil, pkg.ApiMeta{}, err
+	}
+	for i := range items {
+		items[i].ReceiptURL = s.signURLPtr(items[i].ReceiptURL)
 	}
 	return items, pkg.ApiMeta{Page: filter.Page, Limit: filter.Limit, Total: total}, nil
 }
