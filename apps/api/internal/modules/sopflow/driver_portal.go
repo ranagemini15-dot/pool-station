@@ -60,9 +60,12 @@ type DriverAssignmentScheduleItem struct {
 	DriverName           string     `json:"driver_name"`
 	RequesterName        string     `json:"requester_name"`
 	RequesterDepartment  string     `json:"requester_department,omitempty"`
+	RequesterPhone       string     `json:"requester_phone,omitempty"`
+	AssignedByName       string     `json:"assigned_by_name,omitempty"`
 	AssignmentType       string     `json:"assignment_type"`
 	VehicleNote          string     `json:"vehicle_note"`
 	Destination          string     `json:"destination"`
+	TripPurpose          string     `json:"trip_purpose,omitempty"`
 	StartTime            time.Time  `json:"start_time"`
 	EndTime              time.Time  `json:"end_time"`
 	Status               string     `json:"status"`
@@ -685,8 +688,9 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 		assignments = make([]DriverAssignmentScheduleItem, 0)
 		aRows, aErr := tx.Query(ctx, `
 			SELECT da.id, da.assignment_code, da.driver_id, du.full_name,
-			       ru.full_name, COALESCE(ru.department, ''),
-			       da.assignment_type, da.vehicle_note, da.destination,
+			       ru.full_name, COALESCE(ru.department, ''), COALESCE(ru.phone, ''),
+			       COALESCE(au.full_name, ''),
+			       da.assignment_type, da.vehicle_note, da.destination, COALESCE(da.trip_purpose, 'OPERASIONAL'),
 			       da.start_time, da.end_time, da.status, COALESCE(da.notes, ''),
 			       COALESCE(ack.ack_status, 'PENDING'), COALESCE(ack.confirmed_at, ack.appealed_at),
 			       COALESCE(ack.appeal_category, ''), COALESCE(ack.appeal_reason, '')
@@ -694,6 +698,7 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 			JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
 			JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = d.tenant_id
 			JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
+			LEFT JOIN emp_user au ON au.id = da.assigned_by AND au.tenant_id = da.tenant_id
 			LEFT JOIN ops_driver_acknowledgements ack
 				ON ack.tenant_id = da.tenant_id
 			   AND ack.task_kind = 'DRIVER_ASSIGNMENT'
@@ -714,8 +719,9 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 			var ackAt sql.NullTime
 			if err := aRows.Scan(
 				&it.ID, &it.AssignmentCode, &it.DriverID, &it.DriverName,
-				&it.RequesterName, &it.RequesterDepartment,
-				&it.AssignmentType, &it.VehicleNote, &it.Destination,
+				&it.RequesterName, &it.RequesterDepartment, &it.RequesterPhone,
+				&it.AssignedByName,
+				&it.AssignmentType, &it.VehicleNote, &it.Destination, &it.TripPurpose,
 				&it.StartTime, &it.EndTime, &it.Status, &it.Notes,
 				&it.DriverAckStatus, &ackAt, &it.DriverAppealCategory, &it.DriverAppealReason,
 			); err != nil {

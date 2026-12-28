@@ -1358,18 +1358,16 @@ function DriverScheduleContent() {
                   <th className="px-4 py-2.5">Pejabat / Pemohon &amp; Tujuan</th>
                   <th className="px-4 py-2.5">Jadwal</th>
                   <th className="px-4 py-2.5">Status</th>
-                  {canAssignDriver && (
-                    <th className="px-4 py-2.5 text-right">Aksi</th>
-                  )}
+                  <th className="px-4 py-2.5 text-right">
+                    {canAssignDriver ? "Aksi" : "Detail"}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {agendaItems.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={
-                        (isDriverOnly ? 4 : 5) + (canAssignDriver ? 1 : 0)
-                      }
+                      colSpan={isDriverOnly ? 5 : 6}
                       className="px-4 py-8 text-center text-xs text-muted-foreground"
                     >
                       {isDriverOnly
@@ -1381,7 +1379,8 @@ function DriverScheduleContent() {
                   agendaItems.map((it) => (
                     <tr
                       key={`${it.kind}-${it.id}`}
-                      className="transition-colors hover:bg-secondary/30"
+                      onClick={() => setDetailItem(it)}
+                      className="cursor-pointer transition-colors hover:bg-secondary/40"
                     >
                       {!isDriverOnly && (
                         <td className="px-4 py-3 text-xs font-semibold text-foreground">
@@ -1437,58 +1436,72 @@ function DriverScheduleContent() {
                             )}
                         </div>
                       </td>
-                      {canAssignDriver && (
-                        <td className="px-4 py-3 text-right">
-                          {it.kind === "assignment" &&
-                          (it.status === "SCHEDULED" ||
-                            it.status === "IN_PROGRESS") ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              {it.status === "SCHEDULED" && (
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailItem(it);
+                            }}
+                          >
+                            Detail
+                          </Button>
+                          {canAssignDriver &&
+                            it.kind === "assignment" &&
+                            (it.status === "SCHEDULED" ||
+                              it.status === "IN_PROGRESS") && (
+                              <>
+                                {it.status === "SCHEDULED" && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs"
+                                    disabled={acting}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleQuickStatus(
+                                        it.raw,
+                                        "IN_PROGRESS"
+                                      );
+                                    }}
+                                  >
+                                    <Play className="h-3 w-3" />
+                                    Mulai
+                                  </Button>
+                                )}
                                 <Button
                                   size="sm"
-                                  variant="outline"
+                                  variant="outline-teal"
                                   className="h-7 px-2 text-xs"
                                   disabled={acting}
-                                  onClick={() =>
-                                    handleQuickStatus(it.raw, "IN_PROGRESS")
-                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleQuickStatus(it.raw, "COMPLETED");
+                                  }}
                                 >
-                                  <Play className="h-3 w-3" />
-                                  Mulai
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Selesai
                                 </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="outline-teal"
-                                className="h-7 px-2 text-xs"
-                                disabled={acting}
-                                onClick={() =>
-                                  handleQuickStatus(it.raw, "COMPLETED")
-                                }
-                              >
-                                <CheckCircle2 className="h-3 w-3" />
-                                Selesai
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="decline"
-                                className="h-7 px-2 text-xs"
-                                disabled={acting}
-                                onClick={() => {
-                                  setCancelReason("");
-                                  setCancelTarget(it.raw);
-                                }}
-                              >
-                                <XCircle className="h-3 w-3" />
-                              </Button>
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-muted-subtle">
-                              -
-                            </span>
-                          )}
-                        </td>
-                      )}
+                                <Button
+                                  size="sm"
+                                  variant="decline"
+                                  className="h-7 px-2 text-xs"
+                                  disabled={acting}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCancelReason("");
+                                    setCancelTarget(it.raw);
+                                  }}
+                                >
+                                  <XCircle className="h-3 w-3" />
+                                </Button>
+                              </>
+                            )}
+                        </div>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -1888,6 +1901,40 @@ function DriverScheduleContent() {
                   </span>
                 </div>
               )}
+            {detailItem.raw.notes && (
+              <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
+                <p className="mb-1 text-[11px] font-bold text-primary">
+                  Instruksi / Catatan dari Admin
+                </p>
+                <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+                  {detailItem.raw.notes}
+                </p>
+              </div>
+            )}
+            {detailItem.kind === "booking" && detailItem.raw.override_reason && (
+              <div className="rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-3">
+                <p className="mb-1 text-[11px] font-bold text-status-overdue">
+                  Alasan Override / Darurat
+                </p>
+                <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+                  {detailItem.raw.override_reason}
+                </p>
+              </div>
+            )}
+            {detailItem.kind === "assignment" &&
+              detailItem.raw.driver_appeal_reason && (
+                <div className="rounded-lg border border-status-maintenance/30 bg-status-maintenance-soft p-3">
+                  <p className="mb-1 text-[11px] font-bold text-status-maintenance">
+                    Alasan Banding Supir
+                    {detailItem.raw.driver_appeal_category
+                      ? ` (${detailItem.raw.driver_appeal_category})`
+                      : ""}
+                  </p>
+                  <p className="whitespace-pre-wrap leading-relaxed text-foreground">
+                    {detailItem.raw.driver_appeal_reason}
+                  </p>
+                </div>
+              )}
             <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/60 p-3">
               <div>
                 <p className="text-muted-foreground">Supir</p>
@@ -1900,7 +1947,52 @@ function DriverScheduleContent() {
                 <p className="font-semibold text-foreground">
                   {detailItem.requesterName}
                 </p>
+                {detailItem.kind === "assignment" &&
+                  detailItem.raw.requester_department && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {detailItem.raw.requester_department}
+                    </p>
+                  )}
+                {detailItem.kind === "assignment" &&
+                  detailItem.raw.requester_phone && (
+                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {detailItem.raw.requester_phone}
+                    </p>
+                  )}
               </div>
+              {detailItem.kind === "assignment" &&
+                detailItem.raw.assigned_by_name && (
+                  <div>
+                    <p className="text-muted-foreground">Ditugaskan Oleh</p>
+                    <p className="font-medium text-foreground">
+                      {detailItem.raw.assigned_by_name}
+                    </p>
+                  </div>
+                )}
+              <div>
+                <p className="text-muted-foreground">Keperluan</p>
+                <p className="font-medium text-foreground">
+                  {detailItem.raw.trip_purpose || "OPERASIONAL"}
+                </p>
+              </div>
+              {detailItem.kind === "assignment" && (
+                <div>
+                  <p className="text-muted-foreground">Tipe Penugasan</p>
+                  <p className="font-medium text-foreground">
+                    {detailItem.raw.assignment_type === "STANDBY_EVENT"
+                      ? "Standby Event"
+                      : "Supir Saja · Non-Pool"}
+                  </p>
+                </div>
+              )}
+              {detailItem.kind === "booking" && (
+                <div>
+                  <p className="text-muted-foreground">Jumlah Penumpang</p>
+                  <p className="font-mono font-medium text-foreground tabular-nums">
+                    {detailItem.raw.passenger_count || 1} orang
+                  </p>
+                </div>
+              )}
               <div>
                 <p className="text-muted-foreground">Kendaraan</p>
                 <p className="font-medium text-foreground">

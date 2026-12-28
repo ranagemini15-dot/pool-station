@@ -982,7 +982,10 @@ SELECT b.id, b.booking_code, b.status::text,
        COALESCE(w.is_out_of_town, FALSE), COALESCE(w.requires_gps_tracking, FALSE),
        b.trip_purpose::text, b.driver_mode::text, b.destination,
        b.start_time, b.end_time,
-       u.full_name, COALESCE(u.department, '-'), COALESCE(du.full_name, ''),
+       u.full_name, COALESCE(u.department, '-'), COALESCE(u.phone, ''),
+       COALESCE(b.passenger_count, 1), COALESCE(pp.name, ''), COALESCE(rp.name, ''),
+       COALESCE(b.notes, ''), COALESCE(b.override_reason, ''),
+       COALESCE(du.full_name, ''),
        b.vehicle_id, v.plate_number, TRIM(v.brand || ' ' || v.model), v.qr_code, v.category::text, v.current_odometer_km,
        COALESCE(b.gate_pass_qr, b.booking_code),
        w.pre_checkout_completed_at, w.pre_checkout_odometer_km, w.pre_checkout_fuel_pct, w.pre_checkout_etoll_balance,
@@ -994,6 +997,8 @@ SELECT b.id, b.booking_code, b.status::text,
 FROM bkg_bookings b
 JOIN emp_user u ON u.id = b.requester_id
 JOIN flt_vehicles v ON v.id = b.vehicle_id
+LEFT JOIN sys_pools pp ON pp.id = b.pickup_pool_id AND pp.tenant_id = b.tenant_id
+LEFT JOIN sys_pools rp ON rp.id = b.return_pool_id AND rp.tenant_id = b.tenant_id
 LEFT JOIN emp_driver d ON d.id = b.internal_driver_id AND d.tenant_id = b.tenant_id
 LEFT JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = b.tenant_id
 LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
@@ -1026,7 +1031,10 @@ LIMIT 50
 			&d.IsOutOfTown, &d.RequiresGPSTracking,
 			&d.TripPurpose, &d.DriverMode, &d.Destination,
 			&d.StartTime, &d.EndTime,
-			&d.RequesterName, &d.RequesterDepartment, &d.InternalDriverName,
+			&d.RequesterName, &d.RequesterDepartment, &d.RequesterPhone,
+			&d.PassengerCount, &d.PickupPoolName, &d.ReturnPoolName,
+			&d.Notes, &d.OverrideReason,
+			&d.InternalDriverName,
 			&d.VehicleID, &d.PlateNumber, &d.VehicleName, &d.VehicleQRCode, &d.VehicleCategory, &d.LastOdometerKM,
 			&d.GatePassQR,
 			&preAt, &preOdo, &preFuel, &preEtoll,

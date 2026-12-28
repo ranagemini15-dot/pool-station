@@ -11,6 +11,7 @@ import '../../core/services/driver_notification_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import 'driver_appeal_sheet.dart';
+import 'driver_task_detail_sheet.dart';
 
 enum _ScheduleEntryKind { pool, assignment, hris }
 
@@ -294,6 +295,15 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                   else
                     for (final h in _completedHistory) ...[
                       AppCard(
+                        onTap: () => showDriverHistoryDetailSheet(
+                          context,
+                          item: h,
+                          onOpenPdf: h.isPool
+                              ? () => context.push(
+                                    '/bookings/${h.taskId}/document?type=SURAT_JALAN',
+                                  )
+                              : null,
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -326,6 +336,12 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                                     color: AppTokens.textMuted,
                                     fontFeatures: [FontFeature.tabularFigures()],
                                   ),
+                                ),
+                                const SizedBox(width: 2),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 16,
+                                  color: AppTokens.textMuted,
                                 ),
                               ],
                             ),
@@ -421,6 +437,42 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
   Widget _buildPoolCard(SopWorkflowModel wf) {
     final busy = _ackingTaskId == wf.bookingId;
     return AppCard(
+      onTap: () => showPoolTaskDetailSheet(
+        context,
+        wf: wf,
+        onConfirm: wf.needsDriverAck && !busy
+            ? () => _acknowledge('pool', wf.bookingId, wf.bookingCode)
+            : null,
+        onAppeal: wf.needsDriverAck && wf.canAppeal && !busy
+            ? () async {
+                final ok = await showDriverAppealSheet(
+                  context: context,
+                  ref: ref,
+                  taskKind: 'pool',
+                  taskId: wf.bookingId,
+                  taskTitle: wf.bookingCode,
+                  taskSubtitle: wf.destination,
+                );
+                if (ok && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      backgroundColor: AppTokens.maintenance,
+                      content: Text(
+                        'Banding berhasil dikirim ke Admin GA.',
+                      ),
+                    ),
+                  );
+                  await _load();
+                }
+              }
+            : null,
+        onPreCheckout: wf.isReadyToStartTask
+            ? () => context.go('/driver/tasks')
+            : null,
+        onOpenPdf: () => context.push(
+          '/bookings/${wf.bookingId}/document?type=SURAT_JALAN',
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -462,6 +514,12 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                     color: driverAckForeground(wf.driverAckStatus),
                   ),
                 ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: AppTokens.textMuted,
               ),
             ],
           ),
@@ -584,6 +642,39 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
   Widget _buildAssignmentCard(DriverAssignmentModel da) {
     final busy = _ackingTaskId == da.id;
     return AppCard(
+      onTap: () => showDriverAssignmentDetailSheet(
+        context,
+        assignment: da,
+        onConfirm: da.needsDriverAck && !busy
+            ? () => _acknowledge('assignment', da.id, da.assignmentCode)
+            : null,
+        onAppeal: da.needsDriverAck && da.canAppeal && !busy
+            ? () async {
+                final ok = await showDriverAppealSheet(
+                  context: context,
+                  ref: ref,
+                  taskKind: 'assignment',
+                  taskId: da.id,
+                  taskTitle: da.assignmentCode,
+                  taskSubtitle: '${da.requesterName} · ${da.destination}',
+                );
+                if (ok && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      backgroundColor: AppTokens.maintenance,
+                      content: Text(
+                        'Banding penugasan dikirim ke Admin GA.',
+                      ),
+                    ),
+                  );
+                  await _load();
+                }
+              }
+            : null,
+        onStart: da.isReadyToStartTask
+            ? () => context.go('/driver/tasks')
+            : null,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -621,6 +712,12 @@ class _DriverScheduleScreenState extends ConsumerState<DriverScheduleScreen> {
                     color: driverAckForeground(da.driverAckStatus),
                   ),
                 ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: AppTokens.textMuted,
               ),
             ],
           ),

@@ -428,6 +428,7 @@ export interface DriverAssignment {
   requester_id: string;
   requester_name: string;
   requester_department?: string;
+  requester_phone?: string;
   assigned_by: string;
   assigned_by_name: string;
   assignment_type: "DRIVER_ONLY" | "STANDBY_EVENT";
@@ -447,6 +448,8 @@ export interface DriverAssignment {
     | "APPEAL_APPROVED"
     | "APPEAL_REJECTED";
   driver_ack_at?: string;
+  driver_appeal_category?: string;
+  driver_appeal_reason?: string;
   created_at: string;
   updated_at: string;
 }

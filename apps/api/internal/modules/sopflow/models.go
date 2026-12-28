@@ -143,6 +143,12 @@ type SOPWorkflowDetail struct {
 	EndTime                  time.Time       `json:"end_time"`
 	RequesterName            string          `json:"requester_name"`
 	RequesterDepartment      string          `json:"requester_department"`
+	RequesterPhone           string          `json:"requester_phone,omitempty"`
+	PassengerCount           int             `json:"passenger_count"`
+	PickupPoolName           string          `json:"pickup_pool_name,omitempty"`
+	ReturnPoolName           string          `json:"return_pool_name,omitempty"`
+	Notes                    string          `json:"notes,omitempty"`
+	OverrideReason           string          `json:"override_reason,omitempty"`
 	InternalDriverName       string          `json:"internal_driver_name,omitempty"`
 	VehicleID                uuid.UUID       `json:"vehicle_id"`
 	PlateNumber              string          `json:"plate_number"`

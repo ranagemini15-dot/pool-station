@@ -22,6 +22,7 @@ import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_status_chip.dart';
 import 'driver_appeal_sheet.dart';
+import 'driver_task_detail_sheet.dart';
 
 const List<(String, String)> _kIssueCategories = [
   ('MECHANICAL', 'Mesin / Rem / Kaki-kaki'),
@@ -1960,6 +1961,47 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           '${_fmtDateTime(wf.startTime)} s/d ${_fmtDateTime(wf.endTime)}',
                       busy: _ackingTaskId == wf.bookingId,
                       canAppeal: wf.canAppeal,
+                      onTap: () => showPoolTaskDetailSheet(
+                        context,
+                        wf: wf,
+                        activeTrip: activeTripState.find(
+                          'POOL_BOOKING',
+                          wf.bookingId,
+                        ),
+                        onConfirm: _ackingTaskId == wf.bookingId
+                            ? null
+                            : () => _acknowledgeTask(
+                                  'pool',
+                                  wf.bookingId,
+                                  wf.bookingCode,
+                                ),
+                        onAppeal: wf.canAppeal && _ackingTaskId != wf.bookingId
+                            ? () async {
+                                final ok = await showDriverAppealSheet(
+                                  context: context,
+                                  ref: ref,
+                                  taskKind: 'pool',
+                                  taskId: wf.bookingId,
+                                  taskTitle: wf.bookingCode,
+                                  taskSubtitle: wf.destination,
+                                );
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      backgroundColor: AppTokens.maintenance,
+                                      content: Text(
+                                        'Banding penugasan dikirim ke Admin GA.',
+                                      ),
+                                    ),
+                                  );
+                                  await _load();
+                                }
+                              }
+                            : null,
+                        onOpenPdf: () => context.push(
+                          '/bookings/${wf.bookingId}/document?type=SURAT_JALAN',
+                        ),
+                      ),
                       onConfirm: () => _acknowledgeTask(
                         'pool',
                         wf.bookingId,
@@ -2000,6 +2042,45 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           '${_fmtDateTime(da.startTime)} s/d ${_fmtDateTime(da.endTime)}',
                       busy: _ackingTaskId == da.id,
                       canAppeal: da.canAppeal,
+                      onTap: () => showDriverAssignmentDetailSheet(
+                        context,
+                        assignment: da,
+                        activeTrip: activeTripState.find(
+                          'DRIVER_ASSIGNMENT',
+                          da.id,
+                        ),
+                        onConfirm: _ackingTaskId == da.id
+                            ? null
+                            : () => _acknowledgeTask(
+                                  'assignment',
+                                  da.id,
+                                  da.assignmentCode,
+                                ),
+                        onAppeal: da.canAppeal && _ackingTaskId != da.id
+                            ? () async {
+                                final ok = await showDriverAppealSheet(
+                                  context: context,
+                                  ref: ref,
+                                  taskKind: 'assignment',
+                                  taskId: da.id,
+                                  taskTitle: da.assignmentCode,
+                                  taskSubtitle:
+                                      '${da.requesterName} · ${da.destination}',
+                                );
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      backgroundColor: AppTokens.maintenance,
+                                      content: Text(
+                                        'Banding penugasan direksi dikirim ke Admin GA.',
+                                      ),
+                                    ),
+                                  );
+                                  await _load();
+                                }
+                              }
+                            : null,
+                      ),
                       onConfirm: () => _acknowledgeTask(
                         'assignment',
                         da.id,
@@ -2099,6 +2180,9 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     filter: _historyFilter,
                     onFilterChanged: (f) => setState(() => _historyFilter = f),
                     fmtDateTime: _fmtDateTime,
+                    onOpenPdf: (bookingId) => context.push(
+                      '/bookings/$bookingId/document?type=SURAT_JALAN',
+                    ),
                   ),
                 ] else ...[
                 // Section 1: Tugas Perjalanan Kendaraan Pool (SOP v2.7)
@@ -2152,6 +2236,51 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         wf.bookingId,
                       ),
                       fmtDateTime: _fmtDateTime,
+                      onTap: () => showPoolTaskDetailSheet(
+                        context,
+                        wf: wf,
+                        activeTrip: activeTripState.find(
+                          'POOL_BOOKING',
+                          wf.bookingId,
+                        ),
+                        onConfirm: wf.needsDriverAck
+                            ? () => _acknowledgeTask(
+                                  'pool',
+                                  wf.bookingId,
+                                  wf.bookingCode,
+                                )
+                            : null,
+                        onAppeal: wf.needsDriverAck && wf.canAppeal
+                            ? () async {
+                                final ok = await showDriverAppealSheet(
+                                  context: context,
+                                  ref: ref,
+                                  taskKind: 'pool',
+                                  taskId: wf.bookingId,
+                                  taskTitle: wf.bookingCode,
+                                  taskSubtitle: wf.destination,
+                                );
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      backgroundColor: AppTokens.maintenance,
+                                      content: Text(
+                                        'Banding penugasan dikirim ke Admin GA.',
+                                      ),
+                                    ),
+                                  );
+                                  await _load();
+                                }
+                              }
+                            : null,
+                        onPreCheckout: () => _openPreCheckoutSheet(wf),
+                        onShowLargeQr: () => _showLargeQrDialog(wf),
+                        onPostCheckin: () => _openPostCheckinSheet(wf),
+                        onAddExpense: () => _openExpenseSheet(wf),
+                        onOpenPdf: () => context.push(
+                          '/bookings/${wf.bookingId}/document?type=SURAT_JALAN',
+                        ),
+                      ),
                       onPreCheckout: () => _openPreCheckoutSheet(wf),
                       onShowLargeQr: () => _showLargeQrDialog(wf),
                       onPostCheckin: () => _openPostCheckinSheet(wf),
@@ -2198,6 +2327,48 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                       fmtDateTime: _fmtDateTime,
                       updating: _updatingAssignmentId == da.id,
+                      onTap: () => showDriverAssignmentDetailSheet(
+                        context,
+                        assignment: da,
+                        activeTrip: activeTripState.find(
+                          'DRIVER_ASSIGNMENT',
+                          da.id,
+                        ),
+                        onConfirm: da.needsDriverAck
+                            ? () => _acknowledgeTask(
+                                  'assignment',
+                                  da.id,
+                                  da.assignmentCode,
+                                )
+                            : null,
+                        onAppeal: da.needsDriverAck && da.canAppeal
+                            ? () async {
+                                final ok = await showDriverAppealSheet(
+                                  context: context,
+                                  ref: ref,
+                                  taskKind: 'assignment',
+                                  taskId: da.id,
+                                  taskTitle: da.assignmentCode,
+                                  taskSubtitle:
+                                      '${da.requesterName} · ${da.destination}',
+                                );
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      backgroundColor: AppTokens.maintenance,
+                                      content: Text(
+                                        'Banding penugasan direksi dikirim ke Admin GA.',
+                                      ),
+                                    ),
+                                  );
+                                  await _load();
+                                }
+                              }
+                            : null,
+                        onStart: () => _confirmStartAssignmentWithChecklist(da),
+                        onComplete: () =>
+                            _updateAssignmentStatus(da, 'COMPLETED'),
+                      ),
                       onStart: () => _confirmStartAssignmentWithChecklist(da),
                       onComplete: () =>
                           _updateAssignmentStatus(da, 'COMPLETED'),
@@ -2220,6 +2391,7 @@ class _DriverWorkflowCard extends StatelessWidget {
     required this.wf,
     required this.activeTrip,
     required this.fmtDateTime,
+    required this.onTap,
     required this.onPreCheckout,
     required this.onShowLargeQr,
     required this.onPostCheckin,
@@ -2231,6 +2403,7 @@ class _DriverWorkflowCard extends StatelessWidget {
   final SopWorkflowModel wf;
   final ActiveTripRecord? activeTrip;
   final String Function(DateTime?) fmtDateTime;
+  final VoidCallback onTap;
   final VoidCallback onPreCheckout;
   final VoidCallback onShowLargeQr;
   final VoidCallback onPostCheckin;
@@ -2309,6 +2482,7 @@ class _DriverWorkflowCard extends StatelessWidget {
     final qrBytes = wf.qrImageBytes;
 
     return AppCard(
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2342,6 +2516,12 @@ class _DriverWorkflowCard extends StatelessWidget {
                     : wf.isReadyToStartTask
                         ? 'APPROVED'
                         : wf.bookingStatus,
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: AppTokens.textMuted,
               ),
             ],
           ),
@@ -2780,6 +2960,7 @@ class _DriverAssignmentCard extends StatelessWidget {
     required this.activeTrip,
     required this.fmtDateTime,
     required this.updating,
+    required this.onTap,
     required this.onStart,
     required this.onComplete,
   });
@@ -2788,12 +2969,14 @@ class _DriverAssignmentCard extends StatelessWidget {
   final ActiveTripRecord? activeTrip;
   final String Function(DateTime?) fmtDateTime;
   final bool updating;
+  final VoidCallback onTap;
   final VoidCallback onStart;
   final VoidCallback onComplete;
 
   @override
   Widget build(BuildContext context) {
     return AppCard(
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2844,6 +3027,12 @@ class _DriverAssignmentCard extends StatelessWidget {
                         : assignment.needsDriverAck
                             ? 'PENDING'
                             : 'BOOKED',
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: AppTokens.textMuted,
               ),
             ],
           ),
@@ -2999,12 +3188,14 @@ class _DriverHistorySection extends StatelessWidget {
     required this.filter,
     required this.onFilterChanged,
     required this.fmtDateTime,
+    required this.onOpenPdf,
   });
 
   final DriverJobHistoryResponse history;
   final String filter;
   final ValueChanged<String> onFilterChanged;
   final String Function(DateTime?) fmtDateTime;
+  final ValueChanged<String> onOpenPdf;
 
   String _fmtDuration(int? mins) {
     if (mins == null || mins <= 0) return '-';
@@ -3090,6 +3281,11 @@ class _DriverHistorySection extends StatelessWidget {
         else
           for (final it in filtered) ...[
             AppCard(
+              onTap: () => showDriverHistoryDetailSheet(
+                context,
+                item: it,
+                onOpenPdf: it.isPool ? () => onOpenPdf(it.taskId) : null,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -3373,6 +3569,7 @@ class _PendingAckHeroCard extends StatelessWidget {
     required this.scheduleText,
     required this.busy,
     required this.canAppeal,
+    required this.onTap,
     required this.onConfirm,
     required this.onAppeal,
   });
@@ -3385,6 +3582,7 @@ class _PendingAckHeroCard extends StatelessWidget {
   final String scheduleText;
   final bool busy;
   final bool canAppeal;
+  final VoidCallback onTap;
   final VoidCallback onConfirm;
   final VoidCallback onAppeal;
 
@@ -3394,104 +3592,130 @@ class _PendingAckHeroCard extends StatelessWidget {
     final softBg = isEmergency ? AppTokens.overdueSoft : AppTokens.primarySoft;
 
     return Container(
-      padding: const EdgeInsets.all(AppTokens.s3),
       decoration: BoxDecoration(
         color: softBg,
         borderRadius: BorderRadius.circular(AppTokens.rLg),
         border: Border.all(color: accent, width: 1.5),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  badgeText,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: AppTokens.surface,
-                  ),
-                ),
-              ),
-              const Spacer(),
-              Text(
-                scheduleText,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: AppTokens.textSecondary,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppTokens.s2),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: AppTokens.textPrimary,
-            ),
-          ),
-          Text(
-            subtitle,
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppTokens.textSecondary,
-            ),
-          ),
-          Text(
-            'Tujuan: $destination',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: AppTokens.textPrimary,
-            ),
-          ),
-          const SizedBox(height: AppTokens.s3),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accent,
-                    foregroundColor: AppTokens.surface,
-                  ),
-                  onPressed: busy ? null : onConfirm,
-                  icon: const Icon(Icons.check_circle_rounded, size: 17),
-                  label: Text(
-                    busy ? 'Mengonfirmasi...' : 'Konfirmasi Terima',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ),
-              if (canAppeal) ...[
-                const SizedBox(width: AppTokens.s2),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTokens.decline,
-                      side: const BorderSide(color: AppTokens.decline),
-                      backgroundColor: AppTokens.surface,
+      child: Material(
+        color: AppTokens.transparent,
+        borderRadius: BorderRadius.circular(AppTokens.rLg),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppTokens.rLg),
+          child: Padding(
+            padding: const EdgeInsets.all(AppTokens.s3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        badgeText,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: AppTokens.surface,
+                        ),
+                      ),
                     ),
-                    onPressed: busy ? null : onAppeal,
-                    icon: const Icon(Icons.gavel_rounded, size: 15),
-                    label: const Text('Banding'),
+                    const Spacer(),
+                    Text(
+                      scheduleText,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: AppTokens.textSecondary,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: accent,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppTokens.s2),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppTokens.textPrimary,
                   ),
+                ),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTokens.textSecondary,
+                  ),
+                ),
+                Text(
+                  'Tujuan: $destination',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Ketuk kartu untuk baca detail & instruksi lengkap',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: AppTokens.s2),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: AppTokens.surface,
+                        ),
+                        onPressed: busy ? null : onConfirm,
+                        icon: const Icon(Icons.check_circle_rounded, size: 17),
+                        label: Text(
+                          busy ? 'Mengonfirmasi...' : 'Konfirmasi Terima',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                    if (canAppeal) ...[
+                      const SizedBox(width: AppTokens.s2),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTokens.decline,
+                            side: const BorderSide(color: AppTokens.decline),
+                            backgroundColor: AppTokens.surface,
+                          ),
+                          onPressed: busy ? null : onAppeal,
+                          icon: const Icon(Icons.gavel_rounded, size: 15),
+                          label: const Text('Banding'),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ],
-            ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

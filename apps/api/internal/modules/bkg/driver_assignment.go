@@ -31,6 +31,7 @@ type DriverAssignment struct {
 	RequesterID          uuid.UUID  `json:"requester_id"`
 	RequesterName        string     `json:"requester_name"`
 	RequesterDepartment  *string    `json:"requester_department,omitempty"`
+	RequesterPhone       *string    `json:"requester_phone,omitempty"`
 	AssignedBy           uuid.UUID  `json:"assigned_by"`
 	AssignedByName       string     `json:"assigned_by_name"`
 	AssignmentType       string     `json:"assignment_type"`
@@ -100,6 +101,7 @@ const driverAssignmentSelectColumns = `
 	da.requester_id,
 	ru.full_name,
 	ru.department,
+	ru.phone,
 	da.assigned_by,
 	au.full_name,
 	da.assignment_type,
@@ -133,6 +135,7 @@ func scanDriverAssignment(row pgx.Row) (*DriverAssignment, error) {
 		&a.RequesterID,
 		&a.RequesterName,
 		&a.RequesterDepartment,
+		&a.RequesterPhone,
 		&a.AssignedBy,
 		&a.AssignedByName,
 		&a.AssignmentType,

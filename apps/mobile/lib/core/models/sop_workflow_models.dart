@@ -90,6 +90,12 @@ class SopWorkflowModel {
     required this.destination,
     required this.requesterName,
     required this.requesterDepartment,
+    this.requesterPhone,
+    this.passengerCount = 1,
+    this.pickupPoolName,
+    this.returnPoolName,
+    this.notes,
+    this.overrideReason,
     this.internalDriverName,
     required this.vehicleId,
     required this.plateNumber,
@@ -142,6 +148,12 @@ class SopWorkflowModel {
   final DateTime? endTime;
   final String requesterName;
   final String requesterDepartment;
+  final String? requesterPhone;
+  final int passengerCount;
+  final String? pickupPoolName;
+  final String? returnPoolName;
+  final String? notes;
+  final String? overrideReason;
   final String? internalDriverName;
   final String vehicleId;
   final String plateNumber;
@@ -256,6 +268,15 @@ class SopWorkflowModel {
       endTime: _sopDate(json['end_time']),
       requesterName: _sopStr(json['requester_name'], '-'),
       requesterDepartment: _sopStr(json['requester_department'], '-'),
+      requesterPhone: _sopOptStr(json['requester_phone']),
+      passengerCount: () {
+        final v = _sopInt(json['passenger_count']);
+        return v > 0 ? v : 1;
+      }(),
+      pickupPoolName: _sopOptStr(json['pickup_pool_name']),
+      returnPoolName: _sopOptStr(json['return_pool_name']),
+      notes: _sopOptStr(json['notes']),
+      overrideReason: _sopOptStr(json['override_reason']),
       internalDriverName: _sopOptStr(json['internal_driver_name']),
       vehicleId: _sopStr(json['vehicle_id']),
       plateNumber: _sopStr(json['plate_number'], '-'),
@@ -457,6 +478,9 @@ class DriverAssignmentModel {
     this.driverAppealCategory,
     this.driverAppealReason,
     this.requesterDepartment,
+    this.requesterPhone,
+    this.assignedByName,
+    this.tripPurpose,
     this.startTime,
     this.endTime,
     this.notes,
@@ -469,6 +493,9 @@ class DriverAssignmentModel {
   final String driverUserId;
   final String requesterName;
   final String? requesterDepartment;
+  final String? requesterPhone;
+  final String? assignedByName;
+  final String? tripPurpose;
   final String assignmentType;
   final String vehicleNote;
   final String destination;
@@ -513,6 +540,9 @@ class DriverAssignmentModel {
       driverUserId: _sopStr(json['driver_user_id']),
       requesterName: _sopStr(json['requester_name'], '-'),
       requesterDepartment: _sopOptStr(json['requester_department']),
+      requesterPhone: _sopOptStr(json['requester_phone']),
+      assignedByName: _sopOptStr(json['assigned_by_name']),
+      tripPurpose: _sopOptStr(json['trip_purpose']),
       assignmentType: _sopStr(json['assignment_type'], 'DRIVER_ONLY'),
       vehicleNote: _sopStr(json['vehicle_note'], 'Kendaraan Pribadi / Non-Pool'),
       destination: _sopStr(json['destination'], '-'),

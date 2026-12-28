@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   Car,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Gauge,
   History,
@@ -15,6 +16,8 @@ import type {
   DriverJobHistorySummary,
 } from "@/lib/types";
 import { formatDateTimeID, formatNumberID } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -48,6 +51,8 @@ export function DriverJobHistoryTab({
     "ALL" | "COMPLETED" | "CANCELLED"
   >("ALL");
   const [search, setSearch] = React.useState("");
+  const [selectedItem, setSelectedItem] =
+    React.useState<DriverJobHistoryItem | null>(null);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -218,7 +223,8 @@ export function DriverJobHistoryTab({
               filtered.map((it) => (
                 <tr
                   key={`${it.task_kind}-${it.task_id}`}
-                  className="transition-colors hover:bg-secondary/30"
+                  onClick={() => setSelectedItem(it)}
+                  className="cursor-pointer transition-colors hover:bg-secondary/40"
                 >
                   {!hideDriverColumn && (
                     <td className="px-4 py-3">
@@ -284,7 +290,10 @@ export function DriverJobHistoryTab({
                     )}
                   </td>
                   <td className="px-4 py-3">
-                    <StatusBadge status={it.status} />
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusBadge status={it.status} />
+                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-subtle" />
+                    </div>
                   </td>
                 </tr>
               ))
@@ -292,6 +301,103 @@ export function DriverJobHistoryTab({
           </tbody>
         </table>
       </div>
+
+      <DrawerModal
+        open={Boolean(selectedItem)}
+        onClose={() => setSelectedItem(null)}
+        title={
+          selectedItem ? `Riwayat Tugas ${selectedItem.task_code}` : ""
+        }
+        description={selectedItem?.destination}
+        size="md"
+        footer={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSelectedItem(null)}
+          >
+            Tutup
+          </Button>
+        }
+      >
+        {selectedItem && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-foreground">
+                {selectedItem.task_kind === "POOL_BOOKING"
+                  ? "Booking Mobil Pool"
+                  : "Penugasan Non-Pool"}
+              </span>
+              <StatusBadge status={selectedItem.status} />
+            </div>
+            <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/60 p-3">
+              <div>
+                <p className="text-muted-foreground">Supir</p>
+                <p className="font-semibold text-foreground">
+                  {selectedItem.driver_name}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Pejabat / Pemohon</p>
+                <p className="font-semibold text-foreground">
+                  {selectedItem.requester_name}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Kendaraan</p>
+                <p className="font-medium text-foreground">
+                  {selectedItem.vehicle_label}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Tujuan</p>
+                <p className="font-medium text-foreground">
+                  {selectedItem.destination}
+                </p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-muted-foreground">Jadwal</p>
+                <p className="font-mono font-semibold text-foreground tabular-nums">
+                  {formatDateTimeID(selectedItem.start_time)} &ndash;{" "}
+                  {formatDateTimeID(selectedItem.end_time)}
+                </p>
+              </div>
+              {(selectedItem.actual_start_at || selectedItem.actual_end_at) && (
+                <div className="col-span-2">
+                  <p className="text-muted-foreground">Waktu Aktual</p>
+                  <p className="font-mono font-semibold text-foreground tabular-nums">
+                    {formatDateTimeID(selectedItem.actual_start_at)} &ndash;{" "}
+                    {formatDateTimeID(selectedItem.actual_end_at)}
+                  </p>
+                </div>
+              )}
+              <div>
+                <p className="text-muted-foreground">Durasi Tugas</p>
+                <p className="font-mono font-semibold text-foreground tabular-nums">
+                  {formatDurationMinutes(selectedItem.duration_minutes)}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Jarak Tempuh</p>
+                <p className="font-mono font-semibold text-foreground tabular-nums">
+                  {selectedItem.distance_km != null
+                    ? `+${formatNumberID(selectedItem.distance_km)} km`
+                    : "-"}
+                </p>
+              </div>
+              {selectedItem.distance_km != null && (
+                <div className="col-span-2">
+                  <p className="text-muted-foreground">Odometer</p>
+                  <p className="font-mono font-medium text-foreground tabular-nums">
+                    {formatNumberID(selectedItem.start_odometer_km ?? 0)} km →{" "}
+                    {formatNumberID(selectedItem.end_odometer_km ?? 0)} km
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </DrawerModal>
     </div>
   );
 }
