@@ -1059,6 +1059,69 @@ func (h *Handler) UploadMedia(w http.ResponseWriter, r *http.Request) {
 	h.handleMediaUpload(w, r, "general", "File gambar berhasil diunggah.")
 }
 
+func (h *Handler) persistInspectionPhotoURLs(ctx context.Context, tenantID uuid.UUID, tripCode string, rawURLs []string, prefix string) ([]string, error) {
+	safeTrip := sanitizeTripCodeSegment(tripCode)
+	monthFolder := time.Now().Format("200601")
+	stored := make([]string, 0, len(rawURLs))
+
+	for idx, raw := range rawURLs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "data:image/") {
+			b64 := trimmed
+			if comma := strings.Index(b64, ","); comma >= 0 {
+				b64 = b64[comma+1:]
+			}
+			data, decErr := base64.StdEncoding.DecodeString(b64)
+			if decErr != nil || len(data) == 0 {
+				return nil, fmt.Errorf("STORAGE_ERROR:Format foto inspeksi ke-%d tidak valid.", idx+1)
+			}
+			if len(data) > maxReceiptUploadBytes {
+				return nil, fmt.Errorf("STORAGE_ERROR:Ukuran foto inspeksi ke-%d melebihi 8 MB.", idx+1)
+			}
+			ext, contentType, ok := detectReceiptImageFormat(data)
+			if !ok {
+				return nil, fmt.Errorf("STORAGE_ERROR:Foto inspeksi ke-%d harus berformat JPG, PNG, atau WEBP.", idx+1)
+			}
+			filename := fmt.Sprintf("%s_%d_%s%s", sanitizeMediaPrefix(prefix), idx+1, uuid.NewString(), ext)
+			objectKey := tenantID.String() + "/inspections/" + monthFolder + "/" + filename
+			if safeTrip != "" {
+				objectKey = tenantID.String() + "/trips/" + safeTrip + "/inspections/" + monthFolder + "/" + filename
+			}
+			if h.storageResolver != nil {
+				resolved := h.storageResolver.ForTenant(ctx, tenantID)
+				if resolved.Store == nil {
+					return nil, errors.New("STORAGE_ERROR:Object storage belum dikonfigurasi.")
+				}
+				if err := resolved.Store.Put(ctx, objectKey, data, contentType); err != nil {
+					return nil, fmt.Errorf("STORAGE_ERROR:Gagal menyimpan foto inspeksi ke %s: %v", resolved.Store.Provider(), err)
+				}
+			} else {
+				relDir := monthFolder
+				if safeTrip != "" {
+					relDir = filepath.Join("trips", safeTrip, "inspections", monthFolder)
+					objectKey = "trips/" + safeTrip + "/inspections/" + monthFolder + "/" + filename
+				} else {
+					objectKey = monthFolder + "/" + filename
+				}
+				targetDir := filepath.Join(h.reportImageDir, relDir)
+				if err := os.MkdirAll(targetDir, 0o755); err != nil {
+					return nil, errors.New("STORAGE_ERROR:Gagal menyiapkan direktori penyimpanan foto inspeksi.")
+				}
+				if err := os.WriteFile(filepath.Join(targetDir, filename), data, 0o644); err != nil {
+					return nil, errors.New("STORAGE_ERROR:Gagal menulis foto inspeksi ke disk server.")
+				}
+			}
+			stored = append(stored, receiptURLPrefix+objectKey)
+			continue
+		}
+		stored = append(stored, pkg.StripMediaSignature(trimmed))
+	}
+	return stored, nil
+}
+
 // GetMediaPresignedURL handles GET /api/v1/media/presign?key=<tenant_id>/...
 func (h *Handler) GetMediaPresignedURL(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

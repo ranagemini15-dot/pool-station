@@ -196,14 +196,17 @@ type ChecklistItem struct {
 }
 
 type PreCheckoutRequest struct {
-	BookingCode  string          `json:"booking_code,omitempty"`
-	Identifier   string          `json:"identifier,omitempty"`
-	OdometerKM   int             `json:"odometer_km"`
-	FuelLevelPct int             `json:"fuel_level_pct"`
-	EtollBalance float64         `json:"etoll_balance"`
-	Checklist    map[string]bool `json:"checklist"`
-	PhotoURLs    []string        `json:"photo_urls"`
-	Channel      string          `json:"channel,omitempty"`
+	BookingCode       string          `json:"booking_code,omitempty"`
+	Identifier        string          `json:"identifier,omitempty"`
+	OdometerKM        int             `json:"odometer_km"`
+	FuelLevelPct      int             `json:"fuel_level_pct"`
+	EtollBalance      float64         `json:"etoll_balance"`
+	Checklist         map[string]bool `json:"checklist"`
+	DocumentChecklist map[string]bool `json:"document_checklist,omitempty"`
+	Notes             string          `json:"notes,omitempty"`
+	ReadyConfirmed    *bool           `json:"ready_confirmed,omitempty"`
+	PhotoURLs         []string        `json:"photo_urls"`
+	Channel           string          `json:"channel,omitempty"`
 }
 
 type GateConfirmCheckoutRequest struct {

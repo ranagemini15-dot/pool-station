@@ -1575,6 +1575,7 @@ WHERE tenant_id = $1 AND id = $2
 		earliest := startTime.Add(-time.Duration(graceMin) * time.Minute)
 		wibLoc := time.FixedZone("WIB", 7*3600)
 
+		trimmedNotes := strings.TrimSpace(req.Notes)
 		if !isEmergency {
 			if driverMode == "INTERNAL_DRIVER" && strings.EqualFold(role, "DRIVER") {
 				var ackStatus string
@@ -1596,11 +1597,29 @@ WHERE tenant_id = $1 AND id = $2
 			if !isScheduledDayReached(startTime, time.Now(), wibLoc) && time.Now().Before(earliest) {
 				return fmt.Errorf("TOO_EARLY:Terjadwalkan — tugas baru dapat dimulai pada tanggal jadwal (%s).", startTime.In(wibLoc).Format("02 Jan 2006"))
 			}
-			if len(req.PhotoURLs) < 4 {
-				return errors.New("PHOTOS_4_SIDES:Wajib melampirkan 4 foto kendaraan (Depan, Belakang, Kiri, Kanan) sesuai SOP sebelum QR keluar terbit.")
+			if len(req.DocumentChecklist) > 0 {
+				for _, ok := range req.DocumentChecklist {
+					if !ok {
+						return errors.New("DOCS_INCOMPLETE:Semua checklist kesiapan dokumen wajib dipastikan siap sebelum memulai perjalanan.")
+					}
+				}
+			}
+			if len(req.PhotoURLs) < 5 {
+				return errors.New("PHOTOS_5_REQUIRED:Wajib melampirkan 5 foto kondisi kendaraan (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odometer & BBM Bar) sebelum memulai perjalanan.")
+			}
+			if len(trimmedNotes) < 3 {
+				return errors.New("NOTES_REQUIRED:Catatan tambahan kondisi kendaraan wajib diisi minimal 3 karakter sebelum memulai perjalanan.")
+			}
+			if req.ReadyConfirmed != nil && !*req.ReadyConfirmed {
+				return errors.New("READY_CONFIRM_REQUIRED:Centang konfirmasi memulai perjalanan setelah dokumen dan kondisi kendaraan lengkap.")
 			}
 		} else if len(req.PhotoURLs) < 1 {
 			return errors.New("PHOTOS_1:Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.")
+		}
+
+		storedPhotoURLs, pErr := h.persistInspectionPhotoURLs(ctx, tenantID, bookingCode, req.PhotoURLs, "PRE")
+		if pErr != nil {
+			return pErr
 		}
 
 		var hasHwGPS bool
@@ -1609,8 +1628,27 @@ WHERE tenant_id = $1 AND id = $2
 			(driverMode == "INTERNAL_DRIVER" && pol.GPSTrackingRequiredInternalDriver) ||
 			(driverMode != "INTERNAL_DRIVER" && pol.GPSTrackingRequiredSelfDrive)
 
-		chkJSON, _ := json.Marshal(req.Checklist)
-		photoJSON, _ := json.Marshal(req.PhotoURLs)
+		mergedChecklist := make(map[string]any, len(req.Checklist)+len(req.DocumentChecklist)+3)
+		for k, v := range req.Checklist {
+			mergedChecklist[k] = v
+		}
+		for k, v := range req.DocumentChecklist {
+			key := strings.ToUpper(strings.TrimSpace(k))
+			if !strings.HasPrefix(key, "DOC_") {
+				key = "DOC_" + key
+			}
+			mergedChecklist[key] = v
+		}
+		if trimmedNotes != "" {
+			mergedChecklist["_notes"] = trimmedNotes
+		}
+		if len(req.DocumentChecklist) > 0 {
+			mergedChecklist["_documents"] = req.DocumentChecklist
+		}
+		mergedChecklist["_ready_confirmed"] = req.ReadyConfirmed == nil || *req.ReadyConfirmed
+
+		chkJSON, _ := json.Marshal(mergedChecklist)
+		photoJSON, _ := json.Marshal(storedPhotoURLs)
 
 		_, err = tx.Exec(ctx, `
 INSERT INTO bkg_sop_workflows (
@@ -1656,12 +1694,15 @@ WHERE tenant_id = $1 AND id = $2
 		}
 
 		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", auditAction, "bkg_bookings", bookingID.String(), map[string]any{
-			"booking_code": bookingCode,
-			"odometer_km":  req.OdometerKM,
-			"fuel_pct":     req.FuelLevelPct,
-			"photos_count": len(req.PhotoURLs),
-			"channel":      req.Channel,
-			"is_emergency": isEmergency,
+			"booking_code":    bookingCode,
+			"odometer_km":     req.OdometerKM,
+			"fuel_pct":        req.FuelLevelPct,
+			"photos_count":    len(storedPhotoURLs),
+			"documents_count": len(req.DocumentChecklist),
+			"notes":           trimmedNotes,
+			"ready_confirmed": req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+			"channel":         req.Channel,
+			"is_emergency":    isEmergency,
 		}, auditReason, platform)
 
 		items, err := h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
@@ -1682,8 +1723,16 @@ WHERE tenant_id = $1 AND id = $2
 			writeErr(w, http.StatusForbidden, "DRIVER_ONLY_PRECHECK", strings.TrimPrefix(msg, "FORBIDDEN:"))
 		case strings.HasPrefix(msg, "TOO_EARLY:"):
 			writeErr(w, http.StatusUnprocessableEntity, "PRE_CHECKOUT_TOO_EARLY", strings.TrimPrefix(msg, "TOO_EARLY:"))
-		case strings.HasPrefix(msg, "PHOTOS_4_SIDES:"):
-			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_4_SIDES_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_4_SIDES:"))
+		case strings.HasPrefix(msg, "DOCS_INCOMPLETE:"):
+			writeErr(w, http.StatusUnprocessableEntity, "DOCUMENTS_INCOMPLETE", strings.TrimPrefix(msg, "DOCS_INCOMPLETE:"))
+		case strings.HasPrefix(msg, "PHOTOS_5_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_5_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_5_REQUIRED:"))
+		case strings.HasPrefix(msg, "NOTES_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "NOTES_REQUIRED", strings.TrimPrefix(msg, "NOTES_REQUIRED:"))
+		case strings.HasPrefix(msg, "READY_CONFIRM_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "READY_CONFIRM_REQUIRED", strings.TrimPrefix(msg, "READY_CONFIRM_REQUIRED:"))
+		case strings.HasPrefix(msg, "STORAGE_ERROR:"):
+			writeErr(w, http.StatusBadGateway, "STORAGE_ERROR", strings.TrimPrefix(msg, "STORAGE_ERROR:"))
 		case strings.HasPrefix(msg, "PHOTOS_1:"):
 			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_1:"))
 		default:

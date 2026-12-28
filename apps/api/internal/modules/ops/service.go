@@ -195,6 +195,7 @@ func (s *Service) CheckOut(ctx context.Context, bookingID uuid.UUID, req Handove
 	if err := validateHandoverRequest(req); err != nil {
 		return nil, err
 	}
+	req.PhotoURLs = stripPhotoURLSignatures(req.PhotoURLs)
 
 	var created *VehicleHandover
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
@@ -279,6 +280,7 @@ func (s *Service) CheckIn(ctx context.Context, bookingID uuid.UUID, req Handover
 	if err := validateHandoverRequest(req); err != nil {
 		return nil, err
 	}
+	req.PhotoURLs = stripPhotoURLSignatures(req.PhotoURLs)
 
 	var created *VehicleHandover
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
@@ -794,6 +796,20 @@ func (s *Service) CreateTrafficFine(ctx context.Context, req CreateTrafficFineRe
 		return nil, err
 	}
 	return created, nil
+}
+
+func stripPhotoURLSignatures(urls []string) []string {
+	if len(urls) == 0 {
+		return urls
+	}
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		trimmed := pkg.StripMediaSignature(strings.TrimSpace(u))
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func validateHandoverRequest(req HandoverRequest) error {

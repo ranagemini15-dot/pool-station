@@ -845,12 +845,56 @@ class PoolStationApi {
     }
   }
 
+  Future<String> uploadMediaBytes({
+    required List<int> bytes,
+    required String filename,
+    String category = 'inspections',
+    String? bookingId,
+    String? driverAssignmentId,
+    String? tripCode,
+    String? expenseCategory,
+  }) async {
+    try {
+      final form = FormData.fromMap({
+        'file': MultipartFile.fromBytes(bytes, filename: filename),
+        'category': category,
+        if (bookingId != null && bookingId.trim().isNotEmpty)
+          'booking_id': bookingId.trim(),
+        if (driverAssignmentId != null && driverAssignmentId.trim().isNotEmpty)
+          'driver_assignment_id': driverAssignmentId.trim(),
+        if (tripCode != null && tripCode.trim().isNotEmpty)
+          'trip_code': tripCode.trim(),
+        if (expenseCategory != null && expenseCategory.trim().isNotEmpty)
+          'expense_category': expenseCategory.trim().toUpperCase(),
+      });
+      final res = await _dio.post<dynamic>(
+        '/media/upload?category=${Uri.encodeQueryComponent(category)}',
+        data: form,
+      );
+      final map = _dataMap(res.data);
+      final url = (map['media_url'] ?? map['receipt_image_url'] ?? '').toString();
+      if (url.isEmpty) {
+        throw const ApiException(
+          statusCode: 500,
+          code: 'UPLOAD_FAILED',
+          message: 'Server tidak mengembalikan URL media.',
+        );
+      }
+      return url;
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
   Future<SopWorkflowModel> submitSopPreCheckout({
     required String bookingId,
     required int odometerKm,
     required int fuelLevelPct,
     required double etollBalance,
     required Map<String, bool> checklist,
+    Map<String, bool>? documentChecklist,
+    String notes = '',
+    bool readyConfirmed = true,
     required List<String> photoUrls,
     String channel = 'DRIVER_APP',
     String? idempotencyKey,
@@ -863,6 +907,10 @@ class PoolStationApi {
           'fuel_level_pct': fuelLevelPct,
           'etoll_balance': etollBalance,
           'checklist': checklist,
+          if (documentChecklist != null && documentChecklist.isNotEmpty)
+            'document_checklist': documentChecklist,
+          if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+          'ready_confirmed': readyConfirmed,
           'photo_urls': photoUrls,
           'channel': channel,
         },

@@ -45,14 +45,54 @@ function HandoverContent() {
   const [cardId, setCardId] = React.useState("");
   const [cardBalance, setCardBalance] = React.useState("");
   const [checklist, setChecklist] = React.useState<Record<string, boolean>>({});
+  const [docChecklist, setDocChecklist] = React.useState<Record<string, boolean>>({
+    DOC_STNK: false,
+    DOC_SIM: false,
+    DOC_KEYS_CARDS: false,
+    DOC_SURAT_JALAN: false,
+  });
+  const [checkoutPhotos, setCheckoutPhotos] = React.useState<Record<string, string>>({});
+  const [readyConfirmed, setReadyConfirmed] = React.useState(false);
   const [photoUrl, setPhotoUrl] = React.useState("");
   const [uploadingPhoto, setUploadingPhoto] = React.useState(false);
+  const [uploadingSlot, setUploadingSlot] = React.useState<string | null>(null);
+
+  const DOC_ITEMS = [
+    { key: "DOC_STNK", label: "STNK asli & pajak kendaraan masih aktif" },
+    { key: "DOC_SIM", label: "SIM pengemudi asli & masih berlaku" },
+    { key: "DOC_KEYS_CARDS", label: "Kunci kendaraan, kartu E-Toll / BBM siap" },
+    { key: "DOC_SURAT_JALAN", label: "Surat Jalan / dokumen tugas sudah dicek" },
+  ] as const;
+
+  const CHECKOUT_PHOTO_SLOTS = [
+    { key: "FRONT", label: "Depan (+ Plat)" },
+    { key: "LEFT", label: "Samping Kiri" },
+    { key: "BACK", label: "Belakang (+ Plat)" },
+    { key: "RIGHT", label: "Samping Kanan" },
+    { key: "ODOMETER_FUEL", label: "Odo & BBM Bar" },
+  ] as const;
+
   const [lat, setLat] = React.useState("-6.9435");
   const [lng, setLng] = React.useState("107.6512");
   const [notes, setNotes] = React.useState("");
   const [startedAt, setStartedAt] = React.useState<number>(0);
   const [submitting, setSubmitting] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
+
+  const docsDone = DOC_ITEMS.filter((d) => Boolean(docChecklist[d.key])).length;
+  const docsReady = docsDone === DOC_ITEMS.length;
+  const photosDone = CHECKOUT_PHOTO_SLOTS.filter((s) => Boolean(checkoutPhotos[s.key])).length;
+  const photosReady = photosDone === CHECKOUT_PHOTO_SLOTS.length;
+  const odoReady = Number(odometer) > 0;
+  const notesReady = notes.trim().length >= 3;
+  const checkoutPrereqsMet =
+    mode !== "CHECK_OUT" || (docsReady && photosReady && odoReady && notesReady);
+
+  React.useEffect(() => {
+    if (!checkoutPrereqsMet && readyConfirmed) {
+      setReadyConfirmed(false);
+    }
+  }, [checkoutPrereqsMet, readyConfirmed]);
 
   const loadData = React.useCallback(async () => {
     setLoading(true);
@@ -106,6 +146,14 @@ function HandoverContent() {
     setFuelPct("80");
     setCardId("");
     setCardBalance("");
+    setDocChecklist({
+      DOC_STNK: false,
+      DOC_SIM: false,
+      DOC_KEYS_CARDS: false,
+      DOC_SURAT_JALAN: false,
+    });
+    setCheckoutPhotos({});
+    setReadyConfirmed(false);
     setPhotoUrl("");
     setNotes("");
     setFormError(null);
@@ -171,19 +219,38 @@ function HandoverContent() {
     if (!activeBooking) return;
     setFormError(null);
     const hasFail = Object.values(checklist).some((v) => !v);
-    if (hasFail && !photoUrl.trim()) {
+    if (mode === "CHECK_OUT") {
+      if (!checkoutPrereqsMet) {
+        setFormError(
+          "Lengkapi checklist dokumen, 5 foto wajib (4 sisi + plat nomor + odo/BBM bar), odometer (> 0 km), dan catatan tambahan (min. 3 karakter) sebelum Check-Out."
+        );
+        return;
+      }
+      if (!readyConfirmed) {
+        setFormError("Centang konfirmasi memulai perjalanan terlebih dahulu.");
+        return;
+      }
+    } else if (hasFail && !photoUrl.trim()) {
       setFormError("Foto bukti wajib diisi apabila ada item checklist berstatus FAIL.");
       return;
     }
     const durationSec = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+    const orderedPhotoUrls =
+      mode === "CHECK_OUT"
+        ? CHECKOUT_PHOTO_SLOTS.map((s) => checkoutPhotos[s.key]).filter(Boolean)
+        : photoUrl.trim()
+          ? [photoUrl.trim()]
+          : [];
+    const mergedChecklist =
+      mode === "CHECK_OUT" ? { ...checklist, ...docChecklist } : checklist;
     const payload = {
       vehicle_qr_code: qrCode.trim(),
       odometer_km: Number(odometer),
       fuel_level_pct: Number(fuelPct),
       fleet_card_id: cardId || null,
       card_balance: cardBalance !== "" ? Number(cardBalance) : null,
-      checklist_result: checklist,
-      photo_urls: photoUrl.trim() ? [photoUrl.trim()] : [],
+      checklist_result: mergedChecklist,
+      photo_urls: orderedPhotoUrls,
       gps: { latitude: Number(lat), longitude: Number(lng) },
       notes: notes.trim() || undefined,
       inspection_duration_sec: durationSec,
@@ -323,7 +390,17 @@ function HandoverContent() {
             <Button variant="outline" onClick={() => setActiveBooking(null)}>
               Batal
             </Button>
-            <Button variant="accent" form="ho-form" type="submit" disabled={submitting}>
+            <Button
+              variant="accent"
+              form="ho-form"
+              type="submit"
+              disabled={
+                submitting ||
+                uploadingPhoto ||
+                Boolean(uploadingSlot) ||
+                (mode === "CHECK_OUT" && (!checkoutPrereqsMet || !readyConfirmed))
+              }
+            >
               {submitting ? "Menyimpan..." : `Konfirmasi ${mode}`}
             </Button>
           </>
@@ -335,20 +412,89 @@ function HandoverContent() {
               {formError}
             </div>
           )}
+          {mode === "CHECK_OUT" && (
+            <div
+              className={cn(
+                "space-y-2 rounded-lg border p-3",
+                docsReady
+                  ? "border-status-available/40 bg-status-available-soft/60"
+                  : "border-border bg-muted/40"
+              )}
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-foreground">
+                  Tahap 1 · Checklist Kesiapan Dokumen
+                </p>
+                <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
+                  {docsDone}/{DOC_ITEMS.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {DOC_ITEMS.map((d) => (
+                  <label
+                    key={d.key}
+                    className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(docChecklist[d.key])}
+                      onChange={(e) =>
+                        setDocChecklist((prev) => ({
+                          ...prev,
+                          [d.key]: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{d.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor="ho-qr">QR Code Unit</Label>
               <Input id="ho-qr" value={qrCode} onChange={(e) => setQrCode(e.target.value)} required className="font-mono" />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="ho-odo">Odometer (km)</Label>
+              <Label htmlFor="ho-odo">Odometer (km) *</Label>
               <Input id="ho-odo" type="number" value={odometer} onChange={(e) => setOdometer(e.target.value)} required className="tabular-nums" />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="ho-fuel">BBM (%)</Label>
+              <Label htmlFor="ho-fuel">BBM Bar (%)</Label>
               <Input id="ho-fuel" type="number" min={0} max={100} value={fuelPct} onChange={(e) => setFuelPct(e.target.value)} className="tabular-nums" />
             </div>
           </div>
+
+          {(() => {
+            const pct = Math.max(0, Math.min(100, Number(fuelPct) || 0));
+            const filled = Math.round((pct / 100) * 8);
+            const barColor =
+              pct <= 25
+                ? "bg-status-overdue"
+                : pct <= 50
+                  ? "bg-status-maintenance"
+                  : "bg-status-available";
+            return (
+              <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/30 px-3 py-2">
+                <span className="text-[10px] font-bold text-status-overdue">E</span>
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className={cn(
+                      "h-2.5 flex-1 rounded-sm",
+                      idx < filled ? barColor : "bg-border"
+                    )}
+                  />
+                ))}
+                <span className="text-[10px] font-bold text-status-available">F</span>
+                <span className="ml-1 font-mono text-[11px] font-bold text-primary tabular-nums">
+                  {pct}%
+                </span>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -419,65 +565,212 @@ function HandoverContent() {
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="ho-photo">Foto Bukti Inspeksi (Wajib jika ada FAIL)</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary">
-                <Upload className="h-3.5 w-3.5 text-primary" />
-                {uploadingPhoto ? "Mengunggah..." : "Unggah Foto"}
-                <input
-                  type="file"
-                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  disabled={uploadingPhoto}
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    setUploadingPhoto(true);
-                    setFormError(null);
-                    try {
-                      const uploaded = await uploadMediaFile(file, "inspections");
-                      setPhotoUrl(uploaded.media_url);
-                    } catch (err) {
-                      setFormError(
-                        err instanceof ApiClientError
-                          ? err.message
-                          : "Gagal mengunggah foto inspeksi."
-                      );
-                    } finally {
-                      setUploadingPhoto(false);
-                      e.target.value = "";
-                    }
-                  }}
-                />
-              </label>
+          {mode === "CHECK_OUT" ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>Tahap 2 · Foto Wajib 4 Sisi + Plat &amp; Odo/BBM Bar</Label>
+                <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
+                  {photosDone}/{CHECKOUT_PHOTO_SLOTS.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {CHECKOUT_PHOTO_SLOTS.map((slot) => {
+                  const uploaded = checkoutPhotos[slot.key];
+                  const isBusy = uploadingSlot === slot.key;
+                  return (
+                    <div
+                      key={slot.key}
+                      className={cn(
+                        "relative flex flex-col items-center justify-center rounded-lg border p-2 text-center",
+                        uploaded
+                          ? "border-status-available/50 bg-status-available-soft/40"
+                          : "border-dashed border-border bg-muted/30"
+                      )}
+                    >
+                      {uploaded ? (
+                        <>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={resolveMediaUrl(uploaded)}
+                            alt={slot.label}
+                            className="h-20 w-full rounded object-cover"
+                          />
+                          <span className="mt-1 text-[10px] font-semibold text-status-available">
+                            {slot.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCheckoutPhotos((prev) => {
+                                const next = { ...prev };
+                                delete next[slot.key];
+                                return next;
+                              })
+                            }
+                            className="absolute right-1 top-1 rounded-full bg-foreground/75 px-1.5 py-0.5 text-[10px] font-bold text-background"
+                          >
+                            ×
+                          </button>
+                        </>
+                      ) : (
+                        <label className="flex h-24 w-full cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-primary">
+                          <Upload className="h-4 w-4 text-primary" />
+                          <span>{isBusy ? "Mengunggah..." : slot.label}</span>
+                          <input
+                            type="file"
+                            accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            disabled={Boolean(uploadingSlot) || !activeBooking}
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file || !activeBooking) return;
+                              setUploadingSlot(slot.key);
+                              setFormError(null);
+                              try {
+                                const res = await uploadMediaFile(
+                                  file,
+                                  "inspections",
+                                  {
+                                    booking_id: activeBooking.id,
+                                    trip_code: activeBooking.booking_code,
+                                    expense_category: slot.key,
+                                  }
+                                );
+                                setCheckoutPhotos((prev) => ({
+                                  ...prev,
+                                  [slot.key]: res.media_url,
+                                }));
+                              } catch (err) {
+                                setFormError(
+                                  err instanceof ApiClientError
+                                    ? err.message
+                                    : `Gagal mengunggah foto ${slot.label}.`
+                                );
+                              } finally {
+                                setUploadingSlot(null);
+                                e.target.value = "";
+                              }
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="ho-photo">Foto Bukti Inspeksi (Wajib jika ada FAIL)</Label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary">
+                  <Upload className="h-3.5 w-3.5 text-primary" />
+                  {uploadingPhoto ? "Mengunggah..." : "Unggah Foto"}
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={uploadingPhoto}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadingPhoto(true);
+                      setFormError(null);
+                      try {
+                        const uploaded = await uploadMediaFile(
+                          file,
+                          "inspections",
+                          activeBooking
+                            ? {
+                                booking_id: activeBooking.id,
+                                trip_code: activeBooking.booking_code,
+                                expense_category: "CHECK_IN",
+                              }
+                            : undefined
+                        );
+                        setPhotoUrl(uploaded.media_url);
+                      } catch (err) {
+                        setFormError(
+                          err instanceof ApiClientError
+                            ? err.message
+                            : "Gagal mengunggah foto inspeksi."
+                        );
+                      } finally {
+                        setUploadingPhoto(false);
+                        e.target.value = "";
+                      }
+                    }}
+                  />
+                </label>
+                {photoUrl && (
+                  <a
+                    href={resolveMediaUrl(photoUrl)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    Buka Foto
+                  </a>
+                )}
+              </div>
+              <Input id="ho-photo" placeholder="/pool/report/image/... atau https://..." value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
               {photoUrl && (
-                <a
-                  href={resolveMediaUrl(photoUrl)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] font-medium text-primary hover:underline"
-                >
-                  Buka Foto
-                </a>
+                <div className="overflow-hidden rounded-lg border border-border bg-muted/40 p-1">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={resolveMediaUrl(photoUrl)}
+                    alt="Preview bukti inspeksi"
+                    className="max-h-36 w-auto rounded object-contain"
+                  />
+                </div>
               )}
             </div>
-            <Input id="ho-photo" placeholder="/pool/report/image/... atau https://..." value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
-            {photoUrl && (
-              <div className="overflow-hidden rounded-lg border border-border bg-muted/40 p-1">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={resolveMediaUrl(photoUrl)}
-                  alt="Preview bukti inspeksi"
-                  className="max-h-36 w-auto rounded object-contain"
-                />
-              </div>
-            )}
-          </div>
+          )}
           <div className="space-y-1.5">
-            <Label htmlFor="ho-notes">Catatan</Label>
-            <Textarea id="ho-notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            <Label htmlFor="ho-notes">
+              {mode === "CHECK_OUT"
+                ? "Catatan Tambahan Kondisi Kendaraan (Wajib, min. 3 karakter) *"
+                : "Catatan"}
+            </Label>
+            <Textarea
+              id="ho-notes"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder={
+                mode === "CHECK_OUT"
+                  ? "Contoh: Bodi mulus, ban normal, lampu & AC baik, siap jalan"
+                  : undefined
+              }
+            />
           </div>
+          {mode === "CHECK_OUT" && (
+            <div
+              className={cn(
+                "space-y-1.5 rounded-lg border p-3",
+                checkoutPrereqsMet
+                  ? "border-status-available/40 bg-status-available-soft/60"
+                  : "border-status-due-soon/40 bg-status-due-soon-soft/50"
+              )}
+            >
+              <p className="text-[11px] font-bold text-foreground">
+                {checkoutPrereqsMet
+                  ? "Tahap 3 · Siap Konfirmasi Memulai Perjalanan"
+                  : "Tahap 3 · Terkunci — Lengkapi dokumen, 5 foto, odometer & catatan dulu"}
+              </p>
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={readyConfirmed}
+                  disabled={!checkoutPrereqsMet}
+                  onChange={(e) => setReadyConfirmed(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span className="font-semibold">
+                  Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terunggah, dan catatan tambahan lengkap untuk memulai perjalanan.
+                </span>
+              </label>
+            </div>
+          )}
         </form>
       </DrawerModal>
     </div>

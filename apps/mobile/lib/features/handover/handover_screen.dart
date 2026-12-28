@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -38,6 +39,98 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
   List<VehicleModel> _vehicles = const [];
   List<InspectionTemplateModel> _templates = const [];
   final Map<String, bool> _checklistState = {};
+  final Map<String, bool> _docChecklistState = {
+    'DOC_STNK': false,
+    'DOC_SIM': false,
+    'DOC_KEYS_CARDS': false,
+    'DOC_SURAT_JALAN': false,
+  };
+  final Map<String, String> _checkoutPhotoUrls = {};
+  bool _readyConfirmed = false;
+  bool _uploadingPhoto = false;
+  final ImagePicker _picker = ImagePicker();
+
+  static const List<(String, String)> _kDocItems = [
+    ('DOC_STNK', 'STNK asli & pajak kendaraan masih aktif'),
+    ('DOC_SIM', 'SIM pengemudi asli & masih berlaku'),
+    ('DOC_KEYS_CARDS', 'Kunci kendaraan, kartu E-Toll / BBM siap'),
+    ('DOC_SURAT_JALAN', 'Surat Jalan / dokumen tugas sudah dicek'),
+  ];
+
+  static const List<(String, String)> _kCheckoutPhotoSlots = [
+    ('FRONT', 'Depan (+ Plat)'),
+    ('LEFT', 'Samping Kiri'),
+    ('BACK', 'Belakang (+ Plat)'),
+    ('RIGHT', 'Samping Kanan'),
+    ('ODOMETER_FUEL', 'Odo & BBM Bar'),
+  ];
+
+  bool get _checkoutDocsReady =>
+      _docChecklistState.values.every((v) => v);
+
+  bool get _checkoutPhotosReady =>
+      _kCheckoutPhotoSlots.every((s) => (_checkoutPhotoUrls[s.$1] ?? '').isNotEmpty);
+
+  bool get _checkoutNotesReady => _notesCtrl.text.trim().length >= 3;
+
+  bool get _checkoutOdoReady =>
+      (int.tryParse(_odoCtrl.text.trim()) ?? -1) > 0;
+
+  bool get _checkoutAllPrereqsMet =>
+      _mode != 'CHECK_OUT' ||
+      (_checkoutDocsReady &&
+          _checkoutPhotosReady &&
+          _checkoutNotesReady &&
+          _checkoutOdoReady);
+
+  Future<void> _captureCheckoutPhoto(String slotKey) async {
+    if (_selectedBookingId == null) {
+      setState(() => _errorMsg = 'Pilih tiket booking terlebih dahulu.');
+      return;
+    }
+    final booking = _bookings
+        .where((b) => b.id == _selectedBookingId)
+        .firstOrNull;
+    try {
+      final shot = await _picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 75,
+      );
+      if (shot == null) return;
+      final bytes = await shot.readAsBytes();
+      setState(() {
+        _uploadingPhoto = true;
+        _errorMsg = null;
+      });
+      final url = await ref.read(poolStationApiProvider).uploadMediaBytes(
+            bytes: bytes,
+            filename: shot.name.isNotEmpty ? shot.name : '${slotKey.toLowerCase()}.jpg',
+            category: 'inspections',
+            bookingId: _selectedBookingId,
+            tripCode: booking?.bookingCode,
+            expenseCategory: slotKey,
+          );
+      if (!mounted) return;
+      setState(() {
+        _checkoutPhotoUrls[slotKey] = url;
+        _uploadingPhoto = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploadingPhoto = false;
+        _errorMsg = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploadingPhoto = false;
+        _errorMsg = 'Gagal mengunggah foto $slotKey: $e';
+      });
+    }
+  }
 
   String? _selectedBookingId;
   final _qrCtrl = TextEditingController();
@@ -217,9 +310,32 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       return;
     }
     final odo = int.tryParse(_odoCtrl.text.trim());
-    if (odo == null || odo < 0) {
-      setState(() => _errorMsg = 'Odometer KM harus angka valid >= 0.');
+    if (odo == null || odo < 0 || (_mode == 'CHECK_OUT' && odo <= 0)) {
+      setState(
+        () => _errorMsg = _mode == 'CHECK_OUT'
+            ? 'Odometer awal wajib diisi (> 0 km).'
+            : 'Odometer KM harus angka valid >= 0.',
+      );
       return;
+    }
+
+    if (_mode == 'CHECK_OUT') {
+      if (!_checkoutDocsReady) {
+        setState(() => _errorMsg = 'Pastikan seluruh checklist dokumen sudah dicentang.');
+        return;
+      }
+      if (!_checkoutPhotosReady) {
+        setState(() => _errorMsg = 'Wajib lengkapi 5 foto (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, dan Odo & BBM Bar).');
+        return;
+      }
+      if (!_checkoutNotesReady) {
+        setState(() => _errorMsg = 'Catatan tambahan kondisi kendaraan wajib diisi minimal 3 karakter.');
+        return;
+      }
+      if (!_readyConfirmed) {
+        setState(() => _errorMsg = 'Centang konfirmasi siap memulai perjalanan terlebih dahulu.');
+        return;
+      }
     }
 
     final durationSec = DateTime.now()
@@ -234,6 +350,16 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       return;
     }
 
+    final mergedChecklist = Map<String, bool>.from(_checklistState);
+    final orderedPhotos = <String>[];
+    if (_mode == 'CHECK_OUT') {
+      mergedChecklist.addAll(_docChecklistState);
+      for (final slot in _kCheckoutPhotoSlots) {
+        final u = _checkoutPhotoUrls[slot.$1];
+        if (u != null && u.isNotEmpty) orderedPhotos.add(u);
+      }
+    }
+
     final lat = double.tryParse(_latCtrl.text.trim());
     final lon = double.tryParse(_lonCtrl.text.trim());
     final payload = HandoverPayload(
@@ -241,8 +367,8 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
       odometerKm: odo,
       fuelLevelPct: _fuelPct.round(),
       cardBalance: double.tryParse(_etollCtrl.text.trim()),
-      checklistResult: Map<String, bool>.from(_checklistState),
-      photoUrls: const [],
+      checklistResult: mergedChecklist,
+      photoUrls: orderedPhotos,
       gps: (lat != null && lon != null)
           ? GpsPointPayload(latitude: lat, longitude: lon)
           : null,
@@ -665,14 +791,163 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                         const SizedBox(height: AppTokens.s3),
                         TextField(
                           controller: _notesCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Catatan Kondisi (Opsional)',
+                          maxLines: 2,
+                          onChanged: (_) => setState(() {
+                            if (!_checkoutAllPrereqsMet) {
+                              _readyConfirmed = false;
+                            }
+                          }),
+                          decoration: InputDecoration(
+                            labelText: _mode == 'CHECK_OUT'
+                                ? 'Catatan Tambahan Kondisi (Wajib) *'
+                                : 'Catatan Kondisi (Opsional)',
+                            hintText: _mode == 'CHECK_OUT'
+                                ? 'Contoh: Bodi mulus, ban & lampu normal, siap jalan'
+                                : null,
                           ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: AppTokens.s4),
+
+                  if (_mode == 'CHECK_OUT') ...[
+                    AppCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  '1. Checklist Kesiapan Dokumen',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${_docChecklistState.values.where((v) => v).length}/${_kDocItems.length}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: _checkoutDocsReady
+                                      ? AppTokens.available
+                                      : AppTokens.primary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          for (final d in _kDocItems)
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              activeColor: AppTokens.primary,
+                              title: Text(
+                                d.$2,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              value: _docChecklistState[d.$1] ?? false,
+                              onChanged: (v) => setState(() {
+                                _docChecklistState[d.$1] = v ?? false;
+                                if (!_checkoutAllPrereqsMet) {
+                                  _readyConfirmed = false;
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    AppCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  '2. Foto Wajib 4 Sisi + Odo & BBM Bar',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${_checkoutPhotoUrls.length}/${_kCheckoutPhotoSlots.length}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: _checkoutPhotosReady
+                                      ? AppTokens.available
+                                      : AppTokens.primary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppTokens.s2),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final slot in _kCheckoutPhotoSlots)
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor:
+                                        (_checkoutPhotoUrls[slot.$1] ?? '')
+                                                .isNotEmpty
+                                            ? AppTokens.available
+                                            : AppTokens.primary,
+                                    side: BorderSide(
+                                      color: (_checkoutPhotoUrls[slot.$1] ?? '')
+                                              .isNotEmpty
+                                          ? AppTokens.available
+                                          : AppTokens.border,
+                                    ),
+                                  ),
+                                  onPressed: _uploadingPhoto || _submitting
+                                      ? null
+                                      : () => _captureCheckoutPhoto(slot.$1),
+                                  icon: Icon(
+                                    (_checkoutPhotoUrls[slot.$1] ?? '')
+                                            .isNotEmpty
+                                        ? Icons.check_circle_rounded
+                                        : Icons.add_a_photo_outlined,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    slot.$2,
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (_uploadingPhoto)
+                            const Padding(
+                              padding: EdgeInsets.only(top: AppTokens.s2),
+                              child: Text(
+                                'Mengunggah foto inspeksi ke Object Storage...',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppTokens.primary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                  ],
 
                   Row(
                     children: [
@@ -733,8 +1008,47 @@ class _HandoverScreenState extends ConsumerState<HandoverScreen> {
                       ),
 
                   const SizedBox(height: AppTokens.s4),
+                  if (_mode == 'CHECK_OUT') ...[
+                    Container(
+                      padding: const EdgeInsets.all(AppTokens.s3),
+                      decoration: BoxDecoration(
+                        color: _checkoutAllPrereqsMet
+                            ? AppTokens.availableSoft
+                            : AppTokens.dueSoonSoft,
+                        borderRadius: BorderRadius.circular(AppTokens.rMd),
+                        border: Border.all(
+                          color: _checkoutAllPrereqsMet
+                              ? AppTokens.available
+                              : AppTokens.dueSoon.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: AppTokens.available,
+                        value: _readyConfirmed,
+                        onChanged: _checkoutAllPrereqsMet
+                            ? (v) =>
+                                setState(() => _readyConfirmed = v ?? false)
+                            : null,
+                        title: const Text(
+                          '3. Saya pastikan dokumen siap, 5 foto (4 sisi + plat nomor + odo/BBM bar) terunggah, dan catatan tambahan lengkap untuk memulai perjalanan.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                  ],
                   FilledButton.icon(
-                    onPressed: _submitting ? null : _submit,
+                    onPressed: (_submitting ||
+                            _uploadingPhoto ||
+                            (_mode == 'CHECK_OUT' &&
+                                (!_checkoutAllPrereqsMet || !_readyConfirmed)))
+                        ? null
+                        : _submit,
                     icon: Icon(
                       _mode == 'CHECK_OUT'
                           ? Icons.logout_rounded

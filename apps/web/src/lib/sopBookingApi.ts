@@ -275,6 +275,9 @@ export async function submitPublicPreCheckout(payload: {
   fuel_level_pct: number;
   etoll_balance: number;
   checklist: Record<string, boolean>;
+  document_checklist?: Record<string, boolean>;
+  notes?: string;
+  ready_confirmed?: boolean;
   photo_urls: string[];
 }): Promise<SOPWorkflowItem> {
   const res = await fetch(`${API_BASE}/public/booking/pre-checkout`, {
