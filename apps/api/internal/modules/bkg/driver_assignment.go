@@ -371,13 +371,13 @@ func (r *Repository) UpdateDriverAssignmentStatus(ctx context.Context, tx pgx.Tx
 			status = $3,
 			cancel_reason = COALESCE($4, cancel_reason),
 			gate_pass_qr = CASE
-				WHEN $3 = 'IN_PROGRESS' THEN COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code)
+				WHEN $5 THEN COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code)
 				ELSE gate_pass_qr
 			END,
 			updated_at = NOW()
 		WHERE tenant_id = $1 AND id = $2
 	`
-	if _, err := tx.Exec(ctx, updateQuery, tenantID, id, status, cancelReason); err != nil {
+	if _, err := tx.Exec(ctx, updateQuery, tenantID, id, status, cancelReason, status == "IN_PROGRESS"); err != nil {
 		return nil, err
 	}
 	return r.GetDriverAssignmentForUpdate(ctx, tx, tenantID, id)
