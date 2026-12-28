@@ -2353,6 +2353,129 @@ paths:
         "200":
           description: Tautan akses terbatas PII (presigned URL)
 
+  # ---------------------------------------------------------------------------
+  # L. Wave 1: MEL Closed-Loop, Pre-Flight Context, Fallback Close & Fatigue
+  # ---------------------------------------------------------------------------
+  /sop/preflight-context:
+    get:
+      tags: [SOP Workflow]
+      summary: Ambil open_defects, existing_damage_pins, pending_repair_verifications, dan active_warranties sebelum Pre-Flight
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: kind
+          in: query
+          schema: { type: string, enum: [pool, assignment] }
+        - name: id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: vehicle_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Konteks Pre-Flight berhasil dimuat
+
+  /issues/{id}/driver-verify:
+    post:
+      tags: [Issues]
+      summary: Konfirmasi supir bahwa perbaikan issue pasca-Work Order telah diverifikasi di lapangan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Hasil perbaikan issue berhasil diverifikasi oleh supir
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /reports/trips:
+    get:
+      tags: [Reports]
+      summary: Daftar Laporan Perjalanan Pre/Post-Flight terpadu (Pool & Non-Pool) dengan Exception-First filter
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: kind
+          in: query
+          schema: { type: string, enum: [ALL, POOL_BOOKING, DRIVER_ASSIGNMENT] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [ALL, ATTENTION, ACTIVE, COMPLETED] }
+        - name: exceptions_only
+          in: query
+          schema: { type: boolean }
+        - name: mel_status
+          in: query
+          schema: { type: string, enum: [ALL, GO, GO_WITH_DEFECT, NO_GO] }
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: driver_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Daftar laporan perjalanan berhasil dimuat
+
+  /reports/trips/{kind}/{id}:
+    get:
+      tags: [Reports]
+      summary: Detail dossier Pre/Post-Flight lengkap (signed MinIO photos, damage pins, warranties, impacted bookings, fatigue, anomalies)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: kind
+          in: path
+          required: true
+          schema: { type: string, enum: [pool, assignment] }
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Detail laporan Pre/Post-Flight berhasil dimuat
+
+  /reports/trips/{kind}/{id}/fallback-close:
+    post:
+      tags: [Reports]
+      summary: Tutup Darurat perjalanan oleh ADMIN_GA/SUPER_ADMIN/SECURITY saat HP supir mati total (0%)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: kind
+          in: path
+          required: true
+          schema: { type: string, enum: [pool, assignment] }
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fallback_close_reason]
+              properties:
+                fallback_close_reason: { type: string }
+                end_odometer_km: { type: integer }
+                end_fuel_pct: { type: integer }
+                end_notes: { type: string }
+                driver_clearance_status: { type: string, enum: [GO, GO_WITH_DEFECT, NO_GO] }
+      responses:
+        "200":
+          description: Perjalanan berhasil ditutup darurat
+
+  /drivers/fatigue-summary:
+    get:
+      tags: [Drivers]
+      summary: Ringkasan jam tugas 24 jam & jeda istirahat supir (Fatigue Guard)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Ringkasan kelelahan supir berhasil dimuat
+
 # =============================================================================
 # COMPONENTS
 # =============================================================================

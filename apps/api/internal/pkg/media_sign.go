@@ -74,3 +74,29 @@ func computeMediaSig(signingKey []byte, cleanKey, expStr string) string {
 	mac.Write([]byte(strings.TrimPrefix(cleanKey, "/") + "|" + expStr))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// ValidateNoLocalDeviceMediaPath rejects raw device-local file URIs/paths so they are never stored in DB.
+func ValidateNoLocalDeviceMediaPath(urls []string) error {
+	blockedPrefixes := []string{
+		"file://",
+		"content://",
+		"/data/user/",
+		"/storage/emulated/",
+	}
+	for _, raw := range urls {
+		trimmed := strings.ToLower(strings.TrimSpace(raw))
+		if trimmed == "" {
+			continue
+		}
+		for _, prefix := range blockedPrefixes {
+			if strings.HasPrefix(trimmed, prefix) || strings.Contains(trimmed, prefix) {
+				return NewAppError(
+					422,
+					"LOCAL_MEDIA_PATH_FORBIDDEN",
+					"Path lokal perangkat ("+prefix+") tidak diizinkan. Unggah foto ke server object storage terlebih dahulu.",
+				)
+			}
+		}
+	}
+	return nil
+}

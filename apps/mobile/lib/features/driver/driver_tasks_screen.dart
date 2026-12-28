@@ -21,6 +21,10 @@ import '../../core/sync/offline_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_status_chip.dart';
+import '../../shared/widgets/car_damage_pin_pad.dart';
+import '../../shared/widgets/guided_camera_capture_sheet.dart';
+import '../../shared/widgets/postflight_mel_selector.dart';
+import '../../shared/widgets/preflight_context_banner.dart';
 import 'driver_appeal_sheet.dart';
 import 'driver_gate_pass_sheet.dart';
 import 'driver_task_detail_sheet.dart';
@@ -193,16 +197,135 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     return DateFormat('dd MMM, HH:mm').format(dt.toLocal());
   }
 
-  Future<String?> _captureCameraPhotoDataUrl() async {
-    final shot = await _picker.pickImage(
-      source: ImageSource.camera,
-      maxWidth: 1024,
-      maxHeight: 1024,
-      imageQuality: 72,
+  Future<String?> _captureGuidedWatermarkedPhoto({
+    required String slotKey,
+    required String plateNumber,
+  }) {
+    final gps = ref.read(driverGpsTrackerProvider);
+    return showGuidedCameraCaptureSheet(
+      context,
+      slotKey: slotKey,
+      plateNumber: plateNumber,
+      latitude: gps.lastLat,
+      longitude: gps.lastLon,
     );
-    if (shot == null) return null;
-    final bytes = await shot.readAsBytes();
-    return 'data:image/jpeg;base64,${base64Encode(bytes)}';
+  }
+
+  String _formatElapsedMmSs(DateTime openedAt) {
+    final secs = DateTime.now().difference(openedAt).inSeconds;
+    final safe = secs < 0 ? 0 : secs;
+    final mm = (safe ~/ 60).toString().padLeft(2, '0');
+    final ss = (safe % 60).toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  Widget _buildPreflightTimerPill(DateTime openedAt) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppTokens.primarySoft,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppTokens.primary.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.timer_outlined, size: 13, color: AppTokens.primary),
+          const SizedBox(width: 4),
+          Text(
+            _formatElapsedMmSs(openedAt),
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: AppTokens.primary,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDraftRestoredBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppTokens.s2),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppTokens.s3,
+        vertical: AppTokens.s2,
+      ),
+      decoration: BoxDecoration(
+        color: AppTokens.primarySoft,
+        borderRadius: BorderRadius.circular(AppTokens.rSm),
+        border: Border.all(color: AppTokens.primary.withValues(alpha: 0.35)),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.restore_rounded, size: 16, color: AppTokens.primary),
+          SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              'Draft otomatis dipulihkan dari memori lokal (aman jika HP sempat mati).',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppTokens.primary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveWizardDraft({
+    required String draftKey,
+    required String taskKind,
+    required String taskId,
+    required String phase,
+    required Map<String, dynamic> fields,
+    required Map<String, String> photoPaths,
+  }) async {
+    try {
+      await OfflineDb.instance.saveFormDraft(
+        draftKey: draftKey,
+        taskKind: taskKind,
+        taskId: taskId,
+        phase: phase,
+        payload: {
+          ...fields,
+          'photo_paths': photoPaths,
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<String?> _persistDraftSlotPhoto(
+    String draftKey,
+    String slot,
+    String dataUrl,
+  ) async {
+    try {
+      final isPng = dataUrl.trim().toLowerCase().startsWith('data:image/png');
+      final ext = isPng ? 'png' : 'jpg';
+      return await OfflineDb.persistDataUrlToAppDocsDeterministic(
+        dataUrl,
+        filename: '${draftKey}_$slot.$ext',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _clearWizardDraft(
+    String draftKey,
+    Map<String, String> photoPaths,
+  ) async {
+    try {
+      await OfflineDb.instance.deleteFormDraft(
+        draftKey,
+        localPhotoPaths: photoPaths.values.toList(),
+      );
+    } catch (_) {}
   }
 
   Future<List<String>> _uploadAssignmentInspectionPhotos({
@@ -221,12 +344,14 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     ]) {
       final raw = sidePhotos[slot];
       if (raw == null || raw.isEmpty) continue;
+      final isPng = raw.trim().toLowerCase().startsWith('data:image/png');
+      final ext = isPng ? 'png' : 'jpg';
       final comma = raw.indexOf(',');
       final b64 = comma >= 0 ? raw.substring(comma + 1) : raw;
       final bytes = base64Decode(b64);
       final url = await api.uploadMediaBytes(
         bytes: bytes,
-        filename: '${phase.toLowerCase()}_${slot.toLowerCase()}.jpg',
+        filename: '${phase.toLowerCase()}_${slot.toLowerCase()}.$ext',
         category: 'inspections',
         driverAssignmentId: assignment.id,
         tripCode: assignment.assignmentCode,
@@ -246,6 +371,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     Map<String, bool>? documentChecklist,
     List<String>? photoUrls,
     bool? readyConfirmed,
+    int? preflightDurationSec,
+    bool? preflightDeclaration,
+    List<String>? acknowledgedOpenIssueIds,
+    String? driverClearanceStatus,
+    List<DamagePinModel>? preflightDamagePins,
+    List<DamagePinModel>? postflightDamagePins,
   }) async {
     setState(() => _updatingAssignmentId = assignment.id);
     try {
@@ -258,6 +389,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             documentChecklist: documentChecklist,
             photoUrls: photoUrls,
             readyConfirmed: readyConfirmed,
+            preflightDurationSec: preflightDurationSec,
+            preflightDeclaration: preflightDeclaration,
+            acknowledgedOpenIssueIds: acknowledgedOpenIssueIds,
+            driverClearanceStatus: driverClearanceStatus,
+            preflightDamagePins: preflightDamagePins,
+            postflightDamagePins: postflightDamagePins,
           );
       if (nextStatus == 'IN_PROGRESS') {
         await ref
@@ -269,13 +406,22 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             .stopTrip('DRIVER_ASSIGNMENT', assignment.id);
       }
       if (!mounted) return;
+      final clearanceMsg = driverClearanceStatus == 'NO_GO'
+          ? 'Status NO GO tercatat — penugasan ditutup & ditandai perlu tindak lanjut kritis GA.'
+          : driverClearanceStatus == 'GO_WITH_DEFECT'
+              ? 'Penugasan ${assignment.assignmentCode} ditutup dengan catatan defect — timer berhenti.'
+              : 'Penugasan ${assignment.assignmentCode} ditutup — 5 foto akhir tersimpan & timer berhenti.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          backgroundColor: AppTokens.available,
+          backgroundColor: driverClearanceStatus == 'NO_GO'
+              ? AppTokens.overdue
+              : driverClearanceStatus == 'GO_WITH_DEFECT'
+                  ? AppTokens.maintenance
+                  : AppTokens.available,
           content: Text(
             nextStatus == 'IN_PROGRESS'
                 ? 'Tugas ${assignment.assignmentCode} dimulai — tunjukkan QR Gate Pass ke Pos Security!'
-                : 'Penugasan ${assignment.assignmentCode} ditutup — 5 foto akhir tersimpan & timer berhenti.',
+                : clearanceMsg,
           ),
         ),
       );
@@ -300,6 +446,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   Future<void> _confirmStartAssignmentWithChecklist(
     DriverAssignmentModel assignment,
   ) async {
+    final draftKey = 'PRE_ASG_${assignment.id}';
+    final openedAt = DateTime.now();
     final docChecklist = <String, bool>{
       'DOC_STNK': false,
       'DOC_SIM': false,
@@ -329,11 +477,87 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     final odoCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     final sidePhotos = <String, String>{};
+    final draftPhotoPaths = <String, String>{};
+    final newPins = <DamagePinModel>[];
+    final verifiedIssueIds = <String>{};
+    PreflightContextModel preflightCtx = PreflightContextModel.empty;
+    bool openDefectsAcked = false;
+    String? verifyingIssueId;
+    bool contextRequested = false;
+    bool draftRestored = false;
     double fuelPct = 80;
     int step = 0; // 0 = Dokumen, 1 = 5 Foto + Odo + BBM + Catatan
     bool readyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
+    Timer? elapsedTimer;
+
+    // Pulihkan draft lokal SQLite sebelum membuka sheet (tahan HP mati baterai)
+    final savedDraft = await OfflineDb.instance.loadFormDraft(draftKey);
+    if (savedDraft != null) {
+      draftRestored = true;
+      odoCtrl.text = (savedDraft['odometer'] ?? '').toString();
+      notesCtrl.text = (savedDraft['notes'] ?? '').toString();
+      final f = savedDraft['fuel_pct'];
+      if (f is num) fuelPct = f.toDouble().clamp(0, 100);
+      final dc = savedDraft['doc_checklist'];
+      if (dc is Map) {
+        for (final k in docChecklist.keys) {
+          if (dc[k] is bool) docChecklist[k] = dc[k] as bool;
+        }
+      }
+      final vc = savedDraft['veh_checklist'];
+      if (vc is Map) {
+        for (final k in vehicleChecklist.keys) {
+          if (vc[k] is bool) vehicleChecklist[k] = vc[k] as bool;
+        }
+      }
+      final rp = savedDraft['damage_pins'];
+      if (rp is List) {
+        for (final item in rp.whereType<Map>()) {
+          newPins.add(
+            DamagePinModel.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+      final rawPaths = savedDraft['photo_paths'];
+      if (rawPaths is Map) {
+        for (final e in rawPaths.entries) {
+          final path = e.value?.toString() ?? '';
+          final dataUrl = await OfflineDb.readLocalFileAsDataUrl(path);
+          if (dataUrl != null) {
+            sidePhotos[e.key.toString()] = dataUrl;
+            draftPhotoPaths[e.key.toString()] = path;
+          }
+        }
+      }
+    }
+
+    if (!mounted) {
+      odoCtrl.dispose();
+      notesCtrl.dispose();
+      return;
+    }
+
+    void persistDraft() {
+      unawaited(
+        _saveWizardDraft(
+          draftKey: draftKey,
+          taskKind: 'DRIVER_ASSIGNMENT',
+          taskId: assignment.id,
+          phase: 'PRE_FLIGHT',
+          fields: {
+            'odometer': odoCtrl.text.trim(),
+            'notes': notesCtrl.text,
+            'fuel_pct': fuelPct.round(),
+            'doc_checklist': docChecklist,
+            'veh_checklist': vehicleChecklist,
+            'damage_pins': newPins.map((p) => p.toJson()).toList(),
+          },
+          photoPaths: draftPhotoPaths,
+        ),
+      );
+    }
 
     final submitted = await showModalBottomSheet<bool>(
       context: context,
@@ -345,11 +569,28 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
+          if (!contextRequested) {
+            contextRequested = true;
+            elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+              if (ctx.mounted) setSheetState(() {});
+            });
+            ref
+                .read(poolStationApiProvider)
+                .getPreflightContext(kind: 'assignment', taskId: assignment.id)
+                .then((loadedCtx) {
+              if (ctx.mounted) {
+                setSheetState(() => preflightCtx = loadedCtx);
+              }
+            }).catchError((_) {});
+          }
+
           final docsDone = docChecklist.values.where((v) => v).length;
           final docsReady = docsDone == docLabels.length;
           final vehDone = vehicleChecklist.values.where((v) => v).length;
           final vehReady = vehDone == vehicleLabels.length;
-          final step1Ready = docsReady && vehReady;
+          final defectsOk =
+              preflightCtx.openDefects.isEmpty || openDefectsAcked;
+          final step1Ready = docsReady && vehReady && defectsOk;
           final odoVal = int.tryParse(odoCtrl.text.trim()) ?? 0;
           final requiredKeys = const [
             'FRONT',
@@ -361,12 +602,14 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
           final photosReady =
               requiredKeys.every((k) => (sidePhotos[k] ?? '').isNotEmpty);
           final notesReady = notesCtrl.text.trim().length >= 3;
-          final step2Ready = odoVal > 0 && photosReady && notesReady;
+          final step2Ready =
+              odoVal > 0 && photosReady && notesReady && defectsOk;
           if (!step2Ready && readyConfirmed) {
             readyConfirmed = false;
           }
 
           final missing = <String>[];
+          if (!defectsOk) missing.add('Konfirmasi temuan terbuka pada unit');
           if (odoVal <= 0) missing.add('Odometer awal (> 0 km)');
           if (!photosReady) {
             missing.add('Foto wajib (${sidePhotos.length}/5)');
@@ -388,15 +631,24 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      step == 0
-                          ? 'Langkah 1/2 · Preflight (Dokumen & Unit) — ${assignment.assignmentCode}'
-                          : 'Langkah 2/2 · Foto 4 Sisi, Odo & BBM — ${assignment.assignmentCode}',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: AppTokens.textPrimary,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            step == 0
+                                ? 'Langkah 1/2 · Preflight (Dokumen & Unit) — ${assignment.assignmentCode}'
+                                : 'Langkah 2/2 · Foto 4 Sisi, Odo & BBM — ${assignment.assignmentCode}',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppTokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _buildPreflightTimerPill(openedAt),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -407,6 +659,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                     ),
                     const SizedBox(height: AppTokens.s3),
+                    if (draftRestored) _buildDraftRestoredBanner(),
                     Row(
                       children: [
                         Expanded(
@@ -434,6 +687,47 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     ),
                     const SizedBox(height: AppTokens.s3),
                     if (step == 0) ...[
+                      if (preflightCtx.openDefects.isNotEmpty) ...[
+                        PreflightOpenDefectsBanner(
+                          openDefects: preflightCtx.openDefects,
+                          acknowledged: openDefectsAcked,
+                          disabled: submitting,
+                          onToggleAcknowledge: (v) =>
+                              setSheetState(() => openDefectsAcked = v),
+                        ),
+                        const SizedBox(height: AppTokens.s2),
+                      ],
+                      if (preflightCtx
+                          .pendingRepairVerifications.isNotEmpty) ...[
+                        PendingRepairVerificationCard(
+                          verifications:
+                              preflightCtx.pendingRepairVerifications,
+                          verifiedIds: verifiedIssueIds,
+                          verifyingId: verifyingIssueId,
+                          onVerify: (issueId) async {
+                            setSheetState(() => verifyingIssueId = issueId);
+                            try {
+                              await ref
+                                  .read(poolStationApiProvider)
+                                  .driverVerifyIssue(issueId: issueId);
+                              if (ctx.mounted) {
+                                setSheetState(() {
+                                  verifiedIssueIds.add(issueId);
+                                  verifyingIssueId = null;
+                                });
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheetState(() {
+                                  verifyingIssueId = null;
+                                  sheetErr = 'Gagal verifikasi perbaikan: $e';
+                                });
+                              }
+                            }
+                          },
+                        ),
+                        const SizedBox(height: AppTokens.s2),
+                      ],
                       Container(
                         padding: const EdgeInsets.all(AppTokens.s3),
                         decoration: BoxDecoration(
@@ -483,9 +777,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                 contentPadding: EdgeInsets.zero,
                                 activeColor: AppTokens.primary,
                                 value: docChecklist[d.$1] ?? false,
-                                onChanged: (v) => setSheetState(
-                                  () => docChecklist[d.$1] = v ?? false,
-                                ),
+                                onChanged: (v) {
+                                  setSheetState(
+                                    () => docChecklist[d.$1] = v ?? false,
+                                  );
+                                  persistDraft();
+                                },
                                 title: Text(
                                   d.$2,
                                   style: const TextStyle(fontSize: 12),
@@ -544,9 +841,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                 contentPadding: EdgeInsets.zero,
                                 activeColor: AppTokens.primary,
                                 value: vehicleChecklist[vItem.$1] ?? false,
-                                onChanged: (v) => setSheetState(
-                                  () => vehicleChecklist[vItem.$1] = v ?? false,
-                                ),
+                                onChanged: (v) {
+                                  setSheetState(
+                                    () =>
+                                        vehicleChecklist[vItem.$1] = v ?? false,
+                                  );
+                                  persistDraft();
+                                },
                                 title: Text(
                                   vItem.$2,
                                   style: const TextStyle(fontSize: 12),
@@ -591,7 +892,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                             child: TextField(
                               controller: odoCtrl,
                               keyboardType: TextInputType.number,
-                              onChanged: (_) => setSheetState(() {}),
+                              onChanged: (_) {
+                                setSheetState(() {});
+                                persistDraft();
+                              },
                               decoration: const InputDecoration(
                                 labelText: 'Odometer Awal (km) *',
                                 hintText: 'Contoh: 45200',
@@ -633,7 +937,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         activeColor: AppTokens.primary,
                         onChanged: submitting
                             ? null
-                            : (v) => setSheetState(() => fuelPct = v),
+                            : (v) {
+                                setSheetState(() => fuelPct = v);
+                                persistDraft();
+                              },
                       ),
                       const SizedBox(height: AppTokens.s2),
                       _FourSidePhotoGrid(
@@ -644,12 +951,24 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         disabled: submitting,
                         onCapture: (slot) async {
                           try {
-                            final dataUrl = await _captureCameraPhotoDataUrl();
+                            final dataUrl = await _captureGuidedWatermarkedPhoto(
+                              slotKey: slot,
+                              plateNumber: assignment.vehicleNote,
+                            );
                             if (dataUrl != null) {
+                              final savedPath = await _persistDraftSlotPhoto(
+                                draftKey,
+                                slot,
+                                dataUrl,
+                              );
                               setSheetState(() {
                                 sidePhotos[slot] = dataUrl;
+                                if (savedPath != null) {
+                                  draftPhotoPaths[slot] = savedPath;
+                                }
                                 sheetErr = null;
                               });
+                              persistDraft();
                             }
                           } catch (e) {
                             setSheetState(
@@ -657,14 +976,39 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                             );
                           }
                         },
-                        onRemove: (slot) =>
-                            setSheetState(() => sidePhotos.remove(slot)),
+                        onRemove: (slot) {
+                          final oldPath = draftPhotoPaths.remove(slot);
+                          if (oldPath != null) {
+                            unawaited(OfflineDb.deleteLocalMediaFile(oldPath));
+                          }
+                          setSheetState(() => sidePhotos.remove(slot));
+                          persistDraft();
+                        },
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      CarDamagePinPad(
+                        existingPins: preflightCtx.existingDamagePins,
+                        newPins: newPins,
+                        disabled: submitting,
+                        onAddPin: (pin) {
+                          setSheetState(() => newPins.add(pin));
+                          persistDraft();
+                        },
+                        onRemovePin: (pinId) {
+                          setSheetState(
+                            () => newPins.removeWhere((p) => p.id == pinId),
+                          );
+                          persistDraft();
+                        },
                       ),
                       const SizedBox(height: AppTokens.s3),
                       TextField(
                         controller: notesCtrl,
                         maxLines: 2,
-                        onChanged: (_) => setSheetState(() {}),
+                        onChanged: (_) {
+                          setSheetState(() {});
+                          persistDraft();
+                        },
                         decoration: const InputDecoration(
                           labelText: 'Catatan Kondisi Awal (Wajib) *',
                           hintText:
@@ -711,7 +1055,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                       )
                                   : null,
                               title: const Text(
-                                'Saya pastikan dokumen, 5 foto kondisi awal (4 sisi + plat + odo/BBM), dan catatan sudah lengkap — siap memulai tugas.',
+                                'Pernyataan Kelayakan Jalan: Saya pastikan dokumen, 5 foto kondisi awal (4 sisi + plat + odo/BBM), dan catatan sudah lengkap serta kendaraan layak jalan.',
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
@@ -749,6 +1093,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                       !readyConfirmed)
                                   ? null
                                   : () async {
+                                      final durationSec = DateTime.now()
+                                          .difference(openedAt)
+                                          .inSeconds
+                                          .clamp(1, 86400);
+                                      final ackIds = preflightCtx.openDefects
+                                          .map((d) => d.id)
+                                          .toList();
                                       setSheetState(() {
                                         submitting = true;
                                         sheetErr = null;
@@ -759,6 +1110,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                           assignment: assignment,
                                           sidePhotos: sidePhotos,
                                           phase: 'START',
+                                        );
+                                        await _clearWizardDraft(
+                                          draftKey,
+                                          draftPhotoPaths,
                                         );
                                         if (ctx.mounted) {
                                           Navigator.of(ctx).pop(true);
@@ -775,6 +1130,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                           },
                                           photoUrls: urls,
                                           readyConfirmed: true,
+                                          preflightDurationSec: durationSec,
+                                          preflightDeclaration: true,
+                                          acknowledgedOpenIssueIds: ackIds,
+                                          preflightDamagePins: newPins,
                                         );
                                       } on ApiException catch (e) {
                                         setSheetState(() {
@@ -808,6 +1167,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
         },
       ),
     );
+    elapsedTimer?.cancel();
     odoCtrl.dispose();
     notesCtrl.dispose();
     if (submitted == true) {
@@ -818,13 +1178,77 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   Future<void> _openCompleteAssignmentSheet(
     DriverAssignmentModel assignment,
   ) async {
+    final draftKey = 'POST_ASG_${assignment.id}';
     final odoCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     final sidePhotos = <String, String>{};
+    final draftPhotoPaths = <String, String>{};
+    final newPins = <DamagePinModel>[];
+    PreflightContextModel preflightCtx = PreflightContextModel.empty;
+    bool contextRequested = false;
+    bool draftRestored = false;
+    String clearanceStatus = 'GO';
     double fuelPct = 60;
     bool readyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
+
+    final savedDraft = await OfflineDb.instance.loadFormDraft(draftKey);
+    if (savedDraft != null) {
+      draftRestored = true;
+      odoCtrl.text = (savedDraft['odometer'] ?? '').toString();
+      notesCtrl.text = (savedDraft['notes'] ?? '').toString();
+      final f = savedDraft['fuel_pct'];
+      if (f is num) fuelPct = f.toDouble().clamp(0, 100);
+      final cs = (savedDraft['clearance_status'] ?? 'GO').toString();
+      if (cs == 'GO' || cs == 'GO_WITH_DEFECT' || cs == 'NO_GO') {
+        clearanceStatus = cs;
+      }
+      final rp = savedDraft['damage_pins'];
+      if (rp is List) {
+        for (final item in rp.whereType<Map>()) {
+          newPins.add(
+            DamagePinModel.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+      final rawPaths = savedDraft['photo_paths'];
+      if (rawPaths is Map) {
+        for (final e in rawPaths.entries) {
+          final path = e.value?.toString() ?? '';
+          final dataUrl = await OfflineDb.readLocalFileAsDataUrl(path);
+          if (dataUrl != null) {
+            sidePhotos[e.key.toString()] = dataUrl;
+            draftPhotoPaths[e.key.toString()] = path;
+          }
+        }
+      }
+    }
+
+    if (!mounted) {
+      odoCtrl.dispose();
+      notesCtrl.dispose();
+      return;
+    }
+
+    void persistDraft() {
+      unawaited(
+        _saveWizardDraft(
+          draftKey: draftKey,
+          taskKind: 'DRIVER_ASSIGNMENT',
+          taskId: assignment.id,
+          phase: 'POST_FLIGHT',
+          fields: {
+            'odometer': odoCtrl.text.trim(),
+            'notes': notesCtrl.text,
+            'fuel_pct': fuelPct.round(),
+            'clearance_status': clearanceStatus,
+            'damage_pins': newPins.map((p) => p.toJson()).toList(),
+          },
+          photoPaths: draftPhotoPaths,
+        ),
+      );
+    }
 
     await showModalBottomSheet<bool>(
       context: context,
@@ -836,6 +1260,18 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
+          if (!contextRequested) {
+            contextRequested = true;
+            ref
+                .read(poolStationApiProvider)
+                .getPreflightContext(kind: 'assignment', taskId: assignment.id)
+                .then((loadedCtx) {
+              if (ctx.mounted) {
+                setSheetState(() => preflightCtx = loadedCtx);
+              }
+            }).catchError((_) {});
+          }
+
           final odoVal = int.tryParse(odoCtrl.text.trim()) ?? 0;
           final requiredKeys = const [
             'FRONT',
@@ -891,10 +1327,14 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                     ),
                     const SizedBox(height: AppTokens.s3),
+                    if (draftRestored) _buildDraftRestoredBanner(),
                     TextField(
                       controller: odoCtrl,
                       keyboardType: TextInputType.number,
-                      onChanged: (_) => setSheetState(() {}),
+                      onChanged: (_) {
+                        setSheetState(() {});
+                        persistDraft();
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Odometer Akhir (km) *',
                         hintText: 'Contoh: 45320',
@@ -933,7 +1373,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       activeColor: AppTokens.primary,
                       onChanged: submitting
                           ? null
-                          : (v) => setSheetState(() => fuelPct = v),
+                          : (v) {
+                              setSheetState(() => fuelPct = v);
+                              persistDraft();
+                            },
                     ),
                     const SizedBox(height: AppTokens.s2),
                     _FourSidePhotoGrid(
@@ -943,12 +1386,24 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       disabled: submitting,
                       onCapture: (slot) async {
                         try {
-                          final dataUrl = await _captureCameraPhotoDataUrl();
+                          final dataUrl = await _captureGuidedWatermarkedPhoto(
+                            slotKey: slot,
+                            plateNumber: assignment.vehicleNote,
+                          );
                           if (dataUrl != null) {
+                            final savedPath = await _persistDraftSlotPhoto(
+                              draftKey,
+                              slot,
+                              dataUrl,
+                            );
                             setSheetState(() {
                               sidePhotos[slot] = dataUrl;
+                              if (savedPath != null) {
+                                draftPhotoPaths[slot] = savedPath;
+                              }
                               sheetErr = null;
                             });
+                            persistDraft();
                           }
                         } catch (e) {
                           setSheetState(
@@ -956,14 +1411,53 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           );
                         }
                       },
-                      onRemove: (slot) =>
-                          setSheetState(() => sidePhotos.remove(slot)),
+                      onRemove: (slot) {
+                        final oldPath = draftPhotoPaths.remove(slot);
+                        if (oldPath != null) {
+                          unawaited(OfflineDb.deleteLocalMediaFile(oldPath));
+                        }
+                        setSheetState(() => sidePhotos.remove(slot));
+                        persistDraft();
+                      },
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    CarDamagePinPad(
+                      existingPins: preflightCtx.existingDamagePins,
+                      newPins: newPins,
+                      disabled: submitting,
+                      onAddPin: (pin) {
+                        setSheetState(() => newPins.add(pin));
+                        persistDraft();
+                      },
+                      onRemovePin: (pinId) {
+                        setSheetState(
+                          () => newPins.removeWhere((p) => p.id == pinId),
+                        );
+                        persistDraft();
+                      },
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    PostflightMelSelector(
+                      selectedStatus: clearanceStatus,
+                      disabled: submitting,
+                      notesController: notesCtrl,
+                      onStatusChanged: (st) {
+                        setSheetState(() => clearanceStatus = st);
+                        persistDraft();
+                      },
+                      onNotesChanged: () {
+                        setSheetState(() {});
+                        persistDraft();
+                      },
                     ),
                     const SizedBox(height: AppTokens.s3),
                     TextField(
                       controller: notesCtrl,
                       maxLines: 3,
-                      onChanged: (_) => setSheetState(() {}),
+                      onChanged: (_) {
+                        setSheetState(() {});
+                        persistDraft();
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Catatan Akhir / Kejadian di Jalan (Wajib) *',
                         hintText:
@@ -1033,7 +1527,11 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     const SizedBox(height: AppTokens.s4),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
-                        backgroundColor: AppTokens.available,
+                        backgroundColor: clearanceStatus == 'NO_GO'
+                            ? AppTokens.overdue
+                            : clearanceStatus == 'GO_WITH_DEFECT'
+                                ? AppTokens.maintenance
+                                : AppTokens.available,
                         foregroundColor: AppTokens.surface,
                       ),
                       onPressed: (submitting || !allReady || !readyConfirmed)
@@ -1050,6 +1548,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   sidePhotos: sidePhotos,
                                   phase: 'END',
                                 );
+                                await _clearWizardDraft(
+                                  draftKey,
+                                  draftPhotoPaths,
+                                );
                                 if (ctx.mounted) Navigator.of(ctx).pop(true);
                                 await _updateAssignmentStatus(
                                   assignment,
@@ -1059,6 +1561,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   notes: notesCtrl.text.trim(),
                                   photoUrls: urls,
                                   readyConfirmed: true,
+                                  driverClearanceStatus: clearanceStatus,
+                                  postflightDamagePins: newPins,
                                 );
                               } on ApiException catch (e) {
                                 setSheetState(() {
@@ -1457,6 +1961,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   }
 
   Future<void> _openPreCheckoutSheet(SopWorkflowModel wf) async {
+    final draftKey = 'PRE_POOL_${wf.bookingId}';
+    final openedAt = DateTime.now();
     final odoCtrl = TextEditingController(text: '${wf.lastOdometerKm}');
     final etollCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
@@ -1495,10 +2001,91 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       checklist[ci.code] = false;
     }
     final sidePhotos = <String, String>{};
+    final draftPhotoPaths = <String, String>{};
+    final newPins = <DamagePinModel>[];
+    final verifiedIssueIds = <String>{};
+    PreflightContextModel preflightCtx = PreflightContextModel.empty;
+    bool openDefectsAcked = false;
+    String? verifyingIssueId;
+    bool contextRequested = false;
+    bool draftRestored = false;
     int step = 0; // 0 = Dokumen & Kelengkapan Unit, 1 = Odo, BBM Bar, 5 Foto & Catatan
     bool readyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
+    Timer? elapsedTimer;
+
+    // Pulihkan draft lokal SQLite sebelum membuka sheet (tahan HP mati baterai)
+    final savedDraft = await OfflineDb.instance.loadFormDraft(draftKey);
+    if (savedDraft != null) {
+      draftRestored = true;
+      final od = (savedDraft['odometer'] ?? '').toString();
+      if (od.isNotEmpty) odoCtrl.text = od;
+      final et = (savedDraft['etoll'] ?? '').toString();
+      if (et.isNotEmpty) etollCtrl.text = et;
+      notesCtrl.text = (savedDraft['notes'] ?? '').toString();
+      final f = savedDraft['fuel_pct'];
+      if (f is num) fuelPct = f.toDouble().clamp(0, 100);
+      final dc = savedDraft['doc_checklist'];
+      if (dc is Map) {
+        for (final k in documentChecklist.keys) {
+          if (dc[k] is bool) documentChecklist[k] = dc[k] as bool;
+        }
+      }
+      final vc = savedDraft['veh_checklist'];
+      if (vc is Map) {
+        for (final k in checklist.keys) {
+          if (vc[k] is bool) checklist[k] = vc[k] as bool;
+        }
+      }
+      final rp = savedDraft['damage_pins'];
+      if (rp is List) {
+        for (final item in rp.whereType<Map>()) {
+          newPins.add(
+            DamagePinModel.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+      final rawPaths = savedDraft['photo_paths'];
+      if (rawPaths is Map) {
+        for (final e in rawPaths.entries) {
+          final path = e.value?.toString() ?? '';
+          final dataUrl = await OfflineDb.readLocalFileAsDataUrl(path);
+          if (dataUrl != null) {
+            sidePhotos[e.key.toString()] = dataUrl;
+            draftPhotoPaths[e.key.toString()] = path;
+          }
+        }
+      }
+    }
+
+    if (!mounted) {
+      odoCtrl.dispose();
+      etollCtrl.dispose();
+      notesCtrl.dispose();
+      return;
+    }
+
+    void persistDraft() {
+      unawaited(
+        _saveWizardDraft(
+          draftKey: draftKey,
+          taskKind: 'POOL_BOOKING',
+          taskId: wf.bookingId,
+          phase: 'PRE_FLIGHT',
+          fields: {
+            'odometer': odoCtrl.text.trim(),
+            'etoll': etollCtrl.text.trim(),
+            'notes': notesCtrl.text,
+            'fuel_pct': fuelPct.round(),
+            'doc_checklist': documentChecklist,
+            'veh_checklist': checklist,
+            'damage_pins': newPins.map((p) => p.toJson()).toList(),
+          },
+          photoPaths: draftPhotoPaths,
+        ),
+      );
+    }
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -1510,13 +2097,31 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            if (!contextRequested) {
+              contextRequested = true;
+              elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+                if (ctx.mounted) setSheetState(() {});
+              });
+              ref
+                  .read(poolStationApiProvider)
+                  .getPreflightContext(kind: 'pool', taskId: wf.bookingId)
+                  .then((loadedCtx) {
+                if (ctx.mounted) {
+                  setSheetState(() => preflightCtx = loadedCtx);
+                }
+              }).catchError((_) {});
+            }
+
             final vehDoneCount =
                 checklist.values.where((v) => v).length;
             final vehAllReady = vehDoneCount == vehicleItems.length;
             final docsDoneCount =
                 documentChecklist.values.where((v) => v).length;
             final docsAllReady = docsDoneCount == docLabels.length;
-            final step1Ready = wf.isEmergency || (docsAllReady && vehAllReady);
+            final defectsOk =
+                preflightCtx.openDefects.isEmpty || openDefectsAcked;
+            final step1Ready =
+                (wf.isEmergency || (docsAllReady && vehAllReady)) && defectsOk;
             final requiredPhotoKeys = wf.isEmergency
                 ? const <String>[]
                 : const <String>[
@@ -1535,6 +2140,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             final notesTrimmed = notesCtrl.text.trim();
             final notesReady = wf.isEmergency || notesTrimmed.length >= 3;
             final allPrereqsMet = (wf.isEmergency || docsAllReady) &&
+                defectsOk &&
                 odoVal > 0 &&
                 photosReady &&
                 notesReady;
@@ -1543,6 +2149,9 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             }
 
             final missingItems = <String>[];
+            if (!defectsOk) {
+              missingItems.add('Konfirmasi temuan terbuka pada unit');
+            }
             if (!wf.isEmergency && !docsAllReady) {
               missingItems.add(
                 'Dokumen siap ($docsDoneCount/${docLabels.length})',
@@ -1573,13 +2182,22 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text(
-                        'Kesiapan Sebelum Memulai Perjalanan',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppTokens.textPrimary,
-                        ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Kesiapan Sebelum Memulai Perjalanan',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: AppTokens.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _buildPreflightTimerPill(openedAt),
+                        ],
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1592,6 +2210,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         ),
                       ),
                       const SizedBox(height: AppTokens.s2),
+                      if (draftRestored) _buildDraftRestoredBanner(),
                       Row(
                         children: [
                           Expanded(
@@ -1620,6 +2239,47 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       const SizedBox(height: AppTokens.s3),
 
                       if (step == 0) ...[
+                        if (preflightCtx.openDefects.isNotEmpty) ...[
+                          PreflightOpenDefectsBanner(
+                            openDefects: preflightCtx.openDefects,
+                            acknowledged: openDefectsAcked,
+                            disabled: submitting,
+                            onToggleAcknowledge: (v) =>
+                                setSheetState(() => openDefectsAcked = v),
+                          ),
+                          const SizedBox(height: AppTokens.s2),
+                        ],
+                        if (preflightCtx
+                            .pendingRepairVerifications.isNotEmpty) ...[
+                          PendingRepairVerificationCard(
+                            verifications:
+                                preflightCtx.pendingRepairVerifications,
+                            verifiedIds: verifiedIssueIds,
+                            verifyingId: verifyingIssueId,
+                            onVerify: (issueId) async {
+                              setSheetState(() => verifyingIssueId = issueId);
+                              try {
+                                await ref
+                                    .read(poolStationApiProvider)
+                                    .driverVerifyIssue(issueId: issueId);
+                                if (ctx.mounted) {
+                                  setSheetState(() {
+                                    verifiedIssueIds.add(issueId);
+                                    verifyingIssueId = null;
+                                  });
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setSheetState(() {
+                                    verifyingIssueId = null;
+                                    sheetErr = 'Gagal verifikasi perbaikan: $e';
+                                  });
+                                }
+                              }
+                            },
+                          ),
+                          const SizedBox(height: AppTokens.s2),
+                        ],
                         // TAHAP 1: Checklist Kesiapan Dokumen
                         Container(
                           padding: const EdgeInsets.all(AppTokens.s3),
@@ -1678,10 +2338,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   value: documentChecklist[d.$1] ?? false,
                                   onChanged: submitting
                                       ? null
-                                      : (v) => setSheetState(
+                                      : (v) {
+                                          setSheetState(
                                             () => documentChecklist[d.$1] =
                                                 v ?? false,
-                                          ),
+                                          );
+                                          persistDraft();
+                                        },
                                 ),
                             ],
                           ),
@@ -1744,10 +2407,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   value: checklist[ci.code] ?? false,
                                   onChanged: submitting
                                       ? null
-                                      : (v) => setSheetState(
+                                      : (v) {
+                                          setSheetState(
                                             () => checklist[ci.code] =
                                                 v ?? false,
-                                          ),
+                                          );
+                                          persistDraft();
+                                        },
                                 ),
                             ],
                           ),
@@ -1784,7 +2450,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               child: TextField(
                                 controller: odoCtrl,
                                 keyboardType: TextInputType.number,
-                                onChanged: (_) => setSheetState(() {}),
+                                onChanged: (_) {
+                                  setSheetState(() {});
+                                  persistDraft();
+                                },
                                 decoration: const InputDecoration(
                                   labelText: 'Odometer Awal (km) *',
                                 ),
@@ -1795,6 +2464,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               child: TextField(
                                 controller: etollCtrl,
                                 keyboardType: TextInputType.number,
+                                onChanged: (_) => persistDraft(),
                                 decoration: const InputDecoration(
                                   labelText: 'Saldo E-Toll (Rp)',
                                   helperText: 'Isi saldo kartu saat ini',
@@ -1834,7 +2504,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           max: 100,
                           divisions: 20,
                           activeColor: AppTokens.primary,
-                          onChanged: (v) => setSheetState(() => fuelPct = v),
+                          onChanged: (v) {
+                            setSheetState(() => fuelPct = v);
+                            persistDraft();
+                          },
                         ),
                         const SizedBox(height: AppTokens.s2),
                         _FourSidePhotoGrid(
@@ -1847,12 +2520,24 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           onCapture: (slot) async {
                             try {
                               final dataUrl =
-                                  await _captureCameraPhotoDataUrl();
+                                  await _captureGuidedWatermarkedPhoto(
+                                slotKey: slot,
+                                plateNumber: wf.plateNumber,
+                              );
                               if (dataUrl != null) {
+                                final savedPath = await _persistDraftSlotPhoto(
+                                  draftKey,
+                                  slot,
+                                  dataUrl,
+                                );
                                 setSheetState(() {
                                   sidePhotos[slot] = dataUrl;
+                                  if (savedPath != null) {
+                                    draftPhotoPaths[slot] = savedPath;
+                                  }
                                   sheetErr = null;
                                 });
+                                persistDraft();
                               }
                             } catch (e) {
                               setSheetState(
@@ -1860,14 +2545,39 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               );
                             }
                           },
-                          onRemove: (slot) =>
-                              setSheetState(() => sidePhotos.remove(slot)),
+                          onRemove: (slot) {
+                            final oldPath = draftPhotoPaths.remove(slot);
+                            if (oldPath != null) {
+                              unawaited(OfflineDb.deleteLocalMediaFile(oldPath));
+                            }
+                            setSheetState(() => sidePhotos.remove(slot));
+                            persistDraft();
+                          },
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        CarDamagePinPad(
+                          existingPins: preflightCtx.existingDamagePins,
+                          newPins: newPins,
+                          disabled: submitting,
+                          onAddPin: (pin) {
+                            setSheetState(() => newPins.add(pin));
+                            persistDraft();
+                          },
+                          onRemovePin: (pinId) {
+                            setSheetState(
+                              () => newPins.removeWhere((p) => p.id == pinId),
+                            );
+                            persistDraft();
+                          },
                         ),
                         const SizedBox(height: AppTokens.s3),
                         TextField(
                           controller: notesCtrl,
                           maxLines: 3,
-                          onChanged: (_) => setSheetState(() {}),
+                          onChanged: (_) {
+                            setSheetState(() {});
+                            persistDraft();
+                          },
                           decoration: const InputDecoration(
                             labelText:
                                 'Catatan Tambahan Kondisi Kendaraan (Wajib) *',
@@ -1928,7 +2638,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                         )
                                     : null,
                                 title: const Text(
-                                  'Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, dan catatan tambahan lengkap untuk memulai perjalanan.',
+                                  'Pernyataan Kelayakan Jalan: Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, catatan lengkap, dan kendaraan layak jalan.',
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
@@ -1999,6 +2709,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                           return;
                                         }
                                         final txId = const Uuid().v4();
+                                        final durationSec = DateTime.now()
+                                            .difference(openedAt)
+                                            .inSeconds
+                                            .clamp(1, 86400);
+                                        final ackIds = preflightCtx.openDefects
+                                            .map((d) => d.id)
+                                            .toList();
                                         final etollVal = double.tryParse(
                                               etollCtrl.text.trim(),
                                             ) ??
@@ -2026,9 +2743,19 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                                     documentChecklist,
                                                 notes: notesTrimmed,
                                                 readyConfirmed: readyConfirmed,
+                                                preflightDurationSec:
+                                                    durationSec,
+                                                preflightDeclaration: true,
+                                                acknowledgedOpenIssueIds:
+                                                    ackIds,
+                                                preflightDamagePins: newPins,
                                                 photoUrls: orderedPhotos,
                                                 idempotencyKey: txId,
                                               );
+                                          await _clearWizardDraft(
+                                            draftKey,
+                                            draftPhotoPaths,
+                                          );
                                           if (ctx.mounted) {
                                             Navigator.of(ctx).pop(true);
                                           }
@@ -2077,12 +2804,28 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                                     'notes': notesTrimmed,
                                                     'ready_confirmed':
                                                         readyConfirmed,
+                                                    'preflight_duration_sec':
+                                                        durationSec,
+                                                    'preflight_declaration':
+                                                        true,
+                                                    if (ackIds.isNotEmpty)
+                                                      'acknowledged_open_issue_ids':
+                                                          ackIds,
+                                                    'preflight_damage_pins':
+                                                        newPins
+                                                            .map((p) =>
+                                                                p.toJson())
+                                                            .toList(),
                                                     'photo_urls':
                                                         const <String>[],
                                                     'channel': 'DRIVER_APP',
                                                   },
                                                   media: mediaDrafts,
                                                 );
+                                            await _clearWizardDraft(
+                                              draftKey,
+                                              draftPhotoPaths,
+                                            );
                                             if (ctx.mounted) {
                                               Navigator.of(ctx).pop(false);
                                             }
@@ -2135,6 +2878,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       },
     );
 
+    elapsedTimer?.cancel();
     odoCtrl.dispose();
     etollCtrl.dispose();
     notesCtrl.dispose();
@@ -2159,6 +2903,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   }
 
   Future<void> _openPostCheckinSheet(SopWorkflowModel wf) async {
+    final draftKey = 'POST_POOL_${wf.bookingId}';
     final startOdo = wf.preCheckoutOdometerKm ?? wf.lastOdometerKm;
     final initialEtoll = wf.preCheckoutEtollBalance != null
         ? wf.preCheckoutEtollBalance!.round().toString()
@@ -2169,6 +2914,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     final issueTitleCtrl = TextEditingController();
     double fuelPct = (wf.preCheckoutFuelPct ?? 70).toDouble().clamp(0, 100);
     final sidePhotos = <String, String>{};
+    final draftPhotoPaths = <String, String>{};
+    final newPins = <DamagePinModel>[];
+    PreflightContextModel preflightCtx = PreflightContextModel.empty;
+    bool contextRequested = false;
+    bool draftRestored = false;
+    String clearanceStatus = 'GO';
     bool reportIssue = false;
     String issueCategory = 'BODY';
     String issuePriority = 'MEDIUM';
@@ -2176,6 +2927,69 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     bool postReadyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
+
+    final savedDraft = await OfflineDb.instance.loadFormDraft(draftKey);
+    if (savedDraft != null) {
+      draftRestored = true;
+      final od = (savedDraft['odometer'] ?? '').toString();
+      if (od.isNotEmpty) odoCtrl.text = od;
+      final et = (savedDraft['etoll'] ?? '').toString();
+      if (et.isNotEmpty) etollCtrl.text = et;
+      notesCtrl.text = (savedDraft['notes'] ?? '').toString();
+      final f = savedDraft['fuel_pct'];
+      if (f is num) fuelPct = f.toDouble().clamp(0, 100);
+      final cs = (savedDraft['clearance_status'] ?? 'GO').toString();
+      if (cs == 'GO' || cs == 'GO_WITH_DEFECT' || cs == 'NO_GO') {
+        clearanceStatus = cs;
+      }
+      final rp = savedDraft['damage_pins'];
+      if (rp is List) {
+        for (final item in rp.whereType<Map>()) {
+          newPins.add(
+            DamagePinModel.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+      final rawPaths = savedDraft['photo_paths'];
+      if (rawPaths is Map) {
+        for (final e in rawPaths.entries) {
+          final path = e.value?.toString() ?? '';
+          final dataUrl = await OfflineDb.readLocalFileAsDataUrl(path);
+          if (dataUrl != null) {
+            sidePhotos[e.key.toString()] = dataUrl;
+            draftPhotoPaths[e.key.toString()] = path;
+          }
+        }
+      }
+    }
+
+    if (!mounted) {
+      odoCtrl.dispose();
+      etollCtrl.dispose();
+      notesCtrl.dispose();
+      issueTitleCtrl.dispose();
+      return;
+    }
+
+    void persistDraft() {
+      unawaited(
+        _saveWizardDraft(
+          draftKey: draftKey,
+          taskKind: 'POOL_BOOKING',
+          taskId: wf.bookingId,
+          phase: 'POST_FLIGHT',
+          fields: {
+            'odometer': odoCtrl.text.trim(),
+            'etoll': etollCtrl.text.trim(),
+            'notes': notesCtrl.text,
+            'fuel_pct': fuelPct.round(),
+            'clearance_status': clearanceStatus,
+            'damage_pins': newPins.map((p) => p.toJson()).toList(),
+          },
+          photoPaths: draftPhotoPaths,
+        ),
+      );
+    }
 
     final resultMsg = await showModalBottomSheet<String>(
       context: context,
@@ -2187,6 +3001,18 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            if (!contextRequested) {
+              contextRequested = true;
+              ref
+                  .read(poolStationApiProvider)
+                  .getPreflightContext(kind: 'pool', taskId: wf.bookingId)
+                  .then((loadedCtx) {
+                if (ctx.mounted) {
+                  setSheetState(() => preflightCtx = loadedCtx);
+                }
+              }).catchError((_) {});
+            }
+
             final requiredKeys = const [
               'FRONT',
               'LEFT',
@@ -2233,12 +3059,17 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         ),
                       ),
                       const SizedBox(height: AppTokens.s3),
+                      if (draftRestored) _buildDraftRestoredBanner(),
                       Row(
                         children: [
                           Expanded(
                             child: TextField(
                               controller: odoCtrl,
                               keyboardType: TextInputType.number,
+                              onChanged: (_) {
+                                setSheetState(() {});
+                                persistDraft();
+                              },
                               decoration: const InputDecoration(
                                 labelText: 'Odometer Akhir (km)',
                               ),
@@ -2249,6 +3080,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                             child: TextField(
                               controller: etollCtrl,
                               keyboardType: TextInputType.number,
+                              onChanged: (_) => persistDraft(),
                               decoration: const InputDecoration(
                                 labelText: 'Saldo Akhir E-Toll (Rp)',
                               ),
@@ -2287,7 +3119,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         max: 100,
                         divisions: 20,
                         activeColor: AppTokens.primary,
-                        onChanged: (v) => setSheetState(() => fuelPct = v),
+                        onChanged: (v) {
+                          setSheetState(() => fuelPct = v);
+                          persistDraft();
+                        },
                       ),
                       _FourSidePhotoGrid(
                         title: wf.isEmergency
@@ -2298,12 +3133,25 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         disabled: submitting,
                         onCapture: (slot) async {
                           try {
-                            final dataUrl = await _captureCameraPhotoDataUrl();
+                            final dataUrl =
+                                await _captureGuidedWatermarkedPhoto(
+                              slotKey: slot,
+                              plateNumber: wf.plateNumber,
+                            );
                             if (dataUrl != null) {
+                              final savedPath = await _persistDraftSlotPhoto(
+                                draftKey,
+                                slot,
+                                dataUrl,
+                              );
                               setSheetState(() {
                                 sidePhotos[slot] = dataUrl;
+                                if (savedPath != null) {
+                                  draftPhotoPaths[slot] = savedPath;
+                                }
                                 sheetErr = null;
                               });
+                              persistDraft();
                             }
                           } catch (e) {
                             setSheetState(
@@ -2311,14 +3159,56 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                             );
                           }
                         },
-                        onRemove: (slot) =>
-                            setSheetState(() => sidePhotos.remove(slot)),
+                        onRemove: (slot) {
+                          final oldPath = draftPhotoPaths.remove(slot);
+                          if (oldPath != null) {
+                            unawaited(OfflineDb.deleteLocalMediaFile(oldPath));
+                          }
+                          setSheetState(() => sidePhotos.remove(slot));
+                          persistDraft();
+                        },
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      CarDamagePinPad(
+                        existingPins: preflightCtx.existingDamagePins,
+                        newPins: newPins,
+                        disabled: submitting,
+                        onAddPin: (pin) {
+                          setSheetState(() => newPins.add(pin));
+                          persistDraft();
+                        },
+                        onRemovePin: (pinId) {
+                          setSheetState(
+                            () => newPins.removeWhere((p) => p.id == pinId),
+                          );
+                          persistDraft();
+                        },
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      PostflightMelSelector(
+                        selectedStatus: clearanceStatus,
+                        disabled: submitting,
+                        notesController: notesCtrl,
+                        onStatusChanged: (st) {
+                          setSheetState(() {
+                            clearanceStatus = st;
+                            if (st == 'NO_GO') isUnsafeToDrive = true;
+                          });
+                          persistDraft();
+                        },
+                        onNotesChanged: () {
+                          setSheetState(() {});
+                          persistDraft();
+                        },
                       ),
                       const SizedBox(height: AppTokens.s2),
                       TextField(
                         controller: notesCtrl,
                         maxLines: 2,
-                        onChanged: (_) => setSheetState(() {}),
+                        onChanged: (_) {
+                          setSheetState(() {});
+                          persistDraft();
+                        },
                         decoration: const InputDecoration(
                           labelText:
                               'Catatan Kondisi Akhir / Kejadian di Jalan (Wajib) *',
@@ -2557,11 +3447,21 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                     etollBalance: etollVal,
                                     photoUrls: photoList,
                                     notes: notesCtrl.text.trim(),
+                                    driverClearanceStatus: clearanceStatus,
+                                    postflightDamagePins: newPins,
                                     idempotencyKey: txId,
                                   );
 
-                                  var msg =
-                                      'Inspeksi akhir tersimpan. Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
+                                  await _clearWizardDraft(
+                                    draftKey,
+                                    draftPhotoPaths,
+                                  );
+
+                                  var msg = clearanceStatus == 'NO_GO'
+                                      ? 'Status NO GO tercatat — unit dikunci ke Maintenance & tiket kritis dibuat untuk GA.'
+                                      : clearanceStatus == 'GO_WITH_DEFECT'
+                                          ? 'Inspeksi akhir (GO + Defect) tersimpan — tiket temuan dibuat untuk GA. Serahkan kunci ke Pos Security.'
+                                          : 'Inspeksi akhir tersimpan. Segera serahkan Kunci, STNK & E-Toll ke Pos Security.';
                                   if (reportIssue && wf.vehicleId.isNotEmpty) {
                                     try {
                                       await api.createVehicleIssue(
@@ -2648,6 +3548,11 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                             'fuel_level_pct': fuelPct.round(),
                                             'etoll_balance': etollVal,
                                             'photo_urls': const <String>[],
+                                            'driver_clearance_status':
+                                                clearanceStatus,
+                                            'postflight_damage_pins': newPins
+                                                .map((p) => p.toJson())
+                                                .toList(),
                                             if (notesCtrl.text
                                                 .trim()
                                                 .isNotEmpty)
@@ -2655,6 +3560,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                           },
                                           media: mediaDrafts,
                                         );
+                                    await _clearWizardDraft(
+                                      draftKey,
+                                      draftPhotoPaths,
+                                    );
                                     if (reportIssue &&
                                         wf.vehicleId.isNotEmpty) {
                                       await ref

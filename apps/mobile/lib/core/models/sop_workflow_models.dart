@@ -427,6 +427,9 @@ class SopTelemetryPoint {
     required this.heading,
     required this.recordedAt,
     this.bookingId,
+    this.batteryLevel,
+    this.isCharging,
+    this.isMockLocation,
   });
 
   final double latitude;
@@ -435,6 +438,9 @@ class SopTelemetryPoint {
   final double heading;
   final DateTime recordedAt;
   final String? bookingId;
+  final int? batteryLevel;
+  final bool? isCharging;
+  final bool? isMockLocation;
 
   SopJsonMap toJson({bool includeBookingId = false}) {
     return <String, dynamic>{
@@ -445,6 +451,9 @@ class SopTelemetryPoint {
       'recorded_at': recordedAt.toUtc().toIso8601String(),
       if (includeBookingId && bookingId != null && bookingId!.isNotEmpty)
         'booking_id': bookingId,
+      if (batteryLevel != null) 'battery_level': batteryLevel,
+      if (isCharging != null) 'is_charging': isCharging,
+      if (isMockLocation != null) 'is_mock_location': isMockLocation,
     };
   }
 
@@ -457,6 +466,12 @@ class SopTelemetryPoint {
       heading: d(json['heading']),
       recordedAt: _sopDate(json['recorded_at']) ?? DateTime.now().toUtc(),
       bookingId: _sopOptStr(json['booking_id']),
+      batteryLevel: _sopOptInt(json['battery_level']),
+      isCharging:
+          json['is_charging'] is bool ? json['is_charging'] as bool : null,
+      isMockLocation: json['is_mock_location'] is bool
+          ? json['is_mock_location'] as bool
+          : null,
     );
   }
 }
@@ -912,6 +927,183 @@ class DriverJobHistoryResponse {
       items: _sopMapList(json['items'])
           .map(DriverJobHistoryItem.fromJson)
           .toList(),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 3 — MEL Closed-Loop, Open Defects, Repair Verification & 2D Damage Pins
+// ---------------------------------------------------------------------------
+
+class DamagePinModel {
+  const DamagePinModel({
+    required this.id,
+    required this.view,
+    required this.x,
+    required this.y,
+    required this.note,
+    this.photoUrl,
+    this.isExisting = false,
+    this.createdAt,
+  });
+
+  final String id;
+
+  /// TOP | FRONT | BACK | LEFT | RIGHT
+  final String view;
+  final double x;
+  final double y;
+  final String note;
+  final String? photoUrl;
+  final bool isExisting;
+  final String? createdAt;
+
+  SopJsonMap toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'view': view,
+      'x': x,
+      'y': y,
+      'note': note,
+      if (photoUrl != null && photoUrl!.isNotEmpty) 'photo_url': photoUrl,
+      'is_existing': isExisting,
+      if (createdAt != null && createdAt!.isNotEmpty) 'created_at': createdAt,
+    };
+  }
+
+  factory DamagePinModel.fromJson(SopJsonMap json) {
+    double clamp01(dynamic v) {
+      final d = _sopOptDouble(v) ?? 0.5;
+      return d.clamp(0.0, 1.0).toDouble();
+    }
+
+    return DamagePinModel(
+      id: _sopStr(json['id']),
+      view: _sopStr(json['view'], 'TOP').toUpperCase(),
+      x: clamp01(json['x']),
+      y: clamp01(json['y']),
+      note: _sopStr(json['note']),
+      photoUrl: _sopOptStr(json['photo_url']),
+      isExisting: json['is_existing'] == true,
+      createdAt: _sopOptStr(json['created_at']),
+    );
+  }
+}
+
+class PreflightOpenDefectModel {
+  const PreflightOpenDefectModel({
+    required this.id,
+    required this.issueNumber,
+    required this.category,
+    required this.title,
+    this.description = '',
+    required this.priority,
+    required this.status,
+    this.isUnsafeToDrive = false,
+    this.photoUrls = const [],
+    this.createdAt,
+  });
+
+  final String id;
+  final String issueNumber;
+  final String category;
+  final String title;
+  final String description;
+  final String priority;
+  final String status;
+  final bool isUnsafeToDrive;
+  final List<String> photoUrls;
+  final DateTime? createdAt;
+
+  factory PreflightOpenDefectModel.fromJson(SopJsonMap json) {
+    final rawPhotos = json['photo_urls'];
+    final photos = rawPhotos is List
+        ? rawPhotos.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    return PreflightOpenDefectModel(
+      id: _sopStr(json['id']),
+      issueNumber: _sopStr(json['issue_number'], '-'),
+      category: _sopStr(json['category'], 'OTHER').toUpperCase(),
+      title: _sopStr(json['title'], '-'),
+      description: _sopStr(json['description']),
+      priority: _sopStr(json['priority'], 'MEDIUM').toUpperCase(),
+      status: _sopStr(json['status'], 'OPEN').toUpperCase(),
+      isUnsafeToDrive: json['is_unsafe_to_drive'] == true,
+      photoUrls: photos,
+      createdAt: _sopDate(json['created_at']),
+    );
+  }
+}
+
+class PendingRepairVerificationModel {
+  const PendingRepairVerificationModel({
+    required this.id,
+    required this.issueNumber,
+    required this.title,
+    required this.category,
+    required this.status,
+    this.resolutionNotes = '',
+    this.resolvedAt,
+  });
+
+  final String id;
+  final String issueNumber;
+  final String title;
+  final String category;
+  final String status;
+  final String resolutionNotes;
+  final DateTime? resolvedAt;
+
+  factory PendingRepairVerificationModel.fromJson(SopJsonMap json) {
+    return PendingRepairVerificationModel(
+      id: _sopStr(json['id']),
+      issueNumber: _sopStr(json['issue_number'], '-'),
+      title: _sopStr(json['title'], '-'),
+      category: _sopStr(json['category'], 'OTHER').toUpperCase(),
+      status: _sopStr(json['status'], 'RESOLVED').toUpperCase(),
+      resolutionNotes: _sopStr(json['resolution_notes']),
+      resolvedAt: _sopDate(json['resolved_at']),
+    );
+  }
+}
+
+class PreflightContextModel {
+  const PreflightContextModel({
+    this.taskKind = '',
+    this.taskId,
+    this.vehicleId,
+    this.plateNumber = '',
+    this.openDefects = const [],
+    this.existingDamagePins = const [],
+    this.pendingRepairVerifications = const [],
+  });
+
+  static const PreflightContextModel empty = PreflightContextModel();
+
+  final String taskKind;
+  final String? taskId;
+  final String? vehicleId;
+  final String plateNumber;
+  final List<PreflightOpenDefectModel> openDefects;
+  final List<DamagePinModel> existingDamagePins;
+  final List<PendingRepairVerificationModel> pendingRepairVerifications;
+
+  factory PreflightContextModel.fromJson(SopJsonMap json) {
+    return PreflightContextModel(
+      taskKind: _sopStr(json['task_kind']),
+      taskId: _sopOptStr(json['task_id']),
+      vehicleId: _sopOptStr(json['vehicle_id']),
+      plateNumber: _sopStr(json['plate_number']),
+      openDefects: _sopMapList(json['open_defects'])
+          .map(PreflightOpenDefectModel.fromJson)
+          .toList(),
+      existingDamagePins: _sopMapList(json['existing_damage_pins'])
+          .map(DamagePinModel.fromJson)
+          .toList(),
+      pendingRepairVerifications:
+          _sopMapList(json['pending_repair_verifications'])
+              .map(PendingRepairVerificationModel.fromJson)
+              .toList(),
     );
   }
 }

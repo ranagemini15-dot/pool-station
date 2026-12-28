@@ -3,14 +3,19 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  BatteryLow,
   Camera,
   Car,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Fuel,
   RefreshCw,
   Search,
+  ShieldAlert,
+  TimerOff,
   UserCheck,
+  Zap,
 } from "lucide-react";
 import { getTripFlightReports } from "@/lib/api";
 import type {
@@ -59,6 +64,9 @@ export function TripFlightReportTab() {
     active_live_trips: 0,
     completed_trips: 0,
     attention_trips: 0,
+    exception_trips: 0,
+    no_go_trips: 0,
+    battery_loss_trips: 0,
     total_distance_km: 0,
     total_duration_minutes: 0,
     total_expenses: 0,
@@ -71,6 +79,10 @@ export function TripFlightReportTab() {
   const [statusFilter, setStatusFilter] = React.useState<
     "ALL" | "ATTENTION" | "ACTIVE" | "COMPLETED"
   >("ALL");
+  const [melFilter, setMelFilter] = React.useState<
+    "ALL" | "GO" | "GO_WITH_DEFECT" | "NO_GO"
+  >("ALL");
+  const [exceptionsOnly, setExceptionsOnly] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const [clockOffsetMs, setClockOffsetMs] = React.useState(0);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
@@ -86,6 +98,8 @@ export function TripFlightReportTab() {
       const data = await getTripFlightReports({
         kind: kindFilter,
         status: statusFilter,
+        mel_status: melFilter,
+        exceptions_only: exceptionsOnly,
         search,
         limit: 120,
       });
@@ -105,7 +119,7 @@ export function TripFlightReportTab() {
     } finally {
       setLoading(false);
     }
-  }, [kindFilter, statusFilter, search]);
+  }, [kindFilter, statusFilter, melFilter, exceptionsOnly, search]);
 
   React.useEffect(() => {
     load();
@@ -157,14 +171,14 @@ export function TripFlightReportTab() {
         <Card>
           <CardContent className="p-4">
             <p className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-              <AlertTriangle className="h-3.5 w-3.5 text-status-overdue" />
-              Perlu Perhatian Perawatan
+              <ShieldAlert className="h-3.5 w-3.5 text-status-overdue" />
+              Perlu Tinjauan GA (Exception)
             </p>
             <p className="mt-1 font-heading text-2xl font-bold text-status-overdue tabular-nums">
-              {formatNumberID(summary.attention_trips)}
+              {formatNumberID(summary.exception_trips)}
             </p>
-            <p className="text-[11px] text-muted-foreground">
-              Deteksi otomatis catatan / ceklist gagal
+            <p className="text-[11px] text-muted-foreground tabular-nums">
+              {summary.no_go_trips} NO-GO · {summary.battery_loss_trips} low-battery
             </p>
           </CardContent>
         </Card>
@@ -186,16 +200,53 @@ export function TripFlightReportTab() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full max-w-sm">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari kode trip, supir, plat, tujuan, atau catatan..."
-            className="h-9 pl-8 text-xs"
-          />
-        </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-64 sm:w-72">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari kode trip, supir, plat, tujuan..."
+              className="h-9 pl-8 text-xs"
+            />
+          </div>
+          <Button
+            type="button"
+            variant={exceptionsOnly ? "destructive" : "outline"}
+            size="sm"
+            onClick={() => setExceptionsOnly((v) => !v)}
+            className="h-9 gap-1.5"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Perlu Tinjauan GA
+            <span
+              className={cn(
+                "rounded-full px-1.5 py-0 text-[10px] font-bold tabular-nums",
+                exceptionsOnly
+                  ? "bg-card/20 text-card"
+                  : "bg-status-overdue-soft text-status-overdue"
+              )}
+            >
+              {summary.exception_trips}
+            </span>
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={melFilter}
+            onChange={(e) =>
+              setMelFilter(
+                e.target.value as "ALL" | "GO" | "GO_WITH_DEFECT" | "NO_GO"
+              )
+            }
+            className="h-9 w-40 text-xs"
+          >
+            <option value="ALL">Semua MEL</option>
+            <option value="GO">GO — Layak</option>
+            <option value="GO_WITH_DEFECT">GO + Defect</option>
+            <option value="NO_GO">NO_GO — Dikunci</option>
+          </Select>
           <Select
             value={kindFilter}
             onChange={(e) =>
@@ -203,11 +254,11 @@ export function TripFlightReportTab() {
                 e.target.value as "ALL" | "POOL_BOOKING" | "DRIVER_ASSIGNMENT"
               )
             }
-            className="h-9 w-40 text-xs"
+            className="h-9 w-36 text-xs"
           >
             <option value="ALL">Semua Jenis</option>
             <option value="POOL_BOOKING">Mobil Pool</option>
-            <option value="DRIVER_ASSIGNMENT">Non-Pool Direksi</option>
+            <option value="DRIVER_ASSIGNMENT">Non-Pool</option>
           </Select>
           <Select
             value={statusFilter}
@@ -216,15 +267,11 @@ export function TripFlightReportTab() {
                 e.target.value as "ALL" | "ATTENTION" | "ACTIVE" | "COMPLETED"
               )
             }
-            className="h-9 w-48 text-xs"
+            className="h-9 w-40 text-xs"
           >
             <option value="ALL">Semua Status</option>
-            <option value="ATTENTION">
-              Perlu Perhatian ({summary.attention_trips})
-            </option>
-            <option value="ACTIVE">
-              Berjalan Live ({summary.active_live_trips})
-            </option>
+            <option value="ACTIVE">Live ({summary.active_live_trips})</option>
+            <option value="ATTENTION">Anomali</option>
             <option value="COMPLETED">Selesai Saja</option>
           </Select>
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
@@ -253,7 +300,7 @@ export function TripFlightReportTab() {
               </th>
               <th className="px-4 py-2.5 font-semibold">Durasi</th>
               <th className="px-4 py-2.5 font-semibold">Foto MinIO</th>
-              <th className="px-4 py-2.5 font-semibold">Catatan / Alert</th>
+              <th className="px-4 py-2.5 font-semibold">MEL &amp; Anomali</th>
               <th className="px-4 py-2.5 font-semibold">Status</th>
             </tr>
           </thead>
@@ -273,7 +320,9 @@ export function TripFlightReportTab() {
                   colSpan={7}
                   className="px-4 py-10 text-center text-muted-foreground"
                 >
-                  Belum ada laporan perjalanan sesuai filter ini.
+                  {exceptionsOnly
+                    ? "Tidak ada perjalanan yang memerlukan tinjauan anomali saat ini."
+                    : "Belum ada laporan perjalanan sesuai filter ini."}
                 </td>
               </tr>
             ) : (
@@ -285,7 +334,9 @@ export function TripFlightReportTab() {
                   }
                   className={cn(
                     "cursor-pointer transition-colors hover:bg-accent/40",
-                    it.needs_attention && "bg-status-overdue-soft/20"
+                    it.driver_clearance_status === "NO_GO"
+                      ? "bg-status-overdue-soft/40"
+                      : it.is_exception && "bg-status-due-soon-soft/20"
                   )}
                 >
                   <td className="px-4 py-3">
@@ -320,7 +371,7 @@ export function TripFlightReportTab() {
                     <p className="font-semibold text-foreground">
                       {it.vehicle_label}
                     </p>
-                    <p className="max-w-[200px] truncate text-[11px] text-muted-foreground">
+                    <p className="max-w-[180px] truncate text-[11px] text-muted-foreground">
                       {it.destination}
                     </p>
                   </td>
@@ -391,22 +442,67 @@ export function TripFlightReportTab() {
                       </span>
                     </div>
                   </td>
-                  <td className="max-w-[220px] px-4 py-3">
-                    {it.needs_attention ? (
-                      <div className="space-y-0.5">
+                  <td className="max-w-[240px] px-4 py-3">
+                    <div className="flex flex-wrap gap-1">
+                      {it.driver_clearance_status === "NO_GO" && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-status-overdue-soft px-2 py-0.5 text-[10px] font-bold text-status-overdue">
-                          <AlertTriangle className="h-3 w-3" />
-                          Perlu Cek
+                          <AlertTriangle className="h-2.5 w-2.5" />
+                          NO_GO
                         </span>
-                        <p className="truncate text-[10px] text-foreground">
-                          {it.end_notes || it.start_notes || it.attention_summary}
-                        </p>
-                      </div>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-status-available">
-                        <CheckCircle2 className="h-3 w-3" />
-                        {it.end_notes || it.start_notes || "Aman"}
-                      </span>
+                      )}
+                      {it.driver_clearance_status === "GO_WITH_DEFECT" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-due-soon-soft px-2 py-0.5 text-[10px] font-bold text-status-due-soon">
+                          <AlertTriangle className="h-2.5 w-2.5" />
+                          GO + Defect
+                        </span>
+                      )}
+                      {it.driver_clearance_status === "GO" &&
+                        !it.is_exception && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-bold text-status-available">
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                            GO
+                          </span>
+                        )}
+                      {it.battery_loss_detected && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-overdue-soft px-2 py-0.5 text-[10px] font-bold text-status-overdue">
+                          <BatteryLow className="h-2.5 w-2.5" />
+                          Low-Battery
+                        </span>
+                      )}
+                      {it.pencil_whipping_suspected && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-due-soon-soft px-2 py-0.5 text-[10px] font-bold text-status-due-soon">
+                          <TimerOff className="h-2.5 w-2.5" />
+                          Cek &lt;20d
+                        </span>
+                      )}
+                      {(it.fuel_anomaly_flags?.length ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-overdue-soft px-2 py-0.5 text-[10px] font-bold text-status-overdue">
+                          <Fuel className="h-2.5 w-2.5" />
+                          Anomali BBM
+                        </span>
+                      )}
+                      {it.fatigue_warning && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-maintenance-soft px-2 py-0.5 text-[10px] font-bold text-status-maintenance">
+                          <Zap className="h-2.5 w-2.5" />
+                          Fatigue
+                        </span>
+                      )}
+                      {it.fallback_close_reason && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+                          Fallback Close
+                        </span>
+                      )}
+                      {!it.is_exception && !it.driver_clearance_status && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-status-available">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Aman
+                        </span>
+                      )}
+                    </div>
+                    {(it.end_notes || it.start_notes) && (
+                      <p className="mt-1 truncate text-[10px] text-muted-foreground">
+                        {it.end_notes || it.start_notes}
+                      </p>
                     )}
                   </td>
                   <td className="px-4 py-3">

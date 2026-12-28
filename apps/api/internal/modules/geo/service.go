@@ -2,6 +2,7 @@ package geo
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -145,6 +146,7 @@ func (s *Service) IngestTelemetry(ctx context.Context, req TelemetryIngestReques
 		if err != nil {
 			return err
 		}
+		s.updateTripTelemetryMetrics(ctx, tx, meta.TenantID, req.BookingID, req.DriverAssignmentID, req.SpeedKMH, req.BatteryLevel, req.IsCharging, req.IsMockLocation, req.RecordedAt)
 		saved = loc
 		alert = a
 		return nil
@@ -217,19 +219,24 @@ func (s *Service) IngestTelemetryBatch(ctx context.Context, points []TelemetryBa
 			}
 
 			single := TelemetryIngestRequest{
-				VehicleID:  vehicleID,
-				BookingID:  pt.BookingID,
-				Source:     src,
-				Latitude:   pt.Latitude,
-				Longitude:  pt.Longitude,
-				SpeedKMH:   pt.SpeedKMH,
-				Heading:    pt.Heading,
-				AccuracyM:  pt.AccuracyM,
-				RecordedAt: recAt,
+				VehicleID:          vehicleID,
+				BookingID:          pt.BookingID,
+				DriverAssignmentID: pt.DriverAssignmentID,
+				Source:             src,
+				Latitude:           pt.Latitude,
+				Longitude:          pt.Longitude,
+				SpeedKMH:           pt.SpeedKMH,
+				Heading:            pt.Heading,
+				AccuracyM:          pt.AccuracyM,
+				BatteryLevel:       pt.BatteryLevel,
+				IsCharging:         pt.IsCharging,
+				IsMockLocation:     pt.IsMockLocation,
+				RecordedAt:         recAt,
 			}
 			if _, err := s.repo.InsertTelemetry(ctx, tx, meta.TenantID, single); err != nil {
 				return err
 			}
+			s.updateTripTelemetryMetrics(ctx, tx, meta.TenantID, pt.BookingID, pt.DriverAssignmentID, pt.SpeedKMH, pt.BatteryLevel, pt.IsCharging, pt.IsMockLocation, recAt)
 			ingested++
 		}
 		return nil
@@ -346,4 +353,169 @@ func (s *Service) AcknowledgeAlert(ctx context.Context, alertID uuid.UUID) (*Geo
 		return nil, err
 	}
 	return updated, nil
+}
+
+func (s *Service) updateTripTelemetryMetrics(
+	ctx context.Context,
+	tx pgx.Tx,
+	tenantID uuid.UUID,
+	bookingID *uuid.UUID,
+	assignmentID *uuid.UUID,
+	speedKMH *float64,
+	batteryPct *int,
+	isCharging *bool,
+	isMock *bool,
+	recordedAt time.Time,
+) {
+	if recordedAt.IsZero() {
+		recordedAt = time.Now().UTC()
+	}
+
+	if bookingID != nil && *bookingID != uuid.Nil {
+		var (
+			prevPointAt   sql.NullTime
+			prevBat       sql.NullInt32
+			prevChg       sql.NullBool
+			prevMove      int
+			prevStandby   int
+			prevLoss      bool
+			tripStartTime sql.NullTime
+		)
+		if qErr := tx.QueryRow(ctx, `
+			SELECT w.last_telemetry_point_at, w.last_device_battery_pct, w.last_device_is_charging,
+			       COALESCE(w.moving_duration_sec, 0), COALESCE(w.standby_duration_sec, 0),
+			       COALESCE(w.battery_loss_detected, FALSE),
+			       COALESCE(w.gate_checkout_at, w.pre_checkout_completed_at, b.start_time)
+			FROM bkg_bookings b
+			LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
+			WHERE b.tenant_id = $1 AND b.id = $2
+		`, tenantID, *bookingID).Scan(&prevPointAt, &prevBat, &prevChg, &prevMove, &prevStandby, &prevLoss, &tripStartTime); qErr == nil {
+			var pAt *time.Time
+			if prevPointAt.Valid {
+				t := prevPointAt.Time
+				pAt = &t
+			}
+			var pBat *int
+			if prevBat.Valid {
+				v := int(prevBat.Int32)
+				pBat = &v
+			}
+			var pChg *bool
+			if prevChg.Valid {
+				b := prevChg.Bool
+				pChg = &b
+			}
+			start := recordedAt
+			if tripStartTime.Valid {
+				start = tripStartTime.Time
+			}
+			step := pkg.ComputeTelemetryStep(pkg.TelemetryStepInput{
+				TripStartAt:     start,
+				PrevPointAt:     pAt,
+				PrevBatteryPct:  pBat,
+				PrevIsCharging:  pChg,
+				PrevMovingSec:   prevMove,
+				PrevStandbySec:  prevStandby,
+				PrevBatteryLoss: prevLoss,
+				RecordedAt:      recordedAt,
+				SpeedKMH:        speedKMH,
+				NewBatteryPct:   batteryPct,
+				NewIsCharging:   isCharging,
+			})
+			_, _ = tx.Exec(ctx, `
+				UPDATE bkg_sop_workflows
+				SET moving_duration_sec = $3,
+				    standby_duration_sec = $4,
+				    telemetry_coverage_pct = $5,
+				    last_device_battery_pct = $6,
+				    last_device_is_charging = $7,
+				    battery_loss_detected = $8,
+				    last_telemetry_point_at = $9,
+				    last_telemetry_at = NOW(),
+				    updated_at = NOW()
+				WHERE tenant_id = $1 AND booking_id = $2
+			`, tenantID, *bookingID, step.MovingDurationSec, step.StandbyDurationSec, step.TelemetryCoveragePct,
+				step.LastBatteryPct, step.LastIsCharging, step.BatteryLossDetected, step.LastPointAt)
+			if isMock != nil && *isMock {
+				_ = aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "geo", "MOCK_LOCATION_DETECTED", "bkg_bookings", bookingID.String(), nil, map[string]any{
+					"speed_kmh":     speedKMH,
+					"battery_level": batteryPct,
+					"recorded_at":   recordedAt,
+				}, "Deteksi indikasi fake/mock GPS dari perangkat supir"))
+			}
+		}
+	}
+
+	if assignmentID != nil && *assignmentID != uuid.Nil {
+		var (
+			prevPointAt   sql.NullTime
+			prevBat       sql.NullInt32
+			prevChg       sql.NullBool
+			prevMove      int
+			prevStandby   int
+			prevLoss      bool
+			tripStartTime sql.NullTime
+		)
+		if qErr := tx.QueryRow(ctx, `
+			SELECT last_telemetry_point_at, last_device_battery_pct, last_device_is_charging,
+			       COALESCE(moving_duration_sec, 0), COALESCE(standby_duration_sec, 0),
+			       COALESCE(battery_loss_detected, FALSE),
+			       COALESCE(gate_checkout_at, actual_started_at, start_time)
+			FROM bkg_driver_assignments
+			WHERE tenant_id = $1 AND id = $2
+		`, tenantID, *assignmentID).Scan(&prevPointAt, &prevBat, &prevChg, &prevMove, &prevStandby, &prevLoss, &tripStartTime); qErr == nil {
+			var pAt *time.Time
+			if prevPointAt.Valid {
+				t := prevPointAt.Time
+				pAt = &t
+			}
+			var pBat *int
+			if prevBat.Valid {
+				v := int(prevBat.Int32)
+				pBat = &v
+			}
+			var pChg *bool
+			if prevChg.Valid {
+				b := prevChg.Bool
+				pChg = &b
+			}
+			start := recordedAt
+			if tripStartTime.Valid {
+				start = tripStartTime.Time
+			}
+			step := pkg.ComputeTelemetryStep(pkg.TelemetryStepInput{
+				TripStartAt:     start,
+				PrevPointAt:     pAt,
+				PrevBatteryPct:  pBat,
+				PrevIsCharging:  pChg,
+				PrevMovingSec:   prevMove,
+				PrevStandbySec:  prevStandby,
+				PrevBatteryLoss: prevLoss,
+				RecordedAt:      recordedAt,
+				SpeedKMH:        speedKMH,
+				NewBatteryPct:   batteryPct,
+				NewIsCharging:   isCharging,
+			})
+			_, _ = tx.Exec(ctx, `
+				UPDATE bkg_driver_assignments
+				SET moving_duration_sec = $3,
+				    standby_duration_sec = $4,
+				    telemetry_coverage_pct = $5,
+				    last_device_battery_pct = $6,
+				    last_device_is_charging = $7,
+				    battery_loss_detected = $8,
+				    last_telemetry_point_at = $9,
+				    updated_at = NOW()
+				WHERE tenant_id = $1 AND id = $2
+			`, tenantID, *assignmentID, step.MovingDurationSec, step.StandbyDurationSec, step.TelemetryCoveragePct,
+				step.LastBatteryPct, step.LastIsCharging, step.BatteryLossDetected, step.LastPointAt)
+			if isMock != nil && *isMock {
+				_ = aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "geo", "MOCK_LOCATION_DETECTED", "bkg_driver_assignments", assignmentID.String(), nil, map[string]any{
+					"speed_kmh":     speedKMH,
+					"battery_level": batteryPct,
+					"recorded_at":   recordedAt,
+				}, "Deteksi indikasi fake/mock GPS dari perangkat supir"))
+			}
+		}
+	}
 }

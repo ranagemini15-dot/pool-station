@@ -8,6 +8,7 @@ import {
   Ban,
   CalendarDays,
   CalendarPlus,
+  Camera,
   Car,
   CheckCircle2,
   ChevronLeft,
@@ -24,6 +25,7 @@ import {
   UserRound,
   Users,
   XCircle,
+  Zap,
 } from "lucide-react";
 import {
   ApiClientError,
@@ -35,6 +37,7 @@ import {
   getDriverJobHistory,
   getDriverSchedules,
   getDrivers,
+  getDriversFatigueSummary,
   getEmployees,
   getVehicles,
   rescheduleBooking,
@@ -47,6 +50,7 @@ import type {
   Booking,
   DriverAppealItem,
   DriverAssignment,
+  DriverFatigueItem,
   DriverJobHistoryItem,
   DriverJobHistorySummary,
   DriverScheduleView,
@@ -78,6 +82,7 @@ import {
   DriverInteractiveCalendar,
 } from "@/components/domain/DriverInteractiveCalendar";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
+import { TripFlightDossierDrawer } from "@/components/domain/TripFlightDossierDrawer";
 
 const ALPA_REGEX = /(alpa|alpha|mangkir|tanpa keterangan)/i;
 
@@ -216,6 +221,13 @@ function DriverScheduleContent() {
   const [detailItem, setDetailItem] = React.useState<UnifiedAgendaItem | null>(
     null
   );
+  const [fatigueMap, setFatigueMap] = React.useState<
+    Map<string, DriverFatigueItem>
+  >(() => new Map());
+  const [dossierTarget, setDossierTarget] = React.useState<{
+    kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+    id: string;
+  } | null>(null);
   const [bookingDialogOpen, setBookingDialogOpen] = React.useState(false);
   const [bookingDialogDefaults, setBookingDialogDefaults] = React.useState<{
     driverId?: string;
@@ -258,6 +270,7 @@ function DriverScheduleContent() {
         schedItems,
         appealRes,
         historyRes,
+        fatigueRes,
       ] = await Promise.all([
         getDrivers().catch(() => [] as AvailableDriver[]),
         getDriverAssignments({ limit: 200 }).catch(() => ({
@@ -293,7 +306,17 @@ function DriverScheduleContent() {
           },
           items: [] as DriverJobHistoryItem[],
         })),
+        getDriversFatigueSummary().catch(() => ({
+          server_now: "",
+          items: [] as DriverFatigueItem[],
+        })),
       ]);
+
+      const nextFatigueMap = new Map<string, DriverFatigueItem>();
+      for (const fi of fatigueRes.items ?? []) {
+        nextFatigueMap.set(fi.driver_id, fi);
+      }
+      setFatigueMap(nextFatigueMap);
 
       if (isDriverOnly && authUser?.id) {
         const myDrivers = drvList.filter((d) => d.user_id === authUser.id);
@@ -1140,10 +1163,28 @@ function DriverScheduleContent() {
                     </div>
 
                     <div className="space-y-1 text-xs">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
-                        <UserCheck className="h-3 w-3" />
-                        Mobile Driver Aktif
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
+                          <UserCheck className="h-3 w-3" />
+                          Mobile Driver Aktif
+                        </span>
+                        {(() => {
+                          const f = fatigueMap.get(driver.driver_id);
+                          if (!f?.fatigue_warning) return null;
+                          return (
+                            <span
+                              title={
+                                f.fatigue_reason ||
+                                "Akumulasi jam kerja tinggi atau jeda istirahat kurang dari 8 jam."
+                              }
+                              className="inline-flex items-center gap-1 rounded-full bg-status-overdue-soft px-2 py-0.5 text-[10px] font-semibold text-status-overdue tabular-nums"
+                            >
+                              <Zap className="h-3 w-3" />
+                              Fatigue · {f.work_hours_24h.toFixed(1)}j/24j
+                            </span>
+                          );
+                        })()}
+                      </div>
                       <p className="line-clamp-2 text-muted-foreground">
                         {detail}
                       </p>
@@ -1802,71 +1843,89 @@ function DriverScheduleContent() {
         footer={
           detailItem && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              {detailItem.kind === "assignment" &&
-              canAssignDriver &&
-              (detailItem.status === "SCHEDULED" ||
-                detailItem.status === "IN_PROGRESS") ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  {detailItem.status === "SCHEDULED" && (
+              <div className="flex flex-wrap items-center gap-2">
+                {detailItem.kind === "assignment" &&
+                canAssignDriver &&
+                (detailItem.status === "SCHEDULED" ||
+                  detailItem.status === "IN_PROGRESS") ? (
+                  <>
+                    {detailItem.status === "SCHEDULED" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={acting}
+                        onClick={async () => {
+                          const raw = detailItem.raw;
+                          setDetailItem(null);
+                          await handleQuickStatus(raw, "IN_PROGRESS");
+                        }}
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Mulai Tugas
+                      </Button>
+                    )}
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant="outline-teal"
                       disabled={acting}
                       onClick={async () => {
                         const raw = detailItem.raw;
                         setDetailItem(null);
-                        await handleQuickStatus(raw, "IN_PROGRESS");
+                        await handleQuickStatus(raw, "COMPLETED");
                       }}
                     >
-                      <Play className="h-3.5 w-3.5" />
-                      Mulai Tugas
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Selesaikan
                     </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline-teal"
-                    disabled={acting}
-                    onClick={async () => {
-                      const raw = detailItem.raw;
-                      setDetailItem(null);
-                      await handleQuickStatus(raw, "COMPLETED");
-                    }}
+                    <Button
+                      size="sm"
+                      variant="decline"
+                      disabled={acting}
+                      onClick={() => {
+                        const raw = detailItem.raw;
+                        setDetailItem(null);
+                        setCancelReason("");
+                        setCancelTarget(raw);
+                      }}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Batalkan
+                    </Button>
+                  </>
+                ) : detailItem.kind === "booking" && !isDriverOnly ? (
+                  <Link
+                    href="/board"
+                    className={buttonVariants({ variant: "outline-teal", size: "sm" })}
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Selesaikan
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="decline"
-                    disabled={acting}
-                    onClick={() => {
-                      const raw = detailItem.raw;
-                      setDetailItem(null);
-                      setCancelReason("");
-                      setCancelTarget(raw);
-                    }}
+                    Kelola di Pool Board
+                  </Link>
+                ) : detailItem.kind === "booking" && isDriverOnly ? (
+                  <Link
+                    href={`/bookings/${detailItem.id}/print`}
+                    className={buttonVariants({ variant: "outline-teal", size: "sm" })}
                   >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Batalkan
-                  </Button>
-                </div>
-              ) : detailItem.kind === "booking" && !isDriverOnly ? (
-                <Link
-                  href="/board"
-                  className={buttonVariants({ variant: "outline-teal", size: "sm" })}
+                    Surat Jalan
+                  </Link>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const nextTarget = {
+                      kind:
+                        detailItem.kind === "assignment"
+                          ? ("DRIVER_ASSIGNMENT" as const)
+                          : ("POOL_BOOKING" as const),
+                      id: detailItem.id,
+                    };
+                    setDetailItem(null);
+                    setDossierTarget(nextTarget);
+                  }}
                 >
-                  Kelola di Pool Board
-                </Link>
-              ) : detailItem.kind === "booking" && isDriverOnly ? (
-                <Link
-                  href={`/bookings/${detailItem.id}/print`}
-                  className={buttonVariants({ variant: "outline-teal", size: "sm" })}
-                >
-                  Surat Jalan
-                </Link>
-              ) : (
-                <span />
-              )}
+                  <Camera className="h-3.5 w-3.5" />
+                  Laporan Pre/Post-Flight
+                </Button>
+              </div>
               <Button
                 variant="outline"
                 size="sm"
@@ -1888,6 +1947,31 @@ function DriverScheduleContent() {
               </span>
               <StatusBadge status={detailItem.status} />
             </div>
+            {(() => {
+              const drvId =
+                detailItem.kind === "assignment"
+                  ? detailItem.raw.driver_id
+                  : detailItem.raw.internal_driver_id;
+              const f = drvId ? fatigueMap.get(drvId) : undefined;
+              if (!f?.fatigue_warning) return null;
+              return (
+                <div className="flex items-start gap-2 rounded-lg border border-status-overdue/30 bg-status-overdue-soft px-3 py-2 text-[11px] text-status-overdue">
+                  <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="font-bold tabular-nums">
+                      Peringatan Kelelahan Supir (Fatigue Guard) ·{" "}
+                      {f.work_hours_24h.toFixed(1)} jam / 24 jam
+                      {f.rest_hours_since_last != null
+                        ? ` · Istirahat ${f.rest_hours_since_last.toFixed(1)} jam`
+                        : ""}
+                    </p>
+                    {f.fatigue_reason && (
+                      <p className="mt-0.5 font-medium">{f.fatigue_reason}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             {detailItem.raw.driver_ack_status === "CONFIRMED" &&
               (detailItem.status === "SCHEDULED" ||
                 detailItem.status === "APPROVED") && (
@@ -2069,6 +2153,13 @@ function DriverScheduleContent() {
         defaultStartTime={bookingDialogDefaults?.start}
         defaultEndTime={bookingDialogDefaults?.end}
         onSuccess={loadData}
+      />
+
+      <TripFlightDossierDrawer
+        open={Boolean(dossierTarget)}
+        onClose={() => setDossierTarget(null)}
+        taskKind={dossierTarget?.kind ?? null}
+        taskId={dossierTarget?.id ?? null}
       />
 
       <ConfirmDialog

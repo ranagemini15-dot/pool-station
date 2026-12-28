@@ -764,6 +764,12 @@ class PoolStationApi {
     Map<String, bool>? documentChecklist,
     List<String>? photoUrls,
     bool? readyConfirmed,
+    int? preflightDurationSec,
+    bool? preflightDeclaration,
+    List<String>? acknowledgedOpenIssueIds,
+    String? driverClearanceStatus,
+    List<DamagePinModel>? preflightDamagePins,
+    List<DamagePinModel>? postflightDamagePins,
   }) async {
     try {
       final res = await _dio.patch<dynamic>(
@@ -780,6 +786,23 @@ class PoolStationApi {
           if (photoUrls != null && photoUrls.isNotEmpty)
             'photo_urls': photoUrls,
           if (readyConfirmed != null) 'ready_confirmed': readyConfirmed,
+          if (preflightDurationSec != null)
+            'preflight_duration_sec': preflightDurationSec,
+          if (preflightDeclaration != null)
+            'preflight_declaration': preflightDeclaration,
+          if (acknowledgedOpenIssueIds != null &&
+              acknowledgedOpenIssueIds.isNotEmpty)
+            'acknowledged_open_issue_ids': acknowledgedOpenIssueIds,
+          if (driverClearanceStatus != null &&
+              driverClearanceStatus.trim().isNotEmpty)
+            'driver_clearance_status':
+                driverClearanceStatus.trim().toUpperCase(),
+          if (preflightDamagePins != null)
+            'preflight_damage_pins':
+                preflightDamagePins.map((p) => p.toJson()).toList(),
+          if (postflightDamagePins != null)
+            'postflight_damage_pins':
+                postflightDamagePins.map((p) => p.toJson()).toList(),
         },
       );
       return DriverAssignmentModel.fromJson(_dataMap(res.data));
@@ -900,6 +923,35 @@ class PoolStationApi {
     }
   }
 
+  Future<PreflightContextModel> getPreflightContext({
+    required String kind, // 'pool' | 'assignment'
+    required String taskId,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/sop/preflight-context',
+        queryParameters: {'kind': kind, 'id': taskId},
+      );
+      return PreflightContextModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> driverVerifyIssue({
+    required String issueId,
+    String note = '',
+  }) async {
+    try {
+      await _dio.post<dynamic>(
+        '/issues/$issueId/driver-verify',
+        data: <String, dynamic>{'note': note.trim()},
+      );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
   Future<SopWorkflowModel> submitSopPreCheckout({
     required String bookingId,
     required int odometerKm,
@@ -909,6 +961,10 @@ class PoolStationApi {
     Map<String, bool>? documentChecklist,
     String notes = '',
     bool readyConfirmed = true,
+    int? preflightDurationSec,
+    bool? preflightDeclaration,
+    List<String>? acknowledgedOpenIssueIds,
+    List<DamagePinModel>? preflightDamagePins,
     required List<String> photoUrls,
     String channel = 'DRIVER_APP',
     String? idempotencyKey,
@@ -925,6 +981,16 @@ class PoolStationApi {
             'document_checklist': documentChecklist,
           if (notes.trim().isNotEmpty) 'notes': notes.trim(),
           'ready_confirmed': readyConfirmed,
+          if (preflightDurationSec != null)
+            'preflight_duration_sec': preflightDurationSec,
+          if (preflightDeclaration != null)
+            'preflight_declaration': preflightDeclaration,
+          if (acknowledgedOpenIssueIds != null &&
+              acknowledgedOpenIssueIds.isNotEmpty)
+            'acknowledged_open_issue_ids': acknowledgedOpenIssueIds,
+          if (preflightDamagePins != null)
+            'preflight_damage_pins':
+                preflightDamagePins.map((p) => p.toJson()).toList(),
           'photo_urls': photoUrls,
           'channel': channel,
         },
@@ -983,6 +1049,8 @@ class PoolStationApi {
     required double etollBalance,
     required List<String> photoUrls,
     String notes = '',
+    String? driverClearanceStatus,
+    List<DamagePinModel>? postflightDamagePins,
     String? idempotencyKey,
   }) async {
     try {
@@ -994,6 +1062,13 @@ class PoolStationApi {
           'etoll_balance': etollBalance,
           'photo_urls': photoUrls,
           if (notes.trim().isNotEmpty) 'notes': notes.trim(),
+          if (driverClearanceStatus != null &&
+              driverClearanceStatus.trim().isNotEmpty)
+            'driver_clearance_status':
+                driverClearanceStatus.trim().toUpperCase(),
+          if (postflightDamagePins != null)
+            'postflight_damage_pins':
+                postflightDamagePins.map((p) => p.toJson()).toList(),
         },
         options: idempotencyKey != null && idempotencyKey.isNotEmpty
             ? Options(headers: {'Idempotency-Key': idempotencyKey})
@@ -1035,6 +1110,9 @@ class PoolStationApi {
     double? longitude,
     double? speedKmh,
     double? heading,
+    int? batteryLevel,
+    bool? isCharging,
+    bool? isMockLocation,
     List<SopTelemetryPoint> points = const [],
   }) async {
     try {
@@ -1047,6 +1125,9 @@ class PoolStationApi {
           if (longitude != null) 'longitude': longitude,
           if (speedKmh != null) 'speed_kmh': speedKmh,
           if (heading != null) 'heading': heading,
+          if (batteryLevel != null) 'battery_level': batteryLevel,
+          if (isCharging != null) 'is_charging': isCharging,
+          if (isMockLocation != null) 'is_mock_location': isMockLocation,
           if (points.isNotEmpty)
             'points': points.map((p) => p.toJson()).toList(),
         },

@@ -8,7 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 const String _kDbName = 'pool_station_offline.db';
-const int _kDbVersion = 1;
+const int _kDbVersion = 2;
 const Uuid _kUuid = Uuid();
 
 /// Item pada tabel `offline_sync_queue`.
@@ -141,6 +141,9 @@ class OfflineGpsRow {
     required this.lon,
     this.speed,
     this.accuracy,
+    this.batteryLevel,
+    this.isCharging,
+    this.isMockLocation,
     required this.eventType,
     required this.recordedAt,
     required this.synced,
@@ -152,6 +155,9 @@ class OfflineGpsRow {
   final double lon;
   final double? speed;
   final double? accuracy;
+  final int? batteryLevel;
+  final bool? isCharging;
+  final bool? isMockLocation;
 
   /// PING | GPS_DISABLED | PERMISSION_REVOKED
   final String eventType;
@@ -159,6 +165,13 @@ class OfflineGpsRow {
   final int synced;
 
   factory OfflineGpsRow.fromMap(Map<String, Object?> m) {
+    bool? optBool(Object? v) {
+      if (v == null) return null;
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      return v.toString() == '1' || v.toString().toLowerCase() == 'true';
+    }
+
     return OfflineGpsRow(
       id: (m['id'] as int?) ?? 0,
       bookingId: (m['booking_id'] ?? '').toString(),
@@ -166,6 +179,9 @@ class OfflineGpsRow {
       lon: ((m['lon'] as num?) ?? 0).toDouble(),
       speed: (m['speed'] as num?)?.toDouble(),
       accuracy: (m['accuracy'] as num?)?.toDouble(),
+      batteryLevel: (m['battery_level'] as num?)?.toInt(),
+      isCharging: optBool(m['is_charging']),
+      isMockLocation: optBool(m['is_mock_location']),
       eventType: (m['event_type'] ?? 'PING').toString(),
       recordedAt: (m['recorded_at'] ?? '').toString(),
       synced: (m['synced'] as int?) ?? 0,
@@ -199,8 +215,42 @@ class OfflineDb {
       dbPath,
       version: _kDbVersion,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _db!;
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      final cols = await db.rawQuery('PRAGMA table_info(offline_gps_buffer)');
+      final existing =
+          cols.map((r) => (r['name'] ?? '').toString()).toSet();
+      if (!existing.contains('battery_level')) {
+        await db.execute(
+          'ALTER TABLE offline_gps_buffer ADD COLUMN battery_level INTEGER',
+        );
+      }
+      if (!existing.contains('is_charging')) {
+        await db.execute(
+          'ALTER TABLE offline_gps_buffer ADD COLUMN is_charging INTEGER',
+        );
+      }
+      if (!existing.contains('is_mock_location')) {
+        await db.execute(
+          'ALTER TABLE offline_gps_buffer ADD COLUMN is_mock_location INTEGER',
+        );
+      }
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS offline_form_drafts (
+          draft_key TEXT PRIMARY KEY,
+          task_kind TEXT NOT NULL,
+          task_id TEXT NOT NULL,
+          phase TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      ''');
+    }
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -248,6 +298,9 @@ class OfflineDb {
         lon REAL NOT NULL,
         speed REAL,
         accuracy REAL,
+        battery_level INTEGER,
+        is_charging INTEGER,
+        is_mock_location INTEGER,
         event_type TEXT NOT NULL DEFAULT 'PING',
         recorded_at TEXT NOT NULL,
         synced INTEGER NOT NULL DEFAULT 0
@@ -262,6 +315,17 @@ class OfflineDb {
         vehicle_category TEXT PRIMARY KEY,
         templates_json TEXT NOT NULL,
         cached_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS offline_form_drafts (
+        draft_key TEXT PRIMARY KEY,
+        task_kind TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       )
     ''');
   }
@@ -301,6 +365,41 @@ class OfflineDb {
     final bytes = base64Decode(b64);
     final ext = trimmed.contains('image/png') ? 'png' : 'jpg';
     return persistMediaBytesToAppDocs(bytes, ext: ext, prefix: prefix);
+  }
+
+  static Future<String?> persistDataUrlToAppDocsDeterministic(
+    String dataUrl, {
+    required String filename,
+  }) async {
+    final trimmed = dataUrl.trim();
+    if (trimmed.isEmpty || !trimmed.startsWith('data:')) return null;
+    final commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 0) return null;
+    final b64 = trimmed.substring(commaIdx + 1);
+    final bytes = base64Decode(b64);
+    final baseDir = await getApplicationDocumentsDirectory();
+    final draftDir = Directory(p.join(baseDir.path, 'offline_drafts'));
+    if (!await draftDir.exists()) {
+      await draftDir.create(recursive: true);
+    }
+    final safeName = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final file = File(p.join(draftDir.path, safeName));
+    await file.writeAsBytes(bytes, flush: true);
+    return file.path;
+  }
+
+  static Future<String?> readLocalFileAsDataUrl(String path) async {
+    if (path.trim().isEmpty) return null;
+    try {
+      final f = File(path);
+      if (!await f.exists()) return null;
+      final bytes = await f.readAsBytes();
+      final lower = path.toLowerCase();
+      final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      return 'data:$mime;base64,${base64Encode(bytes)}';
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<void> deleteLocalMediaFile(String path) async {
@@ -505,6 +604,9 @@ class OfflineDb {
     required double lon,
     double? speed,
     double? accuracy,
+    int? batteryLevel,
+    bool? isCharging,
+    bool? isMockLocation,
     String eventType = 'PING',
     required DateTime recordedAt,
   }) async {
@@ -515,6 +617,10 @@ class OfflineDb {
       'lon': lon,
       'speed': speed,
       'accuracy': accuracy,
+      'battery_level': batteryLevel,
+      'is_charging': isCharging == null ? null : (isCharging ? 1 : 0),
+      'is_mock_location':
+          isMockLocation == null ? null : (isMockLocation ? 1 : 0),
       'event_type': eventType,
       'recorded_at': recordedAt.toUtc().toIso8601String(),
       'synced': 0,
@@ -619,5 +725,63 @@ class OfflineDb {
       }
     } catch (_) {}
     return const [];
+  }
+
+  // --------------------------------------------------------------------------
+  // offline_form_drafts (auto-save Pre/Post-Flight tahan HP mati baterai)
+  // --------------------------------------------------------------------------
+
+  Future<void> saveFormDraft({
+    required String draftKey,
+    required String taskKind,
+    required String taskId,
+    required String phase,
+    required Map<String, dynamic> payload,
+  }) async {
+    final db = await database;
+    await db.insert(
+      'offline_form_drafts',
+      {
+        'draft_key': draftKey,
+        'task_kind': taskKind,
+        'task_id': taskId,
+        'phase': phase,
+        'payload_json': jsonEncode(payload),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<Map<String, dynamic>?> loadFormDraft(String draftKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'offline_form_drafts',
+      where: 'draft_key = ?',
+      whereArgs: [draftKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final raw = jsonDecode((rows.first['payload_json'] ?? '{}').toString());
+      if (raw is Map<String, dynamic>) return Map<String, dynamic>.from(raw);
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> deleteFormDraft(
+    String draftKey, {
+    List<String> localPhotoPaths = const [],
+  }) async {
+    for (final path in localPhotoPaths) {
+      await deleteLocalMediaFile(path);
+    }
+    final db = await database;
+    await db.delete(
+      'offline_form_drafts',
+      where: 'draft_key = ?',
+      whereArgs: [draftKey],
+    );
   }
 }

@@ -36,3 +36,26 @@ func TestMediaProxySignAndVerify(t *testing.T) {
 		t.Fatalf("expected external URL to remain unchanged")
 	}
 }
+
+func TestValidateNoLocalDeviceMediaPath(t *testing.T) {
+	bad := [][]string{
+		{"file:///data/user/0/app/cache/photo.jpg"},
+		{"content://media/external/images/media/42"},
+		{"/data/user/0/com.sygmacorp/files/a.jpg"},
+		{"/storage/emulated/0/DCIM/Camera/IMG_1.jpg"},
+	}
+	for _, urls := range bad {
+		if err := ValidateNoLocalDeviceMediaPath(urls); err == nil {
+			t.Fatalf("expected local path %v to be rejected", urls)
+		}
+	}
+	good := []string{
+		"/pool/report/image/11111111-1111-1111-1111-111111111111/trips/DRV-1/inspections/202612/a.jpg",
+		"https://s3.rananugraha.site/pool-station-media/a.jpg",
+		"data:image/jpeg;base64,/9j/4AAQ",
+		"",
+	}
+	if err := ValidateNoLocalDeviceMediaPath(good); err != nil {
+		t.Fatalf("expected valid paths to pass, got %v", err)
+	}
+}

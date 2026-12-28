@@ -46,31 +46,39 @@ type TelemetryLocation struct {
 
 // TelemetryIngestRequest matches docs/openapi.yaml TelemetryIngestRequest.
 type TelemetryIngestRequest struct {
-	VehicleID  uuid.UUID  `json:"vehicle_id"`
-	BookingID  *uuid.UUID `json:"booking_id,omitempty"`
-	Source     string     `json:"source"`
-	Latitude   float64    `json:"latitude"`
-	Longitude  float64    `json:"longitude"`
-	SpeedKMH   *float64   `json:"speed_kmh,omitempty"`
-	Heading    *float64   `json:"heading,omitempty"`
-	AccuracyM  *float64   `json:"accuracy_m,omitempty"`
-	IgnitionOn *bool      `json:"ignition_on,omitempty"`
-	OdometerKM *int       `json:"odometer_km,omitempty"`
-	RecordedAt time.Time  `json:"recorded_at"`
+	VehicleID          uuid.UUID  `json:"vehicle_id"`
+	BookingID          *uuid.UUID `json:"booking_id,omitempty"`
+	DriverAssignmentID *uuid.UUID `json:"driver_assignment_id,omitempty"`
+	Source             string     `json:"source"`
+	Latitude           float64    `json:"latitude"`
+	Longitude          float64    `json:"longitude"`
+	SpeedKMH           *float64   `json:"speed_kmh,omitempty"`
+	Heading            *float64   `json:"heading,omitempty"`
+	AccuracyM          *float64   `json:"accuracy_m,omitempty"`
+	IgnitionOn         *bool      `json:"ignition_on,omitempty"`
+	OdometerKM         *int       `json:"odometer_km,omitempty"`
+	BatteryLevel       *int       `json:"battery_level,omitempty"`
+	IsCharging         *bool      `json:"is_charging,omitempty"`
+	IsMockLocation     *bool      `json:"is_mock_location,omitempty"`
+	RecordedAt         time.Time  `json:"recorded_at"`
 }
 
 // TelemetryBatchPoint represents a single point inside a batch ingest payload from offline mobile sync.
 type TelemetryBatchPoint struct {
-	BookingID  *uuid.UUID `json:"booking_id,omitempty"`
-	VehicleID  *uuid.UUID `json:"vehicle_id,omitempty"`
-	Source     string     `json:"source,omitempty"`
-	Latitude   float64    `json:"latitude"`
-	Longitude  float64    `json:"longitude"`
-	SpeedKMH   *float64   `json:"speed_kmh,omitempty"`
-	Heading    *float64   `json:"heading,omitempty"`
-	AccuracyM  *float64   `json:"accuracy_m,omitempty"`
-	EventType  string     `json:"event_type,omitempty"`
-	RecordedAt time.Time  `json:"recorded_at"`
+	BookingID          *uuid.UUID `json:"booking_id,omitempty"`
+	DriverAssignmentID *uuid.UUID `json:"driver_assignment_id,omitempty"`
+	VehicleID          *uuid.UUID `json:"vehicle_id,omitempty"`
+	Source             string     `json:"source,omitempty"`
+	Latitude           float64    `json:"latitude"`
+	Longitude          float64    `json:"longitude"`
+	SpeedKMH           *float64   `json:"speed_kmh,omitempty"`
+	Heading            *float64   `json:"heading,omitempty"`
+	AccuracyM          *float64   `json:"accuracy_m,omitempty"`
+	BatteryLevel       *int       `json:"battery_level,omitempty"`
+	IsCharging         *bool      `json:"is_charging,omitempty"`
+	IsMockLocation     *bool      `json:"is_mock_location,omitempty"`
+	EventType          string     `json:"event_type,omitempty"`
+	RecordedAt         time.Time  `json:"recorded_at"`
 }
 
 // TelemetryBatchIngestRequest supports batch backfill from SQLite offline_gps_buffer.

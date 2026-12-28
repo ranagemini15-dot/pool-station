@@ -72,14 +72,21 @@ type CreateDriverAssignmentRequest struct {
 
 // UpdateDriverAssignmentStatusRequest is the payload for PATCH /api/v1/driver-assignments/{id}/status.
 type UpdateDriverAssignmentStatusRequest struct {
-	Status            string          `json:"status"`
-	Reason            string          `json:"reason,omitempty"`
-	OdometerKM        *int            `json:"odometer_km,omitempty"`
-	FuelLevelPct      *int            `json:"fuel_level_pct,omitempty"`
-	Notes             string          `json:"notes,omitempty"`
-	DocumentChecklist map[string]bool `json:"document_checklist,omitempty"`
-	PhotoURLs         []string        `json:"photo_urls,omitempty"`
-	ReadyConfirmed    *bool           `json:"ready_confirmed,omitempty"`
+	Status                   string            `json:"status"`
+	Reason                   string            `json:"reason,omitempty"`
+	OdometerKM               *int              `json:"odometer_km,omitempty"`
+	FuelLevelPct             *int              `json:"fuel_level_pct,omitempty"`
+	Notes                    string            `json:"notes,omitempty"`
+	DocumentChecklist        map[string]bool   `json:"document_checklist,omitempty"`
+	PhotoURLs                []string          `json:"photo_urls,omitempty"`
+	ReadyConfirmed           *bool             `json:"ready_confirmed,omitempty"`
+	PreflightDurationSec     *int              `json:"preflight_duration_sec,omitempty"`
+	PreflightDeclaration     *bool             `json:"preflight_declaration,omitempty"`
+	AcknowledgedOpenIssueIDs []string          `json:"acknowledged_open_issue_ids,omitempty"`
+	DriverClearanceStatus    string            `json:"driver_clearance_status,omitempty"`
+	PreflightDamagePins      []json.RawMessage `json:"preflight_damage_pins,omitempty"`
+	PostflightDamagePins     []json.RawMessage `json:"postflight_damage_pins,omitempty"`
+	OdometerOverrideReason   string            `json:"odometer_override_reason,omitempty"`
 }
 
 // RescheduleDriverAssignmentRequest is the payload for PATCH /api/v1/driver-assignments/{id}/reschedule.
@@ -366,12 +373,17 @@ func (r *Repository) CreateDriverAssignment(
 
 // AssignmentInspectionPayload holds optional Pre-Flight / Post-Flight inspection columns persisted on bkg_driver_assignments.
 type AssignmentInspectionPayload struct {
-	OdometerKM     *int
-	FuelLevelPct   *int
-	ChecklistJSON  string
-	PhotoURLsJSON  string
-	Notes          *string
-	ReadyConfirmed bool
+	OdometerKM               *int
+	FuelLevelPct             *int
+	ChecklistJSON            string
+	PhotoURLsJSON            string
+	Notes                    *string
+	ReadyConfirmed           bool
+	PreflightDurationSec     *int
+	PreflightDeclaration     bool
+	AcknowledgedIssueIDsJSON string
+	DriverClearanceStatus    *string
+	DamagePinsJSON           string
 }
 
 // UpdateDriverAssignmentStatus updates the status (and optional cancel reason / inspection dossier) of a driver assignment.
@@ -385,19 +397,31 @@ func (r *Repository) UpdateDriverAssignmentStatus(
 ) (*DriverAssignment, error) {
 	switch status {
 	case "IN_PROGRESS":
-		var odo, fuel *int
+		var (
+			odo, fuel, preDur *int
+			notes             *string
+			ready, preDecl    bool
+		)
 		chkJSON := "{}"
 		photoJSON := "[]"
-		var notes *string
-		ready := false
+		ackJSON := "[]"
+		pinsJSON := "[]"
 		if insp != nil {
 			odo = insp.OdometerKM
 			fuel = insp.FuelLevelPct
+			preDur = insp.PreflightDurationSec
+			preDecl = insp.PreflightDeclaration
 			if strings.TrimSpace(insp.ChecklistJSON) != "" {
 				chkJSON = insp.ChecklistJSON
 			}
 			if strings.TrimSpace(insp.PhotoURLsJSON) != "" {
 				photoJSON = insp.PhotoURLsJSON
+			}
+			if strings.TrimSpace(insp.AcknowledgedIssueIDsJSON) != "" {
+				ackJSON = insp.AcknowledgedIssueIDsJSON
+			}
+			if strings.TrimSpace(insp.DamagePinsJSON) != "" {
+				pinsJSON = insp.DamagePinsJSON
 			}
 			notes = insp.Notes
 			ready = insp.ReadyConfirmed
@@ -414,22 +438,35 @@ func (r *Repository) UpdateDriverAssignmentStatus(
 				start_photo_urls = CASE WHEN jsonb_array_length($6::jsonb) > 0 THEN $6::jsonb ELSE start_photo_urls END,
 				start_notes = COALESCE(NULLIF($7, ''), start_notes),
 				start_ready_confirmed = start_ready_confirmed OR $8,
+				preflight_duration_sec = COALESCE($9, preflight_duration_sec),
+				preflight_declaration = preflight_declaration OR $10,
+				preflight_declared_at = CASE WHEN $10 THEN COALESCE(preflight_declared_at, NOW()) ELSE preflight_declared_at END,
+				acknowledged_open_issue_ids = CASE WHEN jsonb_array_length($11::jsonb) > 0 THEN $11::jsonb ELSE acknowledged_open_issue_ids END,
+				preflight_damage_pins = CASE WHEN jsonb_array_length($12::jsonb) > 0 THEN $12::jsonb ELSE preflight_damage_pins END,
 				updated_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 		`
-		if _, err := tx.Exec(ctx, startQuery, tenantID, id, odo, fuel, chkJSON, photoJSON, notes, ready); err != nil {
+		if _, err := tx.Exec(ctx, startQuery, tenantID, id, odo, fuel, chkJSON, photoJSON, notes, ready, preDur, preDecl, ackJSON, pinsJSON); err != nil {
 			return nil, err
 		}
 	case "COMPLETED":
-		var odo, fuel *int
+		var (
+			odo, fuel *int
+			notes     *string
+			clearance *string
+			ready     bool
+		)
 		photoJSON := "[]"
-		var notes *string
-		ready := false
+		pinsJSON := "[]"
 		if insp != nil {
 			odo = insp.OdometerKM
 			fuel = insp.FuelLevelPct
+			clearance = insp.DriverClearanceStatus
 			if strings.TrimSpace(insp.PhotoURLsJSON) != "" {
 				photoJSON = insp.PhotoURLsJSON
+			}
+			if strings.TrimSpace(insp.DamagePinsJSON) != "" {
+				pinsJSON = insp.DamagePinsJSON
 			}
 			notes = insp.Notes
 			ready = insp.ReadyConfirmed
@@ -444,10 +481,12 @@ func (r *Repository) UpdateDriverAssignmentStatus(
 				end_photo_urls = CASE WHEN jsonb_array_length($5::jsonb) > 0 THEN $5::jsonb ELSE end_photo_urls END,
 				end_notes = COALESCE(NULLIF($6, ''), end_notes),
 				end_ready_confirmed = end_ready_confirmed OR $7,
+				driver_clearance_status = COALESCE($8, driver_clearance_status),
+				postflight_damage_pins = CASE WHEN jsonb_array_length($9::jsonb) > 0 THEN $9::jsonb ELSE postflight_damage_pins END,
 				updated_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 		`
-		if _, err := tx.Exec(ctx, endQuery, tenantID, id, odo, fuel, photoJSON, notes, ready); err != nil {
+		if _, err := tx.Exec(ctx, endQuery, tenantID, id, odo, fuel, photoJSON, notes, ready, clearance, pinsJSON); err != nil {
 			return nil, err
 		}
 	default:
@@ -817,13 +856,59 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			}
 		}
 
+		if err := pkg.ValidateNoLocalDeviceMediaPath(req.PhotoURLs); err != nil {
+			return err
+		}
 		cleanPhotos := make([]string, 0, len(req.PhotoURLs))
 		for _, u := range req.PhotoURLs {
 			if s := pkg.StripMediaSignature(strings.TrimSpace(u)); s != "" {
 				cleanPhotos = append(cleanPhotos, s)
 			}
 		}
+		// Validate & strip signatures on damage pin photos too.
+		sanitizePins := func(rawPins []json.RawMessage) (string, error) {
+			if len(rawPins) == 0 {
+				return "[]", nil
+			}
+			out := make([]map[string]any, 0, len(rawPins))
+			urls := make([]string, 0, len(rawPins))
+			for _, rp := range rawPins {
+				var m map[string]any
+				if json.Unmarshal(rp, &m) != nil || m == nil {
+					continue
+				}
+				if pu, ok := m["photo_url"].(string); ok && strings.TrimSpace(pu) != "" {
+					urls = append(urls, pu)
+					m["photo_url"] = pkg.StripMediaSignature(strings.TrimSpace(pu))
+				}
+				out = append(out, m)
+			}
+			if err := pkg.ValidateNoLocalDeviceMediaPath(urls); err != nil {
+				return "", err
+			}
+			b, _ := json.Marshal(out)
+			return string(b), nil
+		}
+		prePinsJSON, err := sanitizePins(req.PreflightDamagePins)
+		if err != nil {
+			return err
+		}
+		postPinsJSON, err := sanitizePins(req.PostflightDamagePins)
+		if err != nil {
+			return err
+		}
 		trimmedNotes := strings.TrimSpace(req.Notes)
+		clearance := strings.ToUpper(strings.TrimSpace(req.DriverClearanceStatus))
+		if nextStatus == "COMPLETED" {
+			if clearance == "" {
+				clearance = "GO"
+			}
+			switch clearance {
+			case "GO", "GO_WITH_DEFECT", "NO_GO":
+			default:
+				return pkg.NewAppError(http.StatusUnprocessableEntity, "INVALID_CLEARANCE_STATUS", "driver_clearance_status harus GO, GO_WITH_DEFECT, atau NO_GO.")
+			}
+		}
 
 		if !isAdmin && (nextStatus == "IN_PROGRESS" || nextStatus == "COMPLETED") {
 			if req.OdometerKM == nil || *req.OdometerKM <= 0 {
@@ -858,6 +943,13 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 					}
 				}
 			}
+			if nextStatus == "IN_PROGRESS" && req.PreflightDeclaration != nil && !*req.PreflightDeclaration {
+				return pkg.NewAppError(
+					http.StatusUnprocessableEntity,
+					"PREFLIGHT_DECLARATION_REQUIRED",
+					"Pernyataan kelayakan jalan Pre-Flight wajib disetujui sebelum memulai tugas.",
+				)
+			}
 			if req.ReadyConfirmed != nil && !*req.ReadyConfirmed {
 				return pkg.NewAppError(
 					http.StatusUnprocessableEntity,
@@ -885,18 +977,42 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 					photoJSON = string(raw)
 				}
 			}
+			ackJSON := "[]"
+			if len(req.AcknowledgedOpenIssueIDs) > 0 {
+				if raw, mErr := json.Marshal(req.AcknowledgedOpenIssueIDs); mErr == nil {
+					ackJSON = string(raw)
+				}
+			}
 			var notesPtr *string
 			if trimmedNotes != "" {
 				n := trimmedNotes
 				notesPtr = &n
 			}
+			preDecl := false
+			if req.PreflightDeclaration != nil {
+				preDecl = *req.PreflightDeclaration
+			} else if req.ReadyConfirmed == nil || *req.ReadyConfirmed {
+				preDecl = true
+			}
+			var clearancePtr *string
+			pinsJSON := prePinsJSON
+			if nextStatus == "COMPLETED" {
+				c := clearance
+				clearancePtr = &c
+				pinsJSON = postPinsJSON
+			}
 			inspPayload = &AssignmentInspectionPayload{
-				OdometerKM:     req.OdometerKM,
-				FuelLevelPct:   req.FuelLevelPct,
-				ChecklistJSON:  chkJSON,
-				PhotoURLsJSON:  photoJSON,
-				Notes:          notesPtr,
-				ReadyConfirmed: req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+				OdometerKM:               req.OdometerKM,
+				FuelLevelPct:             req.FuelLevelPct,
+				ChecklistJSON:            chkJSON,
+				PhotoURLsJSON:            photoJSON,
+				Notes:                    notesPtr,
+				ReadyConfirmed:           req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+				PreflightDurationSec:     req.PreflightDurationSec,
+				PreflightDeclaration:     preDecl,
+				AcknowledgedIssueIDsJSON: ackJSON,
+				DriverClearanceStatus:    clearancePtr,
+				DamagePinsJSON:           pinsJSON,
 			}
 		}
 		after, err := s.repo.UpdateDriverAssignmentStatus(ctx, tx, meta.TenantID, id, nextStatus, cancelReason, inspPayload)

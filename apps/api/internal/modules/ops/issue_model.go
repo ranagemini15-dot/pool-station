@@ -39,10 +39,18 @@ type Issue struct {
 	WorkOrderID      *uuid.UUID `json:"work_order_id,omitempty"`
 	ReportedBy       *uuid.UUID `json:"reported_by,omitempty"`
 	AssignedTo       *uuid.UUID `json:"assigned_to,omitempty"`
-	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
-	ResolutionNotes  *string    `json:"resolution_notes,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ResolvedAt             *time.Time `json:"resolved_at,omitempty"`
+	ResolutionNotes        *string    `json:"resolution_notes,omitempty"`
+	DriverVerifiedAt       *time.Time `json:"driver_verified_at,omitempty"`
+	DriverVerifiedBy       *uuid.UUID `json:"driver_verified_by,omitempty"`
+	DriverVerificationNote *string    `json:"driver_verification_note,omitempty"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+// DriverVerifyIssueRequest is the payload for POST /api/v1/issues/{id}/driver-verify.
+type DriverVerifyIssueRequest struct {
+	Note string `json:"note,omitempty"`
 }
 
 type IssueDetail struct {

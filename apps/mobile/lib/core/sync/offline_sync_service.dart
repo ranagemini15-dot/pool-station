@@ -445,6 +445,10 @@ class OfflineSyncNotifier extends Notifier<OfflineSyncState> {
               'longitude': r.lon,
               if (r.speed != null) 'speed_kmh': r.speed,
               if (r.accuracy != null) 'accuracy_m': r.accuracy,
+              if (r.batteryLevel != null) 'battery_level': r.batteryLevel,
+              if (r.isCharging != null) 'is_charging': r.isCharging,
+              if (r.isMockLocation != null)
+                'is_mock_location': r.isMockLocation,
               'event_type': r.eventType,
               'source': 'MOBILE_GPS',
               'recorded_at': r.recordedAt,

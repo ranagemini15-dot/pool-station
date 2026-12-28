@@ -187,6 +187,56 @@ type SOPWorkflowDetail struct {
 	PreCheckoutLockedReason  string          `json:"pre_checkout_locked_reason,omitempty"`
 	CanStartPostCheckin      bool            `json:"can_start_post_checkin"`
 	ChecklistItems           []ChecklistItem `json:"checklist_items,omitempty"`
+	DriverClearanceStatus    string          `json:"driver_clearance_status,omitempty"`
+	PreflightDurationSec     *int            `json:"preflight_duration_sec,omitempty"`
+	PreflightDeclaration     bool            `json:"preflight_declaration"`
+	PencilWhippingSuspected  bool            `json:"pencil_whipping_suspected"`
+	MELOutcome               *MELOutcome     `json:"mel_outcome,omitempty"`
+}
+
+// DamagePin represents a 2D car damage silhouette pin captured during Pre-Flight or Post-Flight.
+type DamagePin struct {
+	ID         string  `json:"id"`
+	View       string  `json:"view"` // TOP | FRONT | BACK | LEFT | RIGHT
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Note       string  `json:"note"`
+	PhotoURL   string  `json:"photo_url,omitempty"`
+	IsExisting bool    `json:"is_existing,omitempty"`
+	CreatedAt  string  `json:"created_at,omitempty"`
+}
+
+// ImpactedBookingSummary lists upcoming bookings on a vehicle locked by NO_GO MEL.
+type ImpactedBookingSummary struct {
+	ID            uuid.UUID `json:"id"`
+	BookingCode   string    `json:"booking_code"`
+	Status        string    `json:"status"`
+	RequesterName string    `json:"requester_name"`
+	Destination   string    `json:"destination"`
+	StartTime     time.Time `json:"start_time"`
+	EndTime       time.Time `json:"end_time"`
+}
+
+// VehicleWarrantyInfo summarizes an active warranty record from flt_warranties.
+type VehicleWarrantyInfo struct {
+	ID                uuid.UUID `json:"id"`
+	CoverageType      string    `json:"coverage_type"`
+	ComponentCategory string    `json:"component_category"`
+	PolicyNumber      string    `json:"policy_number,omitempty"`
+	ProviderName      string    `json:"provider_name"`
+	ValidFromDate     string    `json:"valid_from_date"`
+	ValidUntilDate    string    `json:"valid_until_date"`
+	ValidUntilKM      *int      `json:"valid_until_km,omitempty"`
+}
+
+// MELOutcome summarizes automated actions triggered by Post-Flight MEL clearance.
+type MELOutcome struct {
+	ClearanceStatus    string                   `json:"clearance_status"`
+	CreatedIssueID     *uuid.UUID               `json:"created_issue_id,omitempty"`
+	CreatedIssueNumber string                   `json:"created_issue_number,omitempty"`
+	VehicleLocked      bool                     `json:"vehicle_locked"`
+	ImpactedBookings   []ImpactedBookingSummary `json:"impacted_bookings"`
+	ActiveWarranties   []VehicleWarrantyInfo    `json:"active_warranties"`
 }
 
 type ChecklistItem struct {
@@ -196,17 +246,21 @@ type ChecklistItem struct {
 }
 
 type PreCheckoutRequest struct {
-	BookingCode       string          `json:"booking_code,omitempty"`
-	Identifier        string          `json:"identifier,omitempty"`
-	OdometerKM        int             `json:"odometer_km"`
-	FuelLevelPct      int             `json:"fuel_level_pct"`
-	EtollBalance      float64         `json:"etoll_balance"`
-	Checklist         map[string]bool `json:"checklist"`
-	DocumentChecklist map[string]bool `json:"document_checklist,omitempty"`
-	Notes             string          `json:"notes,omitempty"`
-	ReadyConfirmed    *bool           `json:"ready_confirmed,omitempty"`
-	PhotoURLs         []string        `json:"photo_urls"`
-	Channel           string          `json:"channel,omitempty"`
+	BookingCode              string          `json:"booking_code,omitempty"`
+	Identifier               string          `json:"identifier,omitempty"`
+	OdometerKM               int             `json:"odometer_km"`
+	FuelLevelPct             int             `json:"fuel_level_pct"`
+	EtollBalance             float64         `json:"etoll_balance"`
+	Checklist                map[string]bool `json:"checklist"`
+	DocumentChecklist        map[string]bool `json:"document_checklist,omitempty"`
+	Notes                    string          `json:"notes,omitempty"`
+	ReadyConfirmed           *bool           `json:"ready_confirmed,omitempty"`
+	PreflightDurationSec     *int            `json:"preflight_duration_sec,omitempty"`
+	PreflightDeclaration     *bool           `json:"preflight_declaration,omitempty"`
+	AcknowledgedOpenIssueIDs []string        `json:"acknowledged_open_issue_ids,omitempty"`
+	PreflightDamagePins      []DamagePin     `json:"preflight_damage_pins,omitempty"`
+	PhotoURLs                []string        `json:"photo_urls"`
+	Channel                  string          `json:"channel,omitempty"`
 }
 
 type GateConfirmCheckoutRequest struct {
@@ -221,13 +275,16 @@ type GateScanReturnRequest struct {
 }
 
 type PostCheckinRequest struct {
-	BookingCode  string   `json:"booking_code,omitempty"`
-	Identifier   string   `json:"identifier,omitempty"`
-	OdometerKM   int      `json:"odometer_km"`
-	FuelLevelPct int      `json:"fuel_level_pct"`
-	EtollBalance float64  `json:"etoll_balance"`
-	PhotoURLs    []string `json:"photo_urls"`
-	Notes        string   `json:"notes,omitempty"`
+	BookingCode            string      `json:"booking_code,omitempty"`
+	Identifier             string      `json:"identifier,omitempty"`
+	OdometerKM             int         `json:"odometer_km"`
+	FuelLevelPct           int         `json:"fuel_level_pct"`
+	EtollBalance           float64     `json:"etoll_balance"`
+	PhotoURLs              []string    `json:"photo_urls"`
+	Notes                  string      `json:"notes,omitempty"`
+	DriverClearanceStatus  string      `json:"driver_clearance_status,omitempty"` // GO | GO_WITH_DEFECT | NO_GO
+	PostflightDamagePins   []DamagePin `json:"postflight_damage_pins,omitempty"`
+	OdometerOverrideReason string      `json:"odometer_override_reason,omitempty"`
 }
 
 type ConfirmKeyReturnRequest struct {
@@ -238,21 +295,28 @@ type ConfirmKeyReturnRequest struct {
 }
 
 type TelemetryPoint struct {
-	Latitude   float64   `json:"latitude"`
-	Longitude  float64   `json:"longitude"`
-	SpeedKMH   float64   `json:"speed_kmh"`
-	Heading    float64   `json:"heading"`
-	RecordedAt time.Time `json:"recorded_at"`
+	Latitude       float64   `json:"latitude"`
+	Longitude      float64   `json:"longitude"`
+	SpeedKMH       float64   `json:"speed_kmh"`
+	Heading        float64   `json:"heading"`
+	BatteryLevel   *int      `json:"battery_level,omitempty"`
+	IsCharging     *bool     `json:"is_charging,omitempty"`
+	IsMockLocation *bool     `json:"is_mock_location,omitempty"`
+	RecordedAt     time.Time `json:"recorded_at"`
 }
 
 type TelemetryHeartbeatRequest struct {
-	BookingID string           `json:"booking_id"`
-	EventType string           `json:"event_type"` // PING | BACKFILL | GPS_DISABLED | PERMISSION_REVOKED
-	Latitude  float64          `json:"latitude,omitempty"`
-	Longitude float64          `json:"longitude,omitempty"`
-	SpeedKMH  float64          `json:"speed_kmh,omitempty"`
-	Heading   float64          `json:"heading,omitempty"`
-	Points    []TelemetryPoint `json:"points,omitempty"`
+	BookingID          string           `json:"booking_id"`
+	DriverAssignmentID string           `json:"driver_assignment_id,omitempty"`
+	EventType          string           `json:"event_type"` // PING | BACKFILL | GPS_DISABLED | PERMISSION_REVOKED
+	Latitude           float64          `json:"latitude,omitempty"`
+	Longitude          float64          `json:"longitude,omitempty"`
+	SpeedKMH           float64          `json:"speed_kmh,omitempty"`
+	Heading            float64          `json:"heading,omitempty"`
+	BatteryLevel       *int             `json:"battery_level,omitempty"`
+	IsCharging         *bool            `json:"is_charging,omitempty"`
+	IsMockLocation     *bool            `json:"is_mock_location,omitempty"`
+	Points             []TelemetryPoint `json:"points,omitempty"`
 }
 
 type ClarifyComplianceRequest struct {

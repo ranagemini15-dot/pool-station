@@ -401,6 +401,7 @@ func main() {
 			protected.With(appmw.RequirePermission("issue:manage")).Post("/issues/convert-to-work-order", opsHandler.ConvertIssuesToWorkOrder)
 			protected.With(appmw.RequireAnyPermission("issue:view", "issue:report", "issue:manage", "maintenance:view")).Get("/issues/{id}", opsHandler.GetIssueDetail)
 			protected.With(appmw.RequirePermission("issue:manage")).Patch("/issues/{id}", opsHandler.UpdateIssue)
+			protected.Post("/issues/{id}/driver-verify", opsHandler.DriverVerifyIssue)
 
 			// 9. ops: Inspection templates, Work orders + Items, Incidents & Traffic fines
 			protected.Get("/inspection-templates", opsHandler.ListInspectionTemplates)

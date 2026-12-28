@@ -15,7 +15,9 @@ const issueCols = `
 	id, tenant_id, issue_number, vehicle_id, booking_id, source, category,
 	title, description, dtc_code, priority, is_unsafe_to_drive, status,
 	odometer_km, photo_urls, work_order_id, reported_by, assigned_to,
-	resolved_at, resolution_notes, created_at, updated_at
+	resolved_at, resolution_notes,
+	driver_verified_at, driver_verified_by, driver_verification_note,
+	created_at, updated_at
 `
 
 func scanIssue(row pgx.Row) (*Issue, error) {
@@ -27,7 +29,9 @@ func scanIssue(row pgx.Row) (*Issue, error) {
 		&it.ID, &it.TenantID, &it.IssueNumber, &it.VehicleID, &it.BookingID, &it.Source, &it.Category,
 		&it.Title, &it.Description, &it.DTCCode, &it.Priority, &it.IsUnsafeToDrive, &it.Status,
 		&it.OdometerKM, &rawPhotos, &it.WorkOrderID, &it.ReportedBy, &it.AssignedTo,
-		&it.ResolvedAt, &it.ResolutionNotes, &it.CreatedAt, &it.UpdatedAt,
+		&it.ResolvedAt, &it.ResolutionNotes,
+		&it.DriverVerifiedAt, &it.DriverVerifiedBy, &it.DriverVerificationNote,
+		&it.CreatedAt, &it.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -159,6 +163,20 @@ func (r *Repository) UpdateIssue(ctx context.Context, tx pgx.Tx, it Issue) (*Iss
 		RETURNING %s
 	`, issueCols)
 	return scanIssue(tx.QueryRow(ctx, q, it.TenantID, it.ID, it.Priority, it.Status, it.IsUnsafeToDrive, it.AssignedTo, it.WorkOrderID, it.ResolutionNotes))
+}
+
+// DriverVerifyIssue stamps driver post-WO repair confirmation on an issue.
+func (r *Repository) DriverVerifyIssue(ctx context.Context, tx pgx.Tx, tenantID, id, verifierID uuid.UUID, note string) (*Issue, error) {
+	q := fmt.Sprintf(`
+		UPDATE ops_issues
+		SET driver_verified_at = NOW(),
+		    driver_verified_by = $3,
+		    driver_verification_note = NULLIF($4, ''),
+		    updated_at = NOW()
+		WHERE tenant_id = $1 AND id = $2
+		RETURNING %s
+	`, issueCols)
+	return scanIssue(tx.QueryRow(ctx, q, tenantID, id, verifierID, strings.TrimSpace(note)))
 }
 
 func (r *Repository) AttachIssuesToWorkOrder(ctx context.Context, tx pgx.Tx, tenantID, workOrderID uuid.UUID, issueIDs []uuid.UUID) ([]Issue, error) {

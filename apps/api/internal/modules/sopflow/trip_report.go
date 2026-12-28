@@ -16,6 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"pool-station/api/internal/pkg"
 )
 
 // TripFlightChecklistItem represents a single verified Pre-Flight / Post-Flight checklist item.
@@ -46,6 +48,7 @@ type TripFlightPhase struct {
 	VehicleChecklist  []TripFlightChecklistItem `json:"vehicle_checklist"`
 	Photos            []TripFlightPhoto         `json:"photos"`
 	PhotoCount        int                       `json:"photo_count"`
+	DamagePins        []DamagePin               `json:"damage_pins"`
 }
 
 // TripFlightExpense represents an expense receipt attached to the trip.
@@ -76,49 +79,76 @@ type TripFlightLinkedIssue struct {
 
 // TripFlightReportItem is the summary row returned by GET /api/v1/reports/trips.
 type TripFlightReportItem struct {
-	TaskKind            string     `json:"task_kind"` // POOL_BOOKING | DRIVER_ASSIGNMENT
-	TaskID              uuid.UUID  `json:"task_id"`
-	TaskCode            string     `json:"task_code"`
-	Status              string     `json:"status"`
-	DriverID            uuid.UUID  `json:"driver_id"`
-	DriverName          string     `json:"driver_name"`
-	DriverEmployeeID    string     `json:"driver_employee_id"`
-	RequesterName       string     `json:"requester_name"`
-	RequesterDepartment string     `json:"requester_department,omitempty"`
-	VehicleID           *uuid.UUID `json:"vehicle_id,omitempty"`
-	VehicleLabel        string     `json:"vehicle_label"`
-	PlateNumber         string     `json:"plate_number,omitempty"`
-	Destination         string     `json:"destination"`
-	GatePassQR          string     `json:"gate_pass_qr,omitempty"`
-	ScheduledStart      time.Time  `json:"scheduled_start"`
-	ScheduledEnd        time.Time  `json:"scheduled_end"`
-	DriverAckAt         *time.Time `json:"driver_ack_at,omitempty"`
-	TaskStartedAt       *time.Time `json:"task_started_at,omitempty"`
-	GateCheckoutAt      *time.Time `json:"gate_checkout_at,omitempty"`
-	GateReturnedAt      *time.Time `json:"gate_returned_at,omitempty"`
-	TaskCompletedAt     *time.Time `json:"task_completed_at,omitempty"`
-	EffectiveStartAt    *time.Time `json:"effective_start_at,omitempty"`
-	EffectiveEndAt      *time.Time `json:"effective_end_at,omitempty"`
-	IsLiveRunning       bool       `json:"is_live_running"`
-	DurationMinutes     int        `json:"duration_minutes"`
-	DurationBasis       string     `json:"duration_basis"` // GATE_TO_GATE | START_TO_FINISH | LIVE_RUNNING | SCHEDULE_FALLBACK
-	StartOdometerKM     *int       `json:"start_odometer_km,omitempty"`
-	EndOdometerKM       *int       `json:"end_odometer_km,omitempty"`
-	DistanceKM          *int       `json:"distance_km,omitempty"`
-	StartFuelPct        *int       `json:"start_fuel_pct,omitempty"`
-	EndFuelPct          *int       `json:"end_fuel_pct,omitempty"`
-	PrePhotoCount       int        `json:"pre_photo_count"`
-	PostPhotoCount      int        `json:"post_photo_count"`
-	ExpenseCount        int        `json:"expense_count"`
-	ExpenseTotal        float64    `json:"expense_total"`
-	NeedsAttention      bool       `json:"needs_attention"`
-	AttentionLevel      string     `json:"attention_level"` // CLEAR | WATCH | ACTION_REQUIRED
-	AttentionKeywords   []string   `json:"attention_keywords"`
-	AttentionSummary    string     `json:"attention_summary,omitempty"`
-	FailedChecklist     []string   `json:"failed_checklist_items"`
-	StartNotes          string     `json:"start_notes,omitempty"`
-	EndNotes            string     `json:"end_notes,omitempty"`
-	SortTime            time.Time  `json:"sort_time"`
+	TaskKind                 string     `json:"task_kind"` // POOL_BOOKING | DRIVER_ASSIGNMENT
+	TaskID                   uuid.UUID  `json:"task_id"`
+	TaskCode                 string     `json:"task_code"`
+	Status                   string     `json:"status"`
+	DriverID                 uuid.UUID  `json:"driver_id"`
+	DriverName               string     `json:"driver_name"`
+	DriverEmployeeID         string     `json:"driver_employee_id"`
+	RequesterName            string     `json:"requester_name"`
+	RequesterDepartment      string     `json:"requester_department,omitempty"`
+	VehicleID                *uuid.UUID `json:"vehicle_id,omitempty"`
+	VehicleLabel             string     `json:"vehicle_label"`
+	PlateNumber              string     `json:"plate_number,omitempty"`
+	Destination              string     `json:"destination"`
+	GatePassQR               string     `json:"gate_pass_qr,omitempty"`
+	ScheduledStart           time.Time  `json:"scheduled_start"`
+	ScheduledEnd             time.Time  `json:"scheduled_end"`
+	DriverAckAt              *time.Time `json:"driver_ack_at,omitempty"`
+	TaskStartedAt            *time.Time `json:"task_started_at,omitempty"`
+	GateCheckoutAt           *time.Time `json:"gate_checkout_at,omitempty"`
+	GateReturnedAt           *time.Time `json:"gate_returned_at,omitempty"`
+	TaskCompletedAt          *time.Time `json:"task_completed_at,omitempty"`
+	EffectiveStartAt         *time.Time `json:"effective_start_at,omitempty"`
+	EffectiveEndAt           *time.Time `json:"effective_end_at,omitempty"`
+	IsLiveRunning            bool       `json:"is_live_running"`
+	IsOverdue                bool       `json:"is_overdue"`
+	DurationMinutes          int        `json:"duration_minutes"`
+	DurationBasis            string     `json:"duration_basis"` // GATE_TO_GATE | START_TO_FINISH | LIVE_RUNNING | SCHEDULE_FALLBACK
+	StartOdometerKM          *int       `json:"start_odometer_km,omitempty"`
+	EndOdometerKM            *int       `json:"end_odometer_km,omitempty"`
+	DistanceKM               *int       `json:"distance_km,omitempty"`
+	DeltaKM                  *int       `json:"delta_km,omitempty"`
+	StartFuelPct             *int       `json:"start_fuel_pct,omitempty"`
+	EndFuelPct               *int       `json:"end_fuel_pct,omitempty"`
+	TotalFuelLiters          float64    `json:"total_fuel_liters"`
+	KMPerLiter               *float64   `json:"km_per_liter,omitempty"`
+	CostPerKM                *float64   `json:"cost_per_km,omitempty"`
+	FuelAnomalyFlags         []string   `json:"fuel_anomaly_flags"`
+	PrePhotoCount            int        `json:"pre_photo_count"`
+	PostPhotoCount           int        `json:"post_photo_count"`
+	ExpenseCount             int        `json:"expense_count"`
+	ExpenseTotal             float64    `json:"expense_total"`
+	NeedsAttention           bool       `json:"needs_attention"`
+	AttentionLevel           string     `json:"attention_level"` // CLEAR | WATCH | ACTION_REQUIRED
+	AttentionKeywords        []string   `json:"attention_keywords"`
+	AttentionSummary         string     `json:"attention_summary,omitempty"`
+	FailedChecklist          []string   `json:"failed_checklist_items"`
+	StartNotes               string     `json:"start_notes,omitempty"`
+	EndNotes                 string     `json:"end_notes,omitempty"`
+	DriverClearanceStatus    string     `json:"driver_clearance_status,omitempty"` // GO | GO_WITH_DEFECT | NO_GO
+	PreflightDurationSec     *int       `json:"preflight_duration_sec,omitempty"`
+	PreflightDeclaration     bool       `json:"preflight_declaration"`
+	PreflightDeclaredAt      *time.Time `json:"preflight_declared_at,omitempty"`
+	PencilWhippingSuspected  bool       `json:"pencil_whipping_suspected"`
+	AcknowledgedOpenIssueIDs []string   `json:"acknowledged_open_issue_ids"`
+	LastDeviceBatteryPct     *int       `json:"last_device_battery_pct,omitempty"`
+	LastDeviceIsCharging     *bool      `json:"last_device_is_charging,omitempty"`
+	BatteryLossDetected      bool       `json:"battery_loss_detected"`
+	MovingDurationSec        int        `json:"moving_duration_sec"`
+	StandbyDurationSec       int        `json:"standby_duration_sec"`
+	TelemetryCoveragePct     *float64   `json:"telemetry_coverage_pct,omitempty"`
+	GPSOfflineIncidentsCount int        `json:"gps_offline_incidents_count"`
+	ClosedByFallbackUserID   *uuid.UUID `json:"closed_by_fallback_user_id,omitempty"`
+	ClosedByFallbackName     string     `json:"closed_by_fallback_name,omitempty"`
+	FallbackCloseReason      string     `json:"fallback_close_reason,omitempty"`
+	WorkHours24h             float64    `json:"work_hours_24h"`
+	RestHoursSinceLast       *float64   `json:"rest_hours_since_last,omitempty"`
+	FatigueWarning           bool       `json:"fatigue_warning"`
+	FatigueReason            string     `json:"fatigue_reason,omitempty"`
+	IsException              bool       `json:"is_exception"`
+	SortTime                 time.Time  `json:"sort_time"`
 }
 
 // TripFlightReportSummary aggregates KPIs for GET /api/v1/reports/trips.
@@ -127,6 +157,9 @@ type TripFlightReportSummary struct {
 	ActiveLiveTrips      int     `json:"active_live_trips"`
 	CompletedTrips       int     `json:"completed_trips"`
 	AttentionTrips       int     `json:"attention_trips"`
+	ExceptionTrips       int     `json:"exception_trips"`
+	NoGoTrips            int     `json:"no_go_trips"`
+	BatteryLossTrips     int     `json:"battery_loss_trips"`
 	TotalDistanceKM      int     `json:"total_distance_km"`
 	TotalDurationMinutes int     `json:"total_duration_minutes"`
 	TotalExpenses        float64 `json:"total_expenses"`
@@ -135,14 +168,16 @@ type TripFlightReportSummary struct {
 // TripFlightDossier is the full aviation Pre-Flight & Post-Flight dossier returned by GET /api/v1/reports/trips/{kind}/{id}.
 type TripFlightDossier struct {
 	TripFlightReportItem
-	ServerNow          time.Time               `json:"server_now"`
-	GateCheckoutByName string                  `json:"gate_checkout_by_name,omitempty"`
-	GateReturnedByName string                  `json:"gate_returned_by_name,omitempty"`
-	KeysReturnedAt     *time.Time              `json:"keys_returned_at,omitempty"`
-	PreFlight          TripFlightPhase         `json:"pre_flight"`
-	PostFlight         TripFlightPhase         `json:"post_flight"`
-	Expenses           []TripFlightExpense     `json:"expenses"`
-	LinkedIssues       []TripFlightLinkedIssue `json:"linked_issues"`
+	ServerNow          time.Time                `json:"server_now"`
+	GateCheckoutByName string                   `json:"gate_checkout_by_name,omitempty"`
+	GateReturnedByName string                   `json:"gate_returned_by_name,omitempty"`
+	KeysReturnedAt     *time.Time               `json:"keys_returned_at,omitempty"`
+	PreFlight          TripFlightPhase          `json:"pre_flight"`
+	PostFlight         TripFlightPhase          `json:"post_flight"`
+	Expenses           []TripFlightExpense      `json:"expenses"`
+	LinkedIssues       []TripFlightLinkedIssue  `json:"linked_issues"`
+	ImpactedBookings   []ImpactedBookingSummary `json:"impacted_bookings"`
+	ActiveWarranties   []VehicleWarrantyInfo    `json:"active_warranties"`
 }
 
 var defaultChecklistLabels = map[string]string{
@@ -371,7 +406,6 @@ func splitChecklistJSON(rawJSON []byte, templateLabels map[string]string) (docs 
 		ready = r
 	}
 
-	// Collect nested _documents map if present.
 	docSub := make(map[string]bool)
 	if m, ok := rawMap["_documents"].(map[string]any); ok {
 		for k, v := range m {
@@ -464,6 +498,59 @@ func countJSONArray(raw []byte) int {
 	return len(arr)
 }
 
+func parseStringSliceJSON(raw string) []string {
+	out := []string{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func finalizeTripMetrics(it *TripFlightReportItem, fuelLiters float64, expenseDates []time.Time, lastPointAt *time.Time, now time.Time) {
+	it.TotalFuelLiters = fuelLiters
+	it.PencilWhippingSuspected = it.PreflightDurationSec != nil && *it.PreflightDurationSec > 0 && *it.PreflightDurationSec < 20
+	if it.AcknowledgedOpenIssueIDs == nil {
+		it.AcknowledgedOpenIssueIDs = []string{}
+	}
+	refTime := now
+	if !it.IsLiveRunning && it.EffectiveEndAt != nil {
+		refTime = *it.EffectiveEndAt
+	}
+	it.BatteryLossDetected = pkg.EvaluateBatteryLoss(it.BatteryLossDetected, it.LastDeviceBatteryPct, it.LastDeviceIsCharging, lastPointAt, refTime)
+	it.IsOverdue = it.IsLiveRunning && now.After(it.ScheduledEnd.Add(30*time.Minute))
+
+	an := pkg.EvaluateFuelAnomalies(pkg.FuelAnomalyInput{
+		StartOdometerKM:  it.StartOdometerKM,
+		EndOdometerKM:    it.EndOdometerKM,
+		TotalFuelLiters:  fuelLiters,
+		TotalExpenseIDR:  it.ExpenseTotal,
+		EffectiveStartAt: it.EffectiveStartAt,
+		EffectiveEndAt:   it.EffectiveEndAt,
+		ExpenseDates:     expenseDates,
+		HasOdoOverride:   false,
+	})
+	it.DeltaKM = an.DeltaKM
+	it.KMPerLiter = an.KMPerLiter
+	it.CostPerKM = an.CostPerKM
+	it.FuelAnomalyFlags = an.AnomalyFlags
+
+	it.IsException = pkg.IsTripException(pkg.TripExceptionInput{
+		DriverClearanceStatus:   it.DriverClearanceStatus,
+		NeedsAttention:          it.NeedsAttention,
+		PencilWhippingSuspected: it.PencilWhippingSuspected,
+		BatteryLossDetected:     it.BatteryLossDetected,
+		GPSOfflineIncidents:     it.GPSOfflineIncidentsCount,
+		FuelAnomalyCount:        len(it.FuelAnomalyFlags),
+		IsOverdue:               it.IsOverdue,
+		FatigueWarning:          it.FatigueWarning,
+		FallbackCloseReason:     it.FallbackCloseReason,
+	})
+}
+
 // ListTripFlightReports handles GET /api/v1/reports/trips.
 func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -483,6 +570,8 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 
 	kindFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("kind")))
 	statusFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	melFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("mel_status")))
+	exceptionsOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("exceptions_only")), "true")
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 
 	limit := 100
@@ -507,33 +596,47 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		tmplLabels := loadInspectionTemplateLabelMap(ctx, tx, tenantID)
+		fatigueMap := computeDriverFatigueMap(ctx, tx, tenantID, now)
 
-		// Load expense aggregates by booking_id / driver_assignment_id.
 		type expAgg struct {
-			cnt int
-			sum float64
+			cnt    int
+			sum    float64
+			liters float64
+			dates  []time.Time
 		}
 		expByBooking := make(map[uuid.UUID]expAgg)
 		expByAssignment := make(map[uuid.UUID]expAgg)
 		eRows, eErr := tx.Query(ctx, `
-			SELECT booking_id, driver_assignment_id, COUNT(*), COALESCE(SUM(amount), 0)
+			SELECT booking_id, driver_assignment_id, amount, COALESCE(liters, 0), expense_category, expense_date
 			FROM ops_driver_expense_reports
 			WHERE tenant_id = $1
-			GROUP BY booking_id, driver_assignment_id
 		`, tenantID)
 		if eErr == nil {
 			for eRows.Next() {
 				var bID, aID uuid.NullUUID
-				var cnt int
-				var sum float64
-				if sErr := eRows.Scan(&bID, &aID, &cnt, &sum); sErr == nil {
+				var amt, lit float64
+				var cat string
+				var eDate time.Time
+				if sErr := eRows.Scan(&bID, &aID, &amt, &lit, &cat, &eDate); sErr == nil {
+					addLit := 0.0
+					if strings.EqualFold(cat, "FUEL") && lit > 0 {
+						addLit = lit
+					}
 					if bID.Valid {
 						prev := expByBooking[bID.UUID]
-						expByBooking[bID.UUID] = expAgg{cnt: prev.cnt + cnt, sum: prev.sum + sum}
+						prev.cnt++
+						prev.sum += amt
+						prev.liters += addLit
+						prev.dates = append(prev.dates, eDate)
+						expByBooking[bID.UUID] = prev
 					}
 					if aID.Valid {
 						prev := expByAssignment[aID.UUID]
-						expByAssignment[aID.UUID] = expAgg{cnt: prev.cnt + cnt, sum: prev.sum + sum}
+						prev.cnt++
+						prev.sum += amt
+						prev.liters += addLit
+						prev.dates = append(prev.dates, eDate)
+						expByAssignment[aID.UUID] = prev
 					}
 				}
 			}
@@ -570,6 +673,22 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					COALESCE(w.pre_checkout_photo_urls, '[]'::jsonb)::text,
 					COALESCE(w.post_checkin_photo_urls, '[]'::jsonb)::text,
 					COALESCE(w.post_checkin_notes, ''),
+					COALESCE(w.driver_clearance_status, ''),
+					w.preflight_duration_sec,
+					COALESCE(w.preflight_declaration, FALSE),
+					w.preflight_declared_at,
+					COALESCE(w.acknowledged_open_issue_ids, '[]'::jsonb)::text,
+					w.last_device_battery_pct,
+					w.last_device_is_charging,
+					COALESCE(w.battery_loss_detected, FALSE),
+					COALESCE(w.moving_duration_sec, 0),
+					COALESCE(w.standby_duration_sec, 0),
+					w.telemetry_coverage_pct::double precision,
+					w.last_telemetry_point_at,
+					COALESCE(w.gps_offline_incidents_count, 0),
+					w.closed_by_fallback_user_id,
+					COALESCE(fb.full_name, ''),
+					COALESCE(w.fallback_close_reason, ''),
 					b.updated_at
 				FROM bkg_bookings b
 				JOIN emp_user u ON u.id = b.requester_id AND u.tenant_id = b.tenant_id
@@ -577,6 +696,7 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 				LEFT JOIN emp_driver d ON d.id = b.internal_driver_id AND d.tenant_id = b.tenant_id
 				LEFT JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = b.tenant_id
 				LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
+				LEFT JOIN emp_user fb ON fb.id = w.closed_by_fallback_user_id AND fb.tenant_id = b.tenant_id
 				LEFT JOIN ops_driver_acknowledgements ack
 					ON ack.tenant_id = b.tenant_id
 				   AND ack.task_kind = 'POOL_BOOKING'
@@ -593,9 +713,12 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 			for rows.Next() {
 				var it TripFlightReportItem
 				var drvID, vehID uuid.UUID
-				var ackAt, preAt, gateOut, gateRet, doneAt sql.NullTime
-				var preOdo, postOdo, preFuel, postFuel sql.NullInt32
-				var preChkStr, prePhotoStr, postPhotoStr, postNotes string
+				var ackAt, preAt, gateOut, gateRet, doneAt, preDeclAt, lastPtAt sql.NullTime
+				var preOdo, postOdo, preFuel, postFuel, preDur, lastBat sql.NullInt32
+				var lastChg sql.NullBool
+				var telCov sql.NullFloat64
+				var fbUserID uuid.NullUUID
+				var preChkStr, prePhotoStr, postPhotoStr, postNotes, ackIssuesStr string
 				var updAt time.Time
 				it.TaskKind = "POOL_BOOKING"
 				if sErr := rows.Scan(
@@ -608,6 +731,12 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					&ackAt, &preAt, &gateOut, &gateRet, &doneAt,
 					&preOdo, &postOdo, &preFuel, &postFuel,
 					&preChkStr, &prePhotoStr, &postPhotoStr, &postNotes,
+					&it.DriverClearanceStatus,
+					&preDur, &it.PreflightDeclaration, &preDeclAt, &ackIssuesStr,
+					&lastBat, &lastChg, &it.BatteryLossDetected,
+					&it.MovingDurationSec, &it.StandbyDurationSec, &telCov, &lastPtAt,
+					&it.GPSOfflineIncidentsCount,
+					&fbUserID, &it.ClosedByFallbackName, &it.FallbackCloseReason,
 					&updAt,
 				); sErr != nil {
 					rows.Close()
@@ -635,6 +764,10 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					t := doneAt.Time
 					it.TaskCompletedAt = &t
 				}
+				if preDeclAt.Valid {
+					t := preDeclAt.Time
+					it.PreflightDeclaredAt = &t
+				}
 				if preOdo.Valid {
 					v := int(preOdo.Int32)
 					it.StartOdometerKM = &v
@@ -655,11 +788,37 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					v := int(postFuel.Int32)
 					it.EndFuelPct = &v
 				}
+				if preDur.Valid {
+					v := int(preDur.Int32)
+					it.PreflightDurationSec = &v
+				}
+				if lastBat.Valid {
+					v := int(lastBat.Int32)
+					it.LastDeviceBatteryPct = &v
+				}
+				if lastChg.Valid {
+					b := lastChg.Bool
+					it.LastDeviceIsCharging = &b
+				}
+				if telCov.Valid {
+					f := telCov.Float64
+					it.TelemetryCoveragePct = &f
+				}
+				if fbUserID.Valid {
+					id := fbUserID.UUID
+					it.ClosedByFallbackUserID = &id
+				}
+				var lp *time.Time
+				if lastPtAt.Valid {
+					t := lastPtAt.Time
+					lp = &t
+				}
 
 				_, _, startNotes, _, failedItems := splitChecklistJSON([]byte(preChkStr), tmplLabels)
 				it.StartNotes = startNotes
 				it.EndNotes = strings.TrimSpace(postNotes)
 				it.FailedChecklist = failedItems
+				it.AcknowledgedOpenIssueIDs = parseStringSliceJSON(ackIssuesStr)
 				it.PrePhotoCount = countJSONArray([]byte(prePhotoStr))
 				it.PostPhotoCount = countJSONArray([]byte(postPhotoStr))
 
@@ -670,10 +829,21 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					isActive, now,
 				)
 				it.NeedsAttention, it.AttentionLevel, it.AttentionKeywords, it.AttentionSummary = detectMaintenanceAttention(it.StartNotes, it.EndNotes, failedItems)
+				if f, ok := fatigueMap[it.DriverID]; ok {
+					it.WorkHours24h = f.WorkHours24h
+					it.RestHoursSinceLast = f.RestHoursSinceLast
+					it.FatigueWarning = f.FatigueWarning
+					it.FatigueReason = f.FatigueReason
+				}
+				var lit float64
+				var expDates []time.Time
 				if agg, ok := expByBooking[it.TaskID]; ok {
 					it.ExpenseCount = agg.cnt
 					it.ExpenseTotal = agg.sum
+					lit = agg.liters
+					expDates = agg.dates
 				}
+				finalizeTripMetrics(&it, lit, expDates, lp, now)
 				if it.EffectiveStartAt != nil {
 					it.SortTime = *it.EffectiveStartAt
 				} else {
@@ -714,11 +884,27 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					COALESCE(da.end_photo_urls, '[]'::jsonb)::text,
 					COALESCE(da.start_notes, ''),
 					COALESCE(da.end_notes, ''),
+					COALESCE(da.driver_clearance_status, ''),
+					da.preflight_duration_sec,
+					COALESCE(da.preflight_declaration, FALSE),
+					da.preflight_declared_at,
+					COALESCE(da.acknowledged_open_issue_ids, '[]'::jsonb)::text,
+					da.last_device_battery_pct,
+					da.last_device_is_charging,
+					COALESCE(da.battery_loss_detected, FALSE),
+					COALESCE(da.moving_duration_sec, 0),
+					COALESCE(da.standby_duration_sec, 0),
+					da.telemetry_coverage_pct::double precision,
+					da.last_telemetry_point_at,
+					da.closed_by_fallback_user_id,
+					COALESCE(fb.full_name, ''),
+					COALESCE(da.fallback_close_reason, ''),
 					da.updated_at
 				FROM bkg_driver_assignments da
 				JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
 				JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = da.tenant_id
 				JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
+				LEFT JOIN emp_user fb ON fb.id = da.closed_by_fallback_user_id AND fb.tenant_id = da.tenant_id
 				LEFT JOIN ops_driver_acknowledgements ack
 					ON ack.tenant_id = da.tenant_id
 				   AND ack.task_kind = 'DRIVER_ASSIGNMENT'
@@ -734,9 +920,12 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 			}
 			for rows.Next() {
 				var it TripFlightReportItem
-				var ackAt, startedAt, gateOut, gateRet, doneAt sql.NullTime
-				var preOdo, postOdo, preFuel, postFuel sql.NullInt32
-				var preChkStr, prePhotoStr, postPhotoStr, startNotes, endNotes string
+				var ackAt, startedAt, gateOut, gateRet, doneAt, preDeclAt, lastPtAt sql.NullTime
+				var preOdo, postOdo, preFuel, postFuel, preDur, lastBat sql.NullInt32
+				var lastChg sql.NullBool
+				var telCov sql.NullFloat64
+				var fbUserID uuid.NullUUID
+				var preChkStr, prePhotoStr, postPhotoStr, startNotes, endNotes, ackIssuesStr string
 				var updAt time.Time
 				it.TaskKind = "DRIVER_ASSIGNMENT"
 				if sErr := rows.Scan(
@@ -749,6 +938,11 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					&preOdo, &postOdo, &preFuel, &postFuel,
 					&preChkStr, &prePhotoStr, &postPhotoStr,
 					&startNotes, &endNotes,
+					&it.DriverClearanceStatus,
+					&preDur, &it.PreflightDeclaration, &preDeclAt, &ackIssuesStr,
+					&lastBat, &lastChg, &it.BatteryLossDetected,
+					&it.MovingDurationSec, &it.StandbyDurationSec, &telCov, &lastPtAt,
+					&fbUserID, &it.ClosedByFallbackName, &it.FallbackCloseReason,
 					&updAt,
 				); sErr != nil {
 					rows.Close()
@@ -774,6 +968,10 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					t := doneAt.Time
 					it.TaskCompletedAt = &t
 				}
+				if preDeclAt.Valid {
+					t := preDeclAt.Time
+					it.PreflightDeclaredAt = &t
+				}
 				if preOdo.Valid {
 					v := int(preOdo.Int32)
 					it.StartOdometerKM = &v
@@ -794,6 +992,31 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					v := int(postFuel.Int32)
 					it.EndFuelPct = &v
 				}
+				if preDur.Valid {
+					v := int(preDur.Int32)
+					it.PreflightDurationSec = &v
+				}
+				if lastBat.Valid {
+					v := int(lastBat.Int32)
+					it.LastDeviceBatteryPct = &v
+				}
+				if lastChg.Valid {
+					b := lastChg.Bool
+					it.LastDeviceIsCharging = &b
+				}
+				if telCov.Valid {
+					f := telCov.Float64
+					it.TelemetryCoveragePct = &f
+				}
+				if fbUserID.Valid {
+					id := fbUserID.UUID
+					it.ClosedByFallbackUserID = &id
+				}
+				var lp *time.Time
+				if lastPtAt.Valid {
+					t := lastPtAt.Time
+					lp = &t
+				}
 
 				_, _, chkNotes, _, failedItems := splitChecklistJSON([]byte(preChkStr), tmplLabels)
 				if strings.TrimSpace(startNotes) == "" {
@@ -802,6 +1025,7 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 				it.StartNotes = strings.TrimSpace(startNotes)
 				it.EndNotes = strings.TrimSpace(endNotes)
 				it.FailedChecklist = failedItems
+				it.AcknowledgedOpenIssueIDs = parseStringSliceJSON(ackIssuesStr)
 				it.PrePhotoCount = countJSONArray([]byte(prePhotoStr))
 				it.PostPhotoCount = countJSONArray([]byte(postPhotoStr))
 
@@ -812,10 +1036,21 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 					isActive, now,
 				)
 				it.NeedsAttention, it.AttentionLevel, it.AttentionKeywords, it.AttentionSummary = detectMaintenanceAttention(it.StartNotes, it.EndNotes, failedItems)
+				if f, ok := fatigueMap[it.DriverID]; ok {
+					it.WorkHours24h = f.WorkHours24h
+					it.RestHoursSinceLast = f.RestHoursSinceLast
+					it.FatigueWarning = f.FatigueWarning
+					it.FatigueReason = f.FatigueReason
+				}
+				var lit float64
+				var expDates []time.Time
 				if agg, ok := expByAssignment[it.TaskID]; ok {
 					it.ExpenseCount = agg.cnt
 					it.ExpenseTotal = agg.sum
+					lit = agg.liters
+					expDates = agg.dates
 				}
+				finalizeTripMetrics(&it, lit, expDates, lp, now)
 				if it.EffectiveStartAt != nil {
 					it.SortTime = *it.EffectiveStartAt
 				} else {
@@ -835,14 +1070,12 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Filter & sort
 	filtered := make([]TripFlightReportItem, 0, len(items))
 	summary := TripFlightReportSummary{}
 	for _, it := range items {
 		isDone := it.Status == "COMPLETED" || it.Status == "CHECKED_IN"
-		isActive := it.IsLiveRunning
 		summary.TotalTrips++
-		if isActive {
+		if it.IsLiveRunning {
 			summary.ActiveLiveTrips++
 		}
 		if isDone {
@@ -851,19 +1084,34 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 		if it.NeedsAttention {
 			summary.AttentionTrips++
 		}
+		if it.IsException {
+			summary.ExceptionTrips++
+		}
+		if it.DriverClearanceStatus == "NO_GO" {
+			summary.NoGoTrips++
+		}
+		if it.BatteryLossDetected {
+			summary.BatteryLossTrips++
+		}
 		if it.DistanceKM != nil {
 			summary.TotalDistanceKM += *it.DistanceKM
 		}
 		summary.TotalDurationMinutes += it.DurationMinutes
 		summary.TotalExpenses += it.ExpenseTotal
 
+		if exceptionsOnly && !it.IsException {
+			continue
+		}
+		if melFilter != "" && melFilter != "ALL" && it.DriverClearanceStatus != melFilter {
+			continue
+		}
 		switch statusFilter {
 		case "ATTENTION":
-			if !it.NeedsAttention {
+			if !it.NeedsAttention && !it.IsException {
 				continue
 			}
 		case "ACTIVE":
-			if !isActive {
+			if !it.IsLiveRunning {
 				continue
 			}
 		case "COMPLETED":
@@ -875,7 +1123,7 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 			hay := strings.ToLower(strings.Join([]string{
 				it.TaskCode, it.DriverName, it.RequesterName,
 				it.VehicleLabel, it.PlateNumber, it.Destination,
-				it.StartNotes, it.EndNotes,
+				it.StartNotes, it.EndNotes, it.DriverClearanceStatus,
 			}, " "))
 			if !strings.Contains(hay, search) {
 				continue
@@ -887,6 +1135,9 @@ func (h *Handler) ListTripFlightReports(w http.ResponseWriter, r *http.Request) 
 	sort.Slice(filtered, func(i, j int) bool {
 		if filtered[i].IsLiveRunning != filtered[j].IsLiveRunning {
 			return filtered[i].IsLiveRunning
+		}
+		if exceptionsOnly && filtered[i].DriverClearanceStatus == "NO_GO" && filtered[j].DriverClearanceStatus != "NO_GO" {
+			return true
 		}
 		return filtered[i].SortTime.After(filtered[j].SortTime)
 	})
@@ -933,22 +1184,35 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		tmplLabels := loadInspectionTemplateLabelMap(ctx, tx, tenantID)
+		fatigueMap := computeDriverFatigueMap(ctx, tx, tenantID, now)
+
 		dossier.ServerNow = now
 		dossier.TaskKind = taskKind
 		dossier.TaskID = taskID
 		dossier.Expenses = make([]TripFlightExpense, 0)
 		dossier.LinkedIssues = make([]TripFlightLinkedIssue, 0)
+		dossier.ImpactedBookings = make([]ImpactedBookingSummary, 0)
+		dossier.ActiveWarranties = make([]VehicleWarrantyInfo, 0)
+
+		var (
+			fuelLiters   float64
+			expenseDates []time.Time
+			lastPointAt  *time.Time
+		)
 
 		if taskKind == "POOL_BOOKING" {
 			var (
-				drvID, vehID, reqUserID                                          uuid.UUID
-				drvUserID                                                        uuid.NullUUID
-				ackAt, preAt, gateOut, gateRet, postAt, keysRet                  sql.NullTime
-				preOdo, postOdo, preFuel, postFuel                               sql.NullInt32
-				preEtoll, postEtoll                                              sql.NullFloat64
-				preChkStr, prePhotoStr, postPhotoStr, postNotes                  string
-				gateOutBy, gateRetBy                                             string
-				updAt                                                            time.Time
+				drvID, vehID, reqUserID                                   uuid.UUID
+				drvUserID, fbUserID                                       uuid.NullUUID
+				ackAt, preAt, gateOut, gateRet, postAt, keysRet           sql.NullTime
+				preDeclAt, lastPtAt                                       sql.NullTime
+				preOdo, postOdo, preFuel, postFuel, preDur, lastBat       sql.NullInt32
+				preEtoll, postEtoll, telCov                               sql.NullFloat64
+				lastChg                                                   sql.NullBool
+				preChkStr, prePhotoStr, postPhotoStr, postNotes           string
+				ackIssuesStr, prePinsStr, postPinsStr                     string
+				gateOutBy, gateRetBy                                      string
+				updAt                                                     time.Time
 			)
 			qErr := tx.QueryRow(ctx, `
 				SELECT
@@ -969,6 +1233,24 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 					COALESCE(w.pre_checkout_photo_urls, '[]'::jsonb)::text,
 					COALESCE(w.post_checkin_photo_urls, '[]'::jsonb)::text,
 					COALESCE(w.post_checkin_notes, ''),
+					COALESCE(w.driver_clearance_status, ''),
+					w.preflight_duration_sec,
+					COALESCE(w.preflight_declaration, FALSE),
+					w.preflight_declared_at,
+					COALESCE(w.acknowledged_open_issue_ids, '[]'::jsonb)::text,
+					COALESCE(w.preflight_damage_pins, '[]'::jsonb)::text,
+					COALESCE(w.postflight_damage_pins, '[]'::jsonb)::text,
+					w.last_device_battery_pct,
+					w.last_device_is_charging,
+					COALESCE(w.battery_loss_detected, FALSE),
+					COALESCE(w.moving_duration_sec, 0),
+					COALESCE(w.standby_duration_sec, 0),
+					w.telemetry_coverage_pct::double precision,
+					w.last_telemetry_point_at,
+					COALESCE(w.gps_offline_incidents_count, 0),
+					w.closed_by_fallback_user_id,
+					COALESCE(fb.full_name, ''),
+					COALESCE(w.fallback_close_reason, ''),
 					b.updated_at
 				FROM bkg_bookings b
 				JOIN emp_user u ON u.id = b.requester_id AND u.tenant_id = b.tenant_id
@@ -978,6 +1260,7 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
 				LEFT JOIN emp_user gc ON gc.id = w.gate_checkout_by AND gc.tenant_id = b.tenant_id
 				LEFT JOIN emp_user gr ON gr.id = w.gate_returned_by AND gr.tenant_id = b.tenant_id
+				LEFT JOIN emp_user fb ON fb.id = w.closed_by_fallback_user_id AND fb.tenant_id = b.tenant_id
 				LEFT JOIN ops_driver_acknowledgements ack
 					ON ack.tenant_id = b.tenant_id
 				   AND ack.task_kind = 'POOL_BOOKING'
@@ -998,6 +1281,13 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				&preOdo, &preFuel, &preEtoll,
 				&postOdo, &postFuel, &postEtoll,
 				&preChkStr, &prePhotoStr, &postPhotoStr, &postNotes,
+				&dossier.DriverClearanceStatus,
+				&preDur, &dossier.PreflightDeclaration, &preDeclAt, &ackIssuesStr,
+				&prePinsStr, &postPinsStr,
+				&lastBat, &lastChg, &dossier.BatteryLossDetected,
+				&dossier.MovingDurationSec, &dossier.StandbyDurationSec, &telCov, &lastPtAt,
+				&dossier.GPSOfflineIncidentsCount,
+				&fbUserID, &dossier.ClosedByFallbackName, &dossier.FallbackCloseReason,
 				&updAt,
 			)
 			if qErr != nil {
@@ -1043,6 +1333,10 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				t := postAt.Time
 				dossier.TaskCompletedAt = &t
 			}
+			if preDeclAt.Valid {
+				t := preDeclAt.Time
+				dossier.PreflightDeclaredAt = &t
+			}
 			if preOdo.Valid {
 				v := int(preOdo.Int32)
 				dossier.StartOdometerKM = &v
@@ -1075,6 +1369,30 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				d := int(postOdo.Int32 - preOdo.Int32)
 				dossier.DistanceKM = &d
 			}
+			if preDur.Valid {
+				v := int(preDur.Int32)
+				dossier.PreflightDurationSec = &v
+			}
+			if lastBat.Valid {
+				v := int(lastBat.Int32)
+				dossier.LastDeviceBatteryPct = &v
+			}
+			if lastChg.Valid {
+				b := lastChg.Bool
+				dossier.LastDeviceIsCharging = &b
+			}
+			if telCov.Valid {
+				f := telCov.Float64
+				dossier.TelemetryCoveragePct = &f
+			}
+			if fbUserID.Valid {
+				id := fbUserID.UUID
+				dossier.ClosedByFallbackUserID = &id
+			}
+			if lastPtAt.Valid {
+				t := lastPtAt.Time
+				lastPointAt = &t
+			}
 
 			docs, veh, startNotes, ready, failedItems := splitChecklistJSON([]byte(preChkStr), tmplLabels)
 			dossier.PreFlight.DocumentChecklist = docs
@@ -1083,6 +1401,7 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.PreFlight.ReadyConfirmed = ready
 			dossier.PreFlight.Photos = h.buildSignedTripPhotos([]byte(prePhotoStr))
 			dossier.PreFlight.PhotoCount = len(dossier.PreFlight.Photos)
+			dossier.PreFlight.DamagePins = h.parseAndSignDamagePins([]byte(prePinsStr), false)
 
 			dossier.PostFlight.DocumentChecklist = []TripFlightChecklistItem{}
 			dossier.PostFlight.VehicleChecklist = []TripFlightChecklistItem{}
@@ -1090,7 +1409,9 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.PostFlight.ReadyConfirmed = postAt.Valid
 			dossier.PostFlight.Photos = h.buildSignedTripPhotos([]byte(postPhotoStr))
 			dossier.PostFlight.PhotoCount = len(dossier.PostFlight.Photos)
+			dossier.PostFlight.DamagePins = h.parseAndSignDamagePins([]byte(postPinsStr), false)
 
+			dossier.AcknowledgedOpenIssueIDs = parseStringSliceJSON(ackIssuesStr)
 			dossier.StartNotes = startNotes
 			dossier.EndNotes = strings.TrimSpace(postNotes)
 			dossier.PrePhotoCount = dossier.PreFlight.PhotoCount
@@ -1106,7 +1427,6 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.NeedsAttention, dossier.AttentionLevel, dossier.AttentionKeywords, dossier.AttentionSummary = detectMaintenanceAttention(dossier.StartNotes, dossier.EndNotes, failedItems)
 			dossier.SortTime = updAt
 
-			// Linked expenses for pool booking
 			eRows, eErr := tx.Query(ctx, `
 				SELECT id, expense_category, amount, liters, COALESCE(merchant_name, ''),
 				       COALESCE(description, ''), receipt_image_url, billed_to, status, expense_date
@@ -1125,7 +1445,11 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 						if lit.Valid {
 							v := lit.Float64
 							ex.Liters = &v
+							if strings.EqualFold(ex.ExpenseCategory, "FUEL") && v > 0 {
+								fuelLiters += v
+							}
 						}
+						expenseDates = append(expenseDates, ex.ExpenseDate)
 						ex.ReceiptImageURL = h.signMediaURL(ex.ReceiptImageURL, 2*time.Hour)
 						dossier.Expenses = append(dossier.Expenses, ex)
 						dossier.ExpenseTotal += ex.Amount
@@ -1135,7 +1459,6 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			}
 			dossier.ExpenseCount = len(dossier.Expenses)
 
-			// Linked issues for vehicle
 			iRows, iErr := tx.Query(ctx, `
 				SELECT id, issue_number, title, category, priority, status, COALESCE(is_unsafe_to_drive, FALSE), created_at
 				FROM ops_issues
@@ -1152,16 +1475,26 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				}
 				iRows.Close()
 			}
+
+			dossier.ActiveWarranties = h.loadActiveWarrantiesForVehicle(ctx, tx, tenantID, vehID)
+			if dossier.DriverClearanceStatus == "NO_GO" || len(dossier.LinkedIssues) > 0 {
+				dossier.ImpactedBookings = loadImpactedBookings48h(ctx, tx, tenantID, vehID, taskID)
+			}
 		} else {
-			// DRIVER_ASSIGNMENT (Non-Pool / Direksi)
 			var (
-				drvUserID, reqUserID                                   uuid.UUID
-				ackAt, startedAt, gateOut, gateRet, doneAt             sql.NullTime
-				preOdo, postOdo, preFuel, postFuel                     sql.NullInt32
-				preChkStr, prePhotoStr, postPhotoStr                   string
-				startNotes, endNotes, gateOutBy, gateRetBy             string
-				startReady, endReady                                   bool
-				updAt                                                  time.Time
+				drvUserID, reqUserID                         uuid.UUID
+				fbUserID                                     uuid.NullUUID
+				ackAt, startedAt, gateOut, gateRet, doneAt   sql.NullTime
+				preDeclAt, lastPtAt                          sql.NullTime
+				preOdo, postOdo, preFuel, postFuel, preDur   sql.NullInt32
+				lastBat                                      sql.NullInt32
+				lastChg                                      sql.NullBool
+				telCov                                       sql.NullFloat64
+				preChkStr, prePhotoStr, postPhotoStr         string
+				ackIssuesStr, prePinsStr, postPinsStr        string
+				startNotes, endNotes, gateOutBy, gateRetBy   string
+				startReady, endReady                         bool
+				updAt                                        time.Time
 			)
 			qErr := tx.QueryRow(ctx, `
 				SELECT
@@ -1181,6 +1514,23 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 					COALESCE(da.end_photo_urls, '[]'::jsonb)::text,
 					COALESCE(da.start_notes, ''), COALESCE(da.end_notes, ''),
 					COALESCE(da.start_ready_confirmed, FALSE), COALESCE(da.end_ready_confirmed, FALSE),
+					COALESCE(da.driver_clearance_status, ''),
+					da.preflight_duration_sec,
+					COALESCE(da.preflight_declaration, FALSE),
+					da.preflight_declared_at,
+					COALESCE(da.acknowledged_open_issue_ids, '[]'::jsonb)::text,
+					COALESCE(da.preflight_damage_pins, '[]'::jsonb)::text,
+					COALESCE(da.postflight_damage_pins, '[]'::jsonb)::text,
+					da.last_device_battery_pct,
+					da.last_device_is_charging,
+					COALESCE(da.battery_loss_detected, FALSE),
+					COALESCE(da.moving_duration_sec, 0),
+					COALESCE(da.standby_duration_sec, 0),
+					da.telemetry_coverage_pct::double precision,
+					da.last_telemetry_point_at,
+					da.closed_by_fallback_user_id,
+					COALESCE(fb.full_name, ''),
+					COALESCE(da.fallback_close_reason, ''),
 					da.updated_at
 				FROM bkg_driver_assignments da
 				JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
@@ -1188,6 +1538,7 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
 				LEFT JOIN emp_user gc ON gc.id = da.gate_checkout_by AND gc.tenant_id = da.tenant_id
 				LEFT JOIN emp_user gr ON gr.id = da.gate_returned_by AND gr.tenant_id = da.tenant_id
+				LEFT JOIN emp_user fb ON fb.id = da.closed_by_fallback_user_id AND fb.tenant_id = da.tenant_id
 				LEFT JOIN ops_driver_acknowledgements ack
 					ON ack.tenant_id = da.tenant_id
 				   AND ack.task_kind = 'DRIVER_ASSIGNMENT'
@@ -1209,6 +1560,12 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				&preChkStr, &prePhotoStr, &postPhotoStr,
 				&startNotes, &endNotes,
 				&startReady, &endReady,
+				&dossier.DriverClearanceStatus,
+				&preDur, &dossier.PreflightDeclaration, &preDeclAt, &ackIssuesStr,
+				&prePinsStr, &postPinsStr,
+				&lastBat, &lastChg, &dossier.BatteryLossDetected,
+				&dossier.MovingDurationSec, &dossier.StandbyDurationSec, &telCov, &lastPtAt,
+				&fbUserID, &dossier.ClosedByFallbackName, &dossier.FallbackCloseReason,
 				&updAt,
 			)
 			if qErr != nil {
@@ -1221,7 +1578,6 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				return errors.New("FORBIDDEN:Anda tidak memiliki akses ke laporan penugasan ini.")
 			}
 
-			// Fallback to aud_audit_logs if historical row has empty inspection columns.
 			if prePhotoStr == "[]" || postPhotoStr == "[]" {
 				aRows, aErr := tx.Query(ctx, `
 					SELECT created_at, COALESCE(after_data->'inspection'::text, '')
@@ -1301,6 +1657,10 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				dossier.TaskCompletedAt = &t
 				dossier.PostFlight.CompletedAt = &t
 			}
+			if preDeclAt.Valid {
+				t := preDeclAt.Time
+				dossier.PreflightDeclaredAt = &t
+			}
 			if preOdo.Valid {
 				v := int(preOdo.Int32)
 				dossier.StartOdometerKM = &v
@@ -1325,6 +1685,30 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				d := int(postOdo.Int32 - preOdo.Int32)
 				dossier.DistanceKM = &d
 			}
+			if preDur.Valid {
+				v := int(preDur.Int32)
+				dossier.PreflightDurationSec = &v
+			}
+			if lastBat.Valid {
+				v := int(lastBat.Int32)
+				dossier.LastDeviceBatteryPct = &v
+			}
+			if lastChg.Valid {
+				b := lastChg.Bool
+				dossier.LastDeviceIsCharging = &b
+			}
+			if telCov.Valid {
+				f := telCov.Float64
+				dossier.TelemetryCoveragePct = &f
+			}
+			if fbUserID.Valid {
+				id := fbUserID.UUID
+				dossier.ClosedByFallbackUserID = &id
+			}
+			if lastPtAt.Valid {
+				t := lastPtAt.Time
+				lastPointAt = &t
+			}
 
 			docs, veh, chkNotes, chkReady, failedItems := splitChecklistJSON([]byte(preChkStr), tmplLabels)
 			if strings.TrimSpace(startNotes) == "" {
@@ -1336,6 +1720,7 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.PreFlight.ReadyConfirmed = startReady || chkReady
 			dossier.PreFlight.Photos = h.buildSignedTripPhotos([]byte(prePhotoStr))
 			dossier.PreFlight.PhotoCount = len(dossier.PreFlight.Photos)
+			dossier.PreFlight.DamagePins = h.parseAndSignDamagePins([]byte(prePinsStr), false)
 
 			dossier.PostFlight.DocumentChecklist = []TripFlightChecklistItem{}
 			dossier.PostFlight.VehicleChecklist = []TripFlightChecklistItem{}
@@ -1343,7 +1728,9 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.PostFlight.ReadyConfirmed = endReady
 			dossier.PostFlight.Photos = h.buildSignedTripPhotos([]byte(postPhotoStr))
 			dossier.PostFlight.PhotoCount = len(dossier.PostFlight.Photos)
+			dossier.PostFlight.DamagePins = h.parseAndSignDamagePins([]byte(postPinsStr), false)
 
+			dossier.AcknowledgedOpenIssueIDs = parseStringSliceJSON(ackIssuesStr)
 			dossier.StartNotes = strings.TrimSpace(startNotes)
 			dossier.EndNotes = strings.TrimSpace(endNotes)
 			dossier.PrePhotoCount = dossier.PreFlight.PhotoCount
@@ -1359,7 +1746,6 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.NeedsAttention, dossier.AttentionLevel, dossier.AttentionKeywords, dossier.AttentionSummary = detectMaintenanceAttention(dossier.StartNotes, dossier.EndNotes, failedItems)
 			dossier.SortTime = updAt
 
-			// Linked expenses for driver assignment
 			eRows, eErr := tx.Query(ctx, `
 				SELECT id, expense_category, amount, liters, COALESCE(merchant_name, ''),
 				       COALESCE(description, ''), receipt_image_url, billed_to, status, expense_date
@@ -1378,7 +1764,11 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 						if lit.Valid {
 							v := lit.Float64
 							ex.Liters = &v
+							if strings.EqualFold(ex.ExpenseCategory, "FUEL") && v > 0 {
+								fuelLiters += v
+							}
 						}
+						expenseDates = append(expenseDates, ex.ExpenseDate)
 						ex.ReceiptImageURL = h.signMediaURL(ex.ReceiptImageURL, 2*time.Hour)
 						dossier.Expenses = append(dossier.Expenses, ex)
 						dossier.ExpenseTotal += ex.Amount
@@ -1388,6 +1778,14 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			}
 			dossier.ExpenseCount = len(dossier.Expenses)
 		}
+
+		if f, ok := fatigueMap[dossier.DriverID]; ok {
+			dossier.WorkHours24h = f.WorkHours24h
+			dossier.RestHoursSinceLast = f.RestHoursSinceLast
+			dossier.FatigueWarning = f.FatigueWarning
+			dossier.FatigueReason = f.FatigueReason
+		}
+		finalizeTripMetrics(&dossier.TripFlightReportItem, fuelLiters, expenseDates, lastPointAt, now)
 		return nil
 	})
 	if err != nil {

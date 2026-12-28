@@ -1359,6 +1359,62 @@ export interface TripFlightPhase {
   vehicle_checklist: TripFlightChecklistItem[];
   photos: TripFlightPhoto[];
   photo_count: number;
+  damage_pins: DamagePin[];
+}
+
+export interface DamagePin {
+  id: string;
+  view: "TOP" | "FRONT" | "BACK" | "LEFT" | "RIGHT";
+  x: number;
+  y: number;
+  note: string;
+  photo_url?: string;
+  is_existing?: boolean;
+  created_at?: string;
+}
+
+export interface ImpactedBookingSummary {
+  id: string;
+  booking_code: string;
+  status: string;
+  requester_name: string;
+  destination: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface VehicleWarrantyInfo {
+  id: string;
+  coverage_type: string;
+  component_category: string;
+  policy_number?: string;
+  provider_name: string;
+  valid_from_date: string;
+  valid_until_date: string;
+  valid_until_km?: number;
+}
+
+export interface DriverFatigueItem {
+  driver_id: string;
+  driver_name: string;
+  driver_employee_id: string;
+  work_hours_24h: number;
+  rest_hours_since_last?: number;
+  fatigue_warning: boolean;
+  fatigue_reason?: string;
+}
+
+export interface DriverFatigueSummaryResponse {
+  server_now: string;
+  items: DriverFatigueItem[];
+}
+
+export interface FallbackClosePayload {
+  fallback_close_reason: string;
+  end_odometer_km?: number;
+  end_fuel_pct?: number;
+  end_notes?: string;
+  driver_clearance_status?: "GO" | "GO_WITH_DEFECT" | "NO_GO";
 }
 
 export interface TripFlightExpense {
@@ -1410,6 +1466,7 @@ export interface TripFlightReportItem {
   effective_start_at?: string;
   effective_end_at?: string;
   is_live_running: boolean;
+  is_overdue: boolean;
   duration_minutes: number;
   duration_basis:
     | "GATE_TO_GATE"
@@ -1419,8 +1476,13 @@ export interface TripFlightReportItem {
   start_odometer_km?: number;
   end_odometer_km?: number;
   distance_km?: number;
+  delta_km?: number;
   start_fuel_pct?: number;
   end_fuel_pct?: number;
+  total_fuel_liters: number;
+  km_per_liter?: number;
+  cost_per_km?: number;
+  fuel_anomaly_flags: string[];
   pre_photo_count: number;
   post_photo_count: number;
   expense_count: number;
@@ -1432,6 +1494,27 @@ export interface TripFlightReportItem {
   failed_checklist_items: string[];
   start_notes?: string;
   end_notes?: string;
+  driver_clearance_status?: "GO" | "GO_WITH_DEFECT" | "NO_GO" | "";
+  preflight_duration_sec?: number;
+  preflight_declaration: boolean;
+  preflight_declared_at?: string;
+  pencil_whipping_suspected: boolean;
+  acknowledged_open_issue_ids: string[];
+  last_device_battery_pct?: number;
+  last_device_is_charging?: boolean;
+  battery_loss_detected: boolean;
+  moving_duration_sec: number;
+  standby_duration_sec: number;
+  telemetry_coverage_pct?: number;
+  gps_offline_incidents_count: number;
+  closed_by_fallback_user_id?: string;
+  closed_by_fallback_name?: string;
+  fallback_close_reason?: string;
+  work_hours_24h: number;
+  rest_hours_since_last?: number;
+  fatigue_warning: boolean;
+  fatigue_reason?: string;
+  is_exception: boolean;
   sort_time: string;
 }
 
@@ -1440,6 +1523,9 @@ export interface TripFlightReportSummary {
   active_live_trips: number;
   completed_trips: number;
   attention_trips: number;
+  exception_trips: number;
+  no_go_trips: number;
+  battery_loss_trips: number;
   total_distance_km: number;
   total_duration_minutes: number;
   total_expenses: number;
@@ -1460,4 +1546,6 @@ export interface TripFlightDossier extends TripFlightReportItem {
   post_flight: TripFlightPhase;
   expenses: TripFlightExpense[];
   linked_issues: TripFlightLinkedIssue[];
+  impacted_bookings: ImpactedBookingSummary[];
+  active_warranties: VehicleWarrantyInfo[];
 }

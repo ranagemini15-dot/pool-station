@@ -91,6 +91,23 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	pkg.RespondOK(w, http.StatusOK, "Issue kendaraan berhasil diperbarui", item, nil)
 }
 
+// DriverVerifyIssue handles POST /api/v1/issues/{id}/driver-verify.
+func (h *Handler) DriverVerifyIssue(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		pkg.RespondError(w, http.StatusBadRequest, "INVALID_ID", "Parameter id issue harus berupa UUID valid")
+		return
+	}
+	var req DriverVerifyIssueRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	item, err := h.svc.DriverVerifyIssue(r.Context(), id, req)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Hasil perbaikan issue berhasil diverifikasi oleh supir", item, nil)
+}
+
 // ConvertIssuesToWorkOrder handles POST /api/v1/issues/convert-to-work-order.
 func (h *Handler) ConvertIssuesToWorkOrder(w http.ResponseWriter, r *http.Request) {
 	var req ConvertIssuesToWorkOrderRequest

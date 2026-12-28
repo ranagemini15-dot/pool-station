@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -108,6 +109,19 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
   DateTime? _lastStreamFixAt;
   bool _sending = false;
   final List<SopTelemetryPoint> _offlineQueue = <SopTelemetryPoint>[];
+  final Battery _battery = Battery();
+
+  Future<({int? level, bool? isCharging})> _readBatteryInfo() async {
+    try {
+      final level = await _battery.batteryLevel;
+      final bState = await _battery.batteryState;
+      final charging =
+          bState == BatteryState.charging || bState == BatteryState.full;
+      return (level: level.clamp(0, 100), isCharging: charging);
+    } catch (_) {
+      return (level: null, isCharging: null);
+    }
+  }
 
   @override
   DriverGpsState build() {
@@ -171,6 +185,9 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
             longitude: r.lon,
             speedKmh: r.speed ?? 0,
             heading: 0,
+            batteryLevel: r.batteryLevel,
+            isCharging: r.isCharging,
+            isMockLocation: r.isMockLocation,
             recordedAt: DateTime.tryParse(r.recordedAt)?.toUtc() ?? DateTime.now().toUtc(),
           ),
         );
@@ -199,6 +216,9 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
         lat: pt.latitude,
         lon: pt.longitude,
         speed: pt.speedKmh,
+        batteryLevel: pt.batteryLevel,
+        isCharging: pt.isCharging,
+        isMockLocation: pt.isMockLocation,
         eventType: 'PING',
         recordedAt: pt.recordedAt,
       );
@@ -452,12 +472,16 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
   }
 
   Future<void> _handlePosition(String bookingId, Position pos) async {
+    final bat = await _readBatteryInfo();
     final pt = SopTelemetryPoint(
       bookingId: bookingId,
       latitude: pos.latitude,
       longitude: pos.longitude,
       speedKmh: (pos.speed.isFinite && pos.speed > 0) ? pos.speed * 3.6 : 0,
       heading: (pos.heading.isFinite && pos.heading >= 0) ? pos.heading : 0,
+      batteryLevel: bat.level,
+      isCharging: bat.isCharging,
+      isMockLocation: pos.isMocked,
       recordedAt: DateTime.now().toUtc(),
     );
 
@@ -498,6 +522,9 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
           longitude: pt.longitude,
           speedKmh: pt.speedKmh,
           heading: pt.heading,
+          batteryLevel: pt.batteryLevel,
+          isCharging: pt.isCharging,
+          isMockLocation: pt.isMockLocation,
         );
       }
 
@@ -558,6 +585,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
 
   Future<void> _reportDeviceEvent(String bookingId, String eventType) async {
     try {
+      final bat = await _readBatteryInfo();
       final res = await ref
           .read(poolStationApiProvider)
           .sendSopTelemetryHeartbeat(
@@ -565,6 +593,8 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
             eventType: eventType,
             latitude: state.lastLat,
             longitude: state.lastLon,
+            batteryLevel: bat.level,
+            isCharging: bat.isCharging,
           );
       await _handleAutoStopIfNeeded(bookingId, res);
     } catch (_) {

@@ -110,6 +110,9 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/driver/history", h.ListDriverJobHistory)
 	r.Get("/reports/trips", h.ListTripFlightReports)
 	r.Get("/reports/trips/{kind}/{id}", h.GetTripFlightDossier)
+	r.With(middleware.Idempotency).Post("/reports/trips/{kind}/{id}/fallback-close", h.FallbackCloseTrip)
+	r.Get("/drivers/fatigue-summary", h.GetDriversFatigueSummary)
+	r.Get("/sop/preflight-context", h.GetPreflightContext)
 	r.Get("/driver/schedule", h.GetDriverUnifiedSchedule)
 	r.Post("/driver/expenses/upload-receipt", h.UploadExpenseReceipt)
 	r.Post("/media/upload", h.UploadMedia)
@@ -1569,7 +1572,16 @@ WHERE tenant_id = $1 AND id = $2
 		earliest := startTime.Add(-time.Duration(graceMin) * time.Minute)
 		wibLoc := time.FixedZone("WIB", 7*3600)
 
+		if err := pkg.ValidateNoLocalDeviceMediaPath(req.PhotoURLs); err != nil {
+			return fmt.Errorf("LOCAL_MEDIA:%s", err.Error())
+		}
+		prePinsJSON, pinErr := validateAndStripDamagePins(req.PreflightDamagePins)
+		if pinErr != nil {
+			return fmt.Errorf("LOCAL_MEDIA:%s", pinErr.Error())
+		}
+
 		trimmedNotes := strings.TrimSpace(req.Notes)
+		isAdminActor := strings.EqualFold(role, "ADMIN_GA") || strings.EqualFold(role, "SUPER_ADMIN")
 		if !isEmergency {
 			if driverMode == "INTERNAL_DRIVER" && strings.EqualFold(role, "DRIVER") {
 				var ackStatus string
@@ -1604,12 +1616,56 @@ WHERE tenant_id = $1 AND id = $2
 			if len(trimmedNotes) < 3 {
 				return errors.New("NOTES_REQUIRED:Catatan tambahan kondisi kendaraan wajib diisi minimal 3 karakter sebelum memulai perjalanan.")
 			}
+			if req.PreflightDeclaration != nil && !*req.PreflightDeclaration {
+				return errors.New("DECLARATION_REQUIRED:Pernyataan kelayakan jalan Pre-Flight wajib disetujui sebelum memulai perjalanan.")
+			}
 			if req.ReadyConfirmed != nil && !*req.ReadyConfirmed {
 				return errors.New("READY_CONFIRM_REQUIRED:Centang konfirmasi memulai perjalanan setelah dokumen dan kondisi kendaraan lengkap.")
+			}
+			// Closed-loop open defects acknowledgement (required for non-admin drivers when open issues exist)
+			if !isAdminActor && req.PreflightDeclaration != nil {
+				openRows, oErr := tx.Query(ctx, `
+					SELECT id::text, issue_number
+					FROM ops_issues
+					WHERE tenant_id = $1 AND vehicle_id = $2 AND status IN ('OPEN', 'TRIAGED', 'IN_WORK_ORDER')
+				`, tenantID, vehicleID)
+				if oErr == nil {
+					ackSet := make(map[string]bool, len(req.AcknowledgedOpenIssueIDs))
+					for _, id := range req.AcknowledgedOpenIssueIDs {
+						ackSet[strings.ToLower(strings.TrimSpace(id))] = true
+					}
+					missing := make([]string, 0)
+					for openRows.Next() {
+						var oID, oNum string
+						if sErr := openRows.Scan(&oID, &oNum); sErr == nil {
+							if !ackSet[strings.ToLower(oID)] {
+								missing = append(missing, oNum)
+							}
+						}
+					}
+					openRows.Close()
+					if len(missing) > 0 {
+						return fmt.Errorf("OPEN_DEFECTS_ACK:Wajib membaca & mencentang Acknowledge atas temuan aktif unit: %s", strings.Join(missing, ", "))
+					}
+				}
 			}
 		} else if len(req.PhotoURLs) < 1 {
 			return errors.New("PHOTOS_1:Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.")
 		}
+
+		preDecl := false
+		if req.PreflightDeclaration != nil {
+			preDecl = *req.PreflightDeclaration
+		} else if req.ReadyConfirmed == nil || *req.ReadyConfirmed {
+			preDecl = true
+		}
+		ackJSON, _ := json.Marshal(func() []string {
+			if req.AcknowledgedOpenIssueIDs == nil {
+				return []string{}
+			}
+			return req.AcknowledgedOpenIssueIDs
+		}())
+		pencilSuspected := req.PreflightDurationSec != nil && *req.PreflightDurationSec > 0 && *req.PreflightDurationSec < 20
 
 		storedPhotoURLs, pErr := h.persistInspectionPhotoURLs(ctx, tenantID, bookingCode, req.PhotoURLs, "PRE")
 		if pErr != nil {
@@ -1649,8 +1705,10 @@ INSERT INTO bkg_sop_workflows (
 tenant_id, booking_id, requires_gps_tracking, sop_stage,
 pre_checkout_by, pre_checkout_channel, pre_checkout_completed_at,
 pre_checkout_odometer_km, pre_checkout_fuel_pct, pre_checkout_etoll_balance,
-pre_checkout_checklist_json, pre_checkout_photo_urls, updated_at
-) VALUES ($1, $2, $3, 'PRECHECK_READY_FOR_GATE', $4, $5, NOW(), $6, $7, $8, $9::jsonb, $10::jsonb, NOW())
+pre_checkout_checklist_json, pre_checkout_photo_urls,
+preflight_duration_sec, preflight_declaration, preflight_declared_at,
+acknowledged_open_issue_ids, preflight_damage_pins, updated_at
+) VALUES ($1, $2, $3, 'PRECHECK_READY_FOR_GATE', $4, $5, NOW(), $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, CASE WHEN $12 THEN NOW() ELSE NULL END, $13::jsonb, $14::jsonb, NOW())
 ON CONFLICT (tenant_id, booking_id) DO UPDATE SET
 sop_stage = 'PRECHECK_READY_FOR_GATE',
 pre_checkout_by = EXCLUDED.pre_checkout_by,
@@ -1661,10 +1719,16 @@ pre_checkout_fuel_pct = EXCLUDED.pre_checkout_fuel_pct,
 pre_checkout_etoll_balance = EXCLUDED.pre_checkout_etoll_balance,
 pre_checkout_checklist_json = EXCLUDED.pre_checkout_checklist_json,
 pre_checkout_photo_urls = EXCLUDED.pre_checkout_photo_urls,
+preflight_duration_sec = EXCLUDED.preflight_duration_sec,
+preflight_declaration = EXCLUDED.preflight_declaration,
+preflight_declared_at = EXCLUDED.preflight_declared_at,
+acknowledged_open_issue_ids = EXCLUDED.acknowledged_open_issue_ids,
+preflight_damage_pins = EXCLUDED.preflight_damage_pins,
 updated_at = NOW()
 `, tenantID, bookingID, requiresGPS, actorID, req.Channel,
 			req.OdometerKM, req.FuelLevelPct, req.EtollBalance,
-			string(chkJSON), string(photoJSON))
+			string(chkJSON), string(photoJSON),
+			req.PreflightDurationSec, preDecl, string(ackJSON), prePinsJSON)
 		if err != nil {
 			return err
 		}
@@ -1688,15 +1752,18 @@ WHERE tenant_id = $1 AND id = $2
 		}
 
 		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", auditAction, "bkg_bookings", bookingID.String(), map[string]any{
-			"booking_code":    bookingCode,
-			"odometer_km":     req.OdometerKM,
-			"fuel_pct":        req.FuelLevelPct,
-			"photos_count":    len(storedPhotoURLs),
-			"documents_count": len(req.DocumentChecklist),
-			"notes":           trimmedNotes,
-			"ready_confirmed": req.ReadyConfirmed == nil || *req.ReadyConfirmed,
-			"channel":         req.Channel,
-			"is_emergency":    isEmergency,
+			"booking_code":              bookingCode,
+			"odometer_km":               req.OdometerKM,
+			"fuel_pct":                  req.FuelLevelPct,
+			"photos_count":              len(storedPhotoURLs),
+			"documents_count":           len(req.DocumentChecklist),
+			"notes":                     trimmedNotes,
+			"ready_confirmed":           req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+			"preflight_duration_sec":    req.PreflightDurationSec,
+			"preflight_declaration":     preDecl,
+			"pencil_whipping_suspected": pencilSuspected,
+			"channel":                   req.Channel,
+			"is_emergency":              isEmergency,
 		}, auditReason, platform)
 
 		items, err := h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
@@ -1704,6 +1771,9 @@ WHERE tenant_id = $1 AND id = $2
 			return errors.New("gagal memuat ulang workflow booking")
 		}
 		result = items[0]
+		result.PreflightDurationSec = req.PreflightDurationSec
+		result.PreflightDeclaration = preDecl
+		result.PencilWhippingSuspected = pencilSuspected
 		return nil
 	})
 	if err != nil {
@@ -1723,6 +1793,12 @@ WHERE tenant_id = $1 AND id = $2
 			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_5_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_5_REQUIRED:"))
 		case strings.HasPrefix(msg, "NOTES_REQUIRED:"):
 			writeErr(w, http.StatusUnprocessableEntity, "NOTES_REQUIRED", strings.TrimPrefix(msg, "NOTES_REQUIRED:"))
+		case strings.HasPrefix(msg, "LOCAL_MEDIA:"):
+			writeErr(w, http.StatusUnprocessableEntity, "LOCAL_MEDIA_PATH_FORBIDDEN", strings.TrimPrefix(msg, "LOCAL_MEDIA:"))
+		case strings.HasPrefix(msg, "DECLARATION_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PREFLIGHT_DECLARATION_REQUIRED", strings.TrimPrefix(msg, "DECLARATION_REQUIRED:"))
+		case strings.HasPrefix(msg, "OPEN_DEFECTS_ACK:"):
+			writeErr(w, http.StatusUnprocessableEntity, "OPEN_DEFECTS_ACK_REQUIRED", strings.TrimPrefix(msg, "OPEN_DEFECTS_ACK:"))
 		case strings.HasPrefix(msg, "READY_CONFIRM_REQUIRED:"):
 			writeErr(w, http.StatusUnprocessableEntity, "READY_CONFIRM_REQUIRED", strings.TrimPrefix(msg, "READY_CONFIRM_REQUIRED:"))
 		case strings.HasPrefix(msg, "STORAGE_ERROR:"):
@@ -1943,6 +2019,10 @@ updated_at = NOW()
 			writeErr(w, http.StatusConflict, "PRECHECK_REQUIRED", strings.TrimPrefix(msg, "PRECHECK_REQUIRED:"))
 		case strings.HasPrefix(msg, "CONFLICT:"):
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
+		case strings.HasPrefix(msg, "LOCAL_MEDIA:"):
+			writeErr(w, http.StatusUnprocessableEntity, "LOCAL_MEDIA_PATH_FORBIDDEN", strings.TrimPrefix(msg, "LOCAL_MEDIA:"))
+		case strings.HasPrefix(msg, "INVALID_CLEARANCE:"):
+			writeErr(w, http.StatusUnprocessableEntity, "INVALID_CLEARANCE_STATUS", strings.TrimPrefix(msg, "INVALID_CLEARANCE:"))
 		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
 			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
 		case strings.HasPrefix(msg, "PHOTOS_5_REQUIRED:"):
@@ -2091,15 +2171,17 @@ func (h *Handler) executePostCheckin(w http.ResponseWriter, r *http.Request, ten
 	ctx := r.Context()
 	var result SOPWorkflowDetail
 	err := h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var status, bookingCode string
+		var status, bookingCode, plateNumber string
+		var vehicleID uuid.UUID
 		var preOdo sql.NullInt32
 		var gateReturnedAt sql.NullTime
 		err := tx.QueryRow(ctx, `
-SELECT b.status::text, b.booking_code, w.pre_checkout_odometer_km, w.gate_returned_at
+SELECT b.status::text, b.booking_code, b.vehicle_id, v.plate_number, w.pre_checkout_odometer_km, w.gate_returned_at
 FROM bkg_bookings b
+JOIN flt_vehicles v ON v.id = b.vehicle_id AND v.tenant_id = b.tenant_id
 LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
 WHERE b.tenant_id = $1 AND b.id = $2
-`, tenantID, bookingID).Scan(&status, &bookingCode, &preOdo, &gateReturnedAt)
+`, tenantID, bookingID).Scan(&status, &bookingCode, &vehicleID, &plateNumber, &preOdo, &gateReturnedAt)
 		if err != nil {
 			return errors.New("NOT_FOUND:Booking tidak ditemukan.")
 		}
@@ -2109,8 +2191,24 @@ WHERE b.tenant_id = $1 AND b.id = $2
 		if !gateReturnedAt.Valid {
 			return errors.New("GATE_RETURN_REQUIRED:Inspeksi akhir hanya dapat diisi setelah Pos Security memindai kendaraan masuk gerbang pool.")
 		}
-		if preOdo.Valid && req.OdometerKM < int(preOdo.Int32) {
+		if preOdo.Valid && req.OdometerKM < int(preOdo.Int32) && strings.TrimSpace(req.OdometerOverrideReason) == "" {
 			return fmt.Errorf("VALIDATION:Odometer akhir (%d km) tidak boleh lebih kecil dari odometer awal (%d km).", req.OdometerKM, preOdo.Int32)
+		}
+		clearance := strings.ToUpper(strings.TrimSpace(req.DriverClearanceStatus))
+		if clearance == "" {
+			clearance = "GO"
+		}
+		switch clearance {
+		case "GO", "GO_WITH_DEFECT", "NO_GO":
+		default:
+			return errors.New("INVALID_CLEARANCE:driver_clearance_status harus GO, GO_WITH_DEFECT, atau NO_GO.")
+		}
+		if err := pkg.ValidateNoLocalDeviceMediaPath(req.PhotoURLs); err != nil {
+			return fmt.Errorf("LOCAL_MEDIA:%s", err.Error())
+		}
+		postPinsJSON, pinErr := validateAndStripDamagePins(req.PostflightDamagePins)
+		if pinErr != nil {
+			return fmt.Errorf("LOCAL_MEDIA:%s", pinErr.Error())
 		}
 
 		trimmedNotes := strings.TrimSpace(req.Notes)
@@ -2131,8 +2229,9 @@ INSERT INTO bkg_sop_workflows (
 tenant_id, booking_id, sop_stage,
 post_checkin_by, post_checkin_completed_at,
 post_checkin_odometer_km, post_checkin_fuel_pct,
-post_checkin_etoll_balance, post_checkin_photo_urls, post_checkin_notes, updated_at
-) VALUES ($1, $2, 'POSTCHECK_DONE_AWAITING_KEY', $3, NOW(), $4, $5, $6, $7::jsonb, NULLIF($8, ''), NOW())
+post_checkin_etoll_balance, post_checkin_photo_urls, post_checkin_notes,
+driver_clearance_status, postflight_damage_pins, updated_at
+) VALUES ($1, $2, 'POSTCHECK_DONE_AWAITING_KEY', $3, NOW(), $4, $5, $6, $7::jsonb, NULLIF($8, ''), $9, $10::jsonb, NOW())
 ON CONFLICT (tenant_id, booking_id) DO UPDATE SET
 sop_stage = 'POSTCHECK_DONE_AWAITING_KEY',
 post_checkin_by = EXCLUDED.post_checkin_by,
@@ -2142,18 +2241,46 @@ post_checkin_fuel_pct = EXCLUDED.post_checkin_fuel_pct,
 post_checkin_etoll_balance = EXCLUDED.post_checkin_etoll_balance,
 post_checkin_photo_urls = EXCLUDED.post_checkin_photo_urls,
 post_checkin_notes = EXCLUDED.post_checkin_notes,
+driver_clearance_status = EXCLUDED.driver_clearance_status,
+postflight_damage_pins = EXCLUDED.postflight_damage_pins,
 updated_at = NOW()
-`, tenantID, bookingID, actorID, req.OdometerKM, req.FuelLevelPct, req.EtollBalance, string(photoJSON), trimmedNotes)
+`, tenantID, bookingID, actorID, req.OdometerKM, req.FuelLevelPct, req.EtollBalance, string(photoJSON), trimmedNotes, clearance, postPinsJSON)
 		if err != nil {
 			return err
 		}
 
+		melOut := &MELOutcome{
+			ClearanceStatus:  clearance,
+			ImpactedBookings: []ImpactedBookingSummary{},
+			ActiveWarranties: []VehicleWarrantyInfo{},
+		}
+		if clearance == "GO_WITH_DEFECT" || clearance == "NO_GO" {
+			odoVal := req.OdometerKM
+			issID, issNo, _ := h.createIssueForPostFlightMEL(ctx, tx, tenantID, vehicleID, &bookingID, actorID, plateNumber, clearance, trimmedNotes, "", &odoVal, storedPhotoURLs)
+			melOut.CreatedIssueID = issID
+			melOut.CreatedIssueNumber = issNo
+			melOut.ActiveWarranties = h.loadActiveWarrantiesForVehicle(ctx, tx, tenantID, vehicleID)
+			if clearance == "NO_GO" {
+				_, _ = tx.Exec(ctx, `UPDATE flt_vehicles SET status = 'MAINTENANCE', updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, vehicleID)
+				melOut.VehicleLocked = true
+				melOut.ImpactedBookings = loadImpactedBookings48h(ctx, tx, tenantID, vehicleID, bookingID)
+				writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", "MEL_NO_GO_LOCKED", "flt_vehicles", vehicleID.String(), map[string]any{
+					"booking_code":      bookingCode,
+					"issue_number":      issNo,
+					"impacted_count":    len(melOut.ImpactedBookings),
+					"active_warranties": len(melOut.ActiveWarranties),
+				}, trimmedNotes, platform)
+			}
+		}
+
 		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", "POST_CHECKIN_SUBMITTED", "bkg_bookings", bookingID.String(), map[string]any{
-			"booking_code": bookingCode,
-			"odometer_km":  req.OdometerKM,
-			"fuel_pct":     req.FuelLevelPct,
-			"photos_count": len(storedPhotoURLs),
-			"notes":        trimmedNotes,
+			"booking_code":            bookingCode,
+			"odometer_km":             req.OdometerKM,
+			"fuel_pct":                req.FuelLevelPct,
+			"photos_count":            len(storedPhotoURLs),
+			"driver_clearance_status": clearance,
+			"created_issue_number":    melOut.CreatedIssueNumber,
+			"notes":                   trimmedNotes,
 		}, trimmedNotes, platform)
 
 		items, err := h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
@@ -2161,6 +2288,8 @@ updated_at = NOW()
 			return errors.New("gagal memuat workflow setelah inspeksi akhir")
 		}
 		result = items[0]
+		result.DriverClearanceStatus = clearance
+		result.MELOutcome = melOut
 		return nil
 	})
 	if err != nil {
@@ -2172,6 +2301,10 @@ updated_at = NOW()
 			writeErr(w, http.StatusUnprocessableEntity, "INVALID_ODOMETER", strings.TrimPrefix(msg, "VALIDATION:"))
 		case strings.HasPrefix(msg, "CONFLICT:"):
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
+		case strings.HasPrefix(msg, "LOCAL_MEDIA:"):
+			writeErr(w, http.StatusUnprocessableEntity, "LOCAL_MEDIA_PATH_FORBIDDEN", strings.TrimPrefix(msg, "LOCAL_MEDIA:"))
+		case strings.HasPrefix(msg, "INVALID_CLEARANCE:"):
+			writeErr(w, http.StatusUnprocessableEntity, "INVALID_CLEARANCE_STATUS", strings.TrimPrefix(msg, "INVALID_CLEARANCE:"))
 		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
 			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
 		case strings.HasPrefix(msg, "PHOTOS_5_REQUIRED:"):
@@ -2225,14 +2358,14 @@ func (h *Handler) ConfirmKeyReturn(w http.ResponseWriter, r *http.Request) {
 	var result SOPWorkflowDetail
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var vehicleID uuid.UUID
-		var status, bookingCode string
+		var status, bookingCode, clearance string
 		var postOdo sql.NullInt32
 		err := tx.QueryRow(ctx, `
-SELECT b.vehicle_id, b.status::text, b.booking_code, w.post_checkin_odometer_km
+SELECT b.vehicle_id, b.status::text, b.booking_code, w.post_checkin_odometer_km, COALESCE(w.driver_clearance_status, 'GO')
 FROM bkg_bookings b
 LEFT JOIN bkg_sop_workflows w ON w.booking_id = b.id AND w.tenant_id = b.tenant_id
 WHERE b.tenant_id = $1 AND b.id = $2
-`, tenantID, bookingID).Scan(&vehicleID, &status, &bookingCode, &postOdo)
+`, tenantID, bookingID).Scan(&vehicleID, &status, &bookingCode, &postOdo, &clearance)
 		if err != nil {
 			return errors.New("NOT_FOUND:Booking tidak ditemukan.")
 		}
@@ -2240,21 +2373,25 @@ WHERE b.tenant_id = $1 AND b.id = $2
 			return fmt.Errorf("CONFLICT:Status booking tidak sah untuk penutupan kunci (status saat ini: %s).", status)
 		}
 
-		// Tutup booking -> COMPLETED & kembalikan unit -> AVAILABLE (+ update odometer)
+		// Tutup booking -> COMPLETED & kembalikan unit -> AVAILABLE (KADANG tetap MAINTENANCE jika MEL NO_GO)
 		if _, err := tx.Exec(ctx, `UPDATE bkg_bookings SET status = 'COMPLETED', updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, bookingID); err != nil {
 			return err
+		}
+		nextVehStatus := "AVAILABLE"
+		if strings.EqualFold(clearance, "NO_GO") {
+			nextVehStatus = "MAINTENANCE"
 		}
 		if postOdo.Valid && postOdo.Int32 > 0 {
 			_, _ = tx.Exec(ctx, `
 UPDATE flt_vehicles
-SET status = 'AVAILABLE', current_odometer_km = GREATEST(current_odometer_km, $3), updated_at = NOW()
+SET status = $4, current_odometer_km = GREATEST(current_odometer_km, $3), updated_at = NOW()
 WHERE tenant_id = $1 AND id = $2
-`, tenantID, vehicleID, int(postOdo.Int32))
+`, tenantID, vehicleID, int(postOdo.Int32), nextVehStatus)
 		} else {
 			_, _ = tx.Exec(ctx, `
-UPDATE flt_vehicles SET status = 'AVAILABLE', updated_at = NOW()
+UPDATE flt_vehicles SET status = $3, updated_at = NOW()
 WHERE tenant_id = $1 AND id = $2
-`, tenantID, vehicleID)
+`, tenantID, vehicleID, nextVehStatus)
 		}
 
 		_, err = tx.Exec(ctx, `
@@ -2432,6 +2569,19 @@ $6, $7, $8
 			if insErr == nil {
 				ingested++
 			}
+			bat := pt.BatteryLevel
+			if bat == nil {
+				bat = req.BatteryLevel
+			}
+			chg := pt.IsCharging
+			if chg == nil {
+				chg = req.IsCharging
+			}
+			mock := pt.IsMockLocation
+			if mock == nil {
+				mock = req.IsMockLocation
+			}
+			h.updateWorkflowTelemetryStep(ctx, tx, tenantID, bookingID, pt.SpeedKMH, bat, chg, mock, recAt, actorID, role, platform)
 		}
 
 		_, _ = tx.Exec(ctx, `

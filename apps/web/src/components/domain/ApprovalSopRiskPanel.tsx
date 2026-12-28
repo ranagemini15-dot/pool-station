@@ -9,7 +9,9 @@ import {
   MapPin,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
+import { getDriverScores, type DriverSafetyScore } from "@/lib/fleetio-api";
 import { useRole } from "./RoleContext";
 import {
   extractPersonaRole,
@@ -27,6 +29,7 @@ interface EnrichedApprovalItem {
   requesterId: string;
   workflow: SOPWorkflowItem;
   compliance: UserComplianceSummary | null;
+  safetyScore: DriverSafetyScore | null;
 }
 
 export function ApprovalSopRiskPanel() {
@@ -37,6 +40,7 @@ export function ApprovalSopRiskPanel() {
   const canReviewAudit = role === "ADMIN_GA" || role === "SUPER_ADMIN";
 
   const [items, setItems] = React.useState<EnrichedApprovalItem[]>([]);
+  const [fleetScores, setFleetScores] = React.useState<DriverSafetyScore[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
 
@@ -57,7 +61,19 @@ export function ApprovalSopRiskPanel() {
     if (!canSee) return;
     setLoading(true);
     try {
-      const pending = await fetchBookingsByStatusRaw(auth, "PENDING_APPROVAL", 25);
+      const [pending, scores] = await Promise.all([
+        fetchBookingsByStatusRaw(auth, "PENDING_APPROVAL", 25),
+        getDriverScores().catch(() => [] as DriverSafetyScore[]),
+      ]);
+      setFleetScores(scores);
+
+      const scoreByUserId = new Map<string, DriverSafetyScore>();
+      const scoreByName = new Map<string, DriverSafetyScore>();
+      for (const sc of scores) {
+        if (sc.user_id) scoreByUserId.set(sc.user_id, sc);
+        if (sc.full_name) scoreByName.set(sc.full_name.trim().toLowerCase(), sc);
+      }
+
       const uniqueUsers = Array.from(
         new Set(pending.map((b) => b.requester_id).filter(Boolean))
       );
@@ -74,11 +90,16 @@ export function ApprovalSopRiskPanel() {
         pending.map(async (b) => {
           const wf = await fetchBookingSopWorkflow(auth, b.id).catch(() => null);
           if (wf) {
+            const matchedScore =
+              scoreByUserId.get(b.requester_id) ??
+              scoreByName.get((wf.requester_name || "").trim().toLowerCase()) ??
+              null;
             enriched.push({
               bookingId: b.id,
               requesterId: b.requester_id,
               workflow: wf,
               compliance: compMap.get(b.requester_id) ?? null,
+              safetyScore: matchedScore,
             });
           }
         })
@@ -154,6 +175,31 @@ export function ApprovalSopRiskPanel() {
   const flaggedCount = items.filter(
     (i) => (i.compliance?.total_gps_violations ?? 0) > 0
   ).length;
+  const avgScore90d =
+    fleetScores.length > 0
+      ? Math.round(
+          fleetScores.reduce((acc, s) => acc + s.score, 0) / fleetScores.length
+        )
+      : null;
+  const coachingCount = fleetScores.filter(
+    (s) => s.tier === "NEEDS_COACHING"
+  ).length;
+
+  const scoreTierLabel = (tier: DriverSafetyScore["tier"]) => {
+    if (tier === "EXCELLENT") return "Sangat Baik";
+    if (tier === "GOOD") return "Baik";
+    return "Perlu Pembinaan";
+  };
+
+  const scoreTierCls = (tier: DriverSafetyScore["tier"]) => {
+    if (tier === "EXCELLENT") {
+      return "bg-status-available-soft text-status-available";
+    }
+    if (tier === "GOOD") {
+      return "bg-status-due-soon-soft text-status-due-soon";
+    }
+    return "bg-status-overdue-soft text-status-overdue";
+  };
 
   return (
     <section className="rounded-2xl border border-border bg-card p-4 shadow-xs space-y-3">
@@ -162,14 +208,36 @@ export function ApprovalSopRiskPanel() {
           <ShieldAlert className="h-4 w-4 text-primary" />
           <div>
             <h2 className="text-sm font-bold text-foreground">
-              Ringkasan Jalur Persetujuan & Audit Kepatuhan GPS (SOP v2.7)
+              Ringkasan Jalur Persetujuan &amp; Audit Kepatuhan GPS (SOP v2.7)
             </h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground tabular-nums">
               Jalur Cepat: <strong>{fastTrackCount}</strong> · 2 Lapis (Atasan → GA):{" "}
               <strong>{twoStepCount}</strong> · Pemohon dengan catatan GPS (90 hari):{" "}
-              <strong className={flaggedCount > 0 ? "text-amber-700" : ""}>
+              <strong className={flaggedCount > 0 ? "text-status-due-soon" : ""}>
                 {flaggedCount}
               </strong>
+              {avgScore90d != null && (
+                <>
+                  {" "}
+                  · Skor Kepatuhan 90 Hari (rata-rata):{" "}
+                  <strong
+                    className={
+                      avgScore90d >= 85
+                        ? "text-status-available"
+                        : avgScore90d >= 70
+                          ? "text-status-due-soon"
+                          : "text-status-overdue"
+                    }
+                  >
+                    {avgScore90d}/100
+                  </strong>
+                  {coachingCount > 0 && (
+                    <span className="ml-1 rounded-full bg-status-overdue-soft px-1.5 py-0.5 text-[10px] font-bold text-status-overdue">
+                      {coachingCount} perlu pembinaan
+                    </span>
+                  )}
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -203,7 +271,7 @@ export function ApprovalSopRiskPanel() {
 
       {items.length > 0 && (
         <div className="grid gap-2.5 md:grid-cols-2">
-          {items.map(({ bookingId, workflow, compliance }) => {
+          {items.map(({ bookingId, workflow, compliance, safetyScore }) => {
             const violations = compliance?.total_gps_violations ?? 0;
             const isFast = workflow.approval_track === "FAST_TRACK_GA";
             return (
@@ -213,7 +281,7 @@ export function ApprovalSopRiskPanel() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <p className="font-mono font-bold text-primary">
+                    <p className="font-mono font-bold text-primary tabular-nums">
                       {workflow.booking_code} · {workflow.plate_number}
                     </p>
                     <p className="font-semibold text-foreground">
@@ -228,8 +296,8 @@ export function ApprovalSopRiskPanel() {
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                       isFast
-                        ? "bg-emerald-100 text-emerald-800"
-                        : "bg-amber-100 text-amber-800"
+                        ? "bg-status-available-soft text-status-available"
+                        : "bg-status-due-soon-soft text-status-due-soon"
                     }`}
                   >
                     {isFast ? "Jalur Cepat (1-Klik GA)" : "2 Lapis (Atasan → GA)"}
@@ -237,17 +305,29 @@ export function ApprovalSopRiskPanel() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-                  {violations > 0 ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 font-bold text-rose-800">
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      {violations}x GPS Mati ≥10m (90 hari)
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Kepatuhan GPS 90 Hari Bersih
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {violations > 0 ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-status-overdue-soft px-2.5 py-0.5 font-bold text-status-overdue tabular-nums">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        {violations}x GPS Mati ≥10m (90 hari)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-semibold text-status-available">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Kepatuhan GPS 90 Hari Bersih
+                      </span>
+                    )}
+                    {safetyScore && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${scoreTierCls(
+                          safetyScore.tier
+                        )}`}
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        Skor {safetyScore.score}/100 · {scoreTierLabel(safetyScore.tier)}
+                      </span>
+                    )}
+                  </div>
 
                   {compliance && compliance.recent_incidents.length > 0 && (
                     <button
@@ -337,7 +417,7 @@ export function ApprovalSopRiskPanel() {
                         type="button"
                         disabled={reviewBusyId === inc.id}
                         onClick={() => handleDecideIncident(inc, "VALID_VIOLATION")}
-                        className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        className="rounded-lg bg-status-overdue px-2.5 py-1 text-[11px] font-bold text-primary-foreground disabled:opacity-50"
                       >
                         Tetapkan Pelanggaran
                       </button>
@@ -345,7 +425,7 @@ export function ApprovalSopRiskPanel() {
                         type="button"
                         disabled={reviewBusyId === inc.id}
                         onClick={() => handleDecideIncident(inc, "EXCUSED")}
-                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        className="rounded-lg bg-status-available px-2.5 py-1 text-[11px] font-bold text-primary-foreground disabled:opacity-50"
                       >
                         Maafkan (Excused)
                       </button>

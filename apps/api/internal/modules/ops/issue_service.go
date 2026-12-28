@@ -140,6 +140,58 @@ func (s *Service) CreateIssue(ctx context.Context, req CreateIssueRequest) (*Iss
 	return created, nil
 }
 
+// DriverVerifyIssue records driver confirmation that a post-WO repair issue has been verified in the field.
+func (s *Service) DriverVerifyIssue(ctx context.Context, id uuid.UUID, req DriverVerifyIssueRequest) (*Issue, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+	if meta.UserID == nil || *meta.UserID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusUnauthorized, "UNAUTHORIZED", "Identitas pengguna wajib diisi")
+	}
+	note := strings.TrimSpace(req.Note)
+	var updated *Issue
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		before, err := s.repo.GetIssueByID(ctx, tx, meta.TenantID, id, true)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pkg.NewAppError(http.StatusNotFound, "ISSUE_NOT_FOUND", "Issue kendaraan tidak ditemukan")
+		}
+		eligible := before.Status == "RESOLVED" || before.Status == "CLOSED"
+		if !eligible && before.Status == "IN_WORK_ORDER" && before.WorkOrderID != nil {
+			var woStatus string
+			if qErr := tx.QueryRow(ctx, `SELECT status::text FROM ops_work_orders WHERE tenant_id = $1 AND id = $2`, meta.TenantID, *before.WorkOrderID).Scan(&woStatus); qErr == nil {
+				eligible = woStatus == "COMPLETED" || woStatus == "DONE"
+			}
+		}
+		if !eligible {
+			return pkg.NewAppError(http.StatusConflict, "ISSUE_NOT_READY_FOR_VERIFY", "Verifikasi supir hanya untuk issue yang sudah selesai diperbaiki (RESOLVED/CLOSED atau WO selesai).")
+		}
+		after, err := s.repo.DriverVerifyIssue(ctx, tx, meta.TenantID, id, *meta.UserID, note)
+		if err != nil {
+			return err
+		}
+		auditReason := note
+		if auditReason == "" {
+			auditReason = fmt.Sprintf("Supir memverifikasi hasil perbaikan issue %s", after.IssueNumber)
+		}
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "ops", "ISSUE_DRIVER_VERIFIED", "ops_issues", after.ID.String(), before, after, auditReason)); err != nil {
+			return err
+		}
+		updated = after
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil {
+		updated.PhotoURLs = s.signURLs(updated.PhotoURLs)
+	}
+	return updated, nil
+}
+
 func (s *Service) UpdateIssue(ctx context.Context, id uuid.UUID, req UpdateIssueRequest) (*Issue, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {
