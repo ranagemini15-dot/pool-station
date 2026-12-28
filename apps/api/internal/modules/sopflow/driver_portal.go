@@ -74,6 +74,11 @@ type DriverAssignmentScheduleItem struct {
 	DriverAckAt          *time.Time `json:"driver_ack_at,omitempty"`
 	DriverAppealCategory string     `json:"driver_appeal_category,omitempty"`
 	DriverAppealReason   string     `json:"driver_appeal_reason,omitempty"`
+	GatePassQR           string     `json:"gate_pass_qr,omitempty"`
+	QRImageDataURL       string     `json:"qr_image_data_url,omitempty"`
+	GateCheckoutAt       *time.Time `json:"gate_checkout_at,omitempty"`
+	GateCheckoutByName   string     `json:"gate_checkout_by_name,omitempty"`
+	GateReturnedAt       *time.Time `json:"gate_returned_at,omitempty"`
 }
 
 // DriverExpenseReportItem represents a row in ops_driver_expense_reports.
@@ -697,12 +702,14 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 			       da.assignment_type, da.vehicle_note, da.destination, COALESCE(da.trip_purpose, 'OPERASIONAL'),
 			       da.start_time, da.end_time, da.status, COALESCE(da.notes, ''),
 			       COALESCE(ack.ack_status, 'PENDING'), COALESCE(ack.confirmed_at, ack.appealed_at),
-			       COALESCE(ack.appeal_category, ''), COALESCE(ack.appeal_reason, '')
+			       COALESCE(ack.appeal_category, ''), COALESCE(ack.appeal_reason, ''),
+			       COALESCE(da.gate_pass_qr, ''), da.gate_checkout_at, COALESCE(gc.full_name, ''), da.gate_returned_at
 			FROM bkg_driver_assignments da
 			JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
 			JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = d.tenant_id
 			JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
 			LEFT JOIN emp_user au ON au.id = da.assigned_by AND au.tenant_id = da.tenant_id
+			LEFT JOIN emp_user gc ON gc.id = da.gate_checkout_by AND gc.tenant_id = da.tenant_id
 			LEFT JOIN ops_driver_acknowledgements ack
 				ON ack.tenant_id = da.tenant_id
 			   AND ack.task_kind = 'DRIVER_ASSIGNMENT'
@@ -720,7 +727,7 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 		defer aRows.Close()
 		for aRows.Next() {
 			var it DriverAssignmentScheduleItem
-			var ackAt sql.NullTime
+			var ackAt, gateCheckoutAt, gateReturnedAt sql.NullTime
 			if err := aRows.Scan(
 				&it.ID, &it.AssignmentCode, &it.DriverID, &it.DriverName,
 				&it.RequesterName, &it.RequesterDepartment, &it.RequesterPhone,
@@ -728,12 +735,27 @@ func (h *Handler) GetDriverUnifiedSchedule(w http.ResponseWriter, r *http.Reques
 				&it.AssignmentType, &it.VehicleNote, &it.Destination, &it.TripPurpose,
 				&it.StartTime, &it.EndTime, &it.Status, &it.Notes,
 				&it.DriverAckStatus, &ackAt, &it.DriverAppealCategory, &it.DriverAppealReason,
+				&it.GatePassQR, &gateCheckoutAt, &it.GateCheckoutByName, &gateReturnedAt,
 			); err != nil {
 				return err
 			}
 			if ackAt.Valid {
 				t := ackAt.Time
 				it.DriverAckAt = &t
+			}
+			if gateCheckoutAt.Valid {
+				t := gateCheckoutAt.Time
+				it.GateCheckoutAt = &t
+			}
+			if gateReturnedAt.Valid {
+				t := gateReturnedAt.Time
+				it.GateReturnedAt = &t
+			}
+			if it.GatePassQR == "" && it.Status == "IN_PROGRESS" && it.AssignmentCode != "" {
+				it.GatePassQR = "GP-" + it.AssignmentCode
+			}
+			if it.GatePassQR != "" {
+				it.QRImageDataURL = pkg.MakeQRDataURL(it.GatePassQR)
 			}
 			assignments = append(assignments, it)
 		}

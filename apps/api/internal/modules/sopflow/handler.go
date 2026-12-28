@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	qrcode "github.com/skip2/go-qrcode"
 
 	"pool-station/api/internal/middleware"
 	"pool-station/api/internal/pkg"
@@ -429,14 +428,7 @@ func generateMagicToken() (rawToken string, hashHex string, err error) {
 }
 
 func makeQRDataURL(token string) string {
-	if strings.TrimSpace(token) == "" {
-		return ""
-	}
-	pngBytes, err := qrcode.Encode(token, qrcode.Medium, 256)
-	if err != nil {
-		return ""
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	return pkg.MakeQRDataURL(token)
 }
 
 func findEmployeeByIdentifier(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, identifier string) (
@@ -1789,7 +1781,104 @@ WHERE b.tenant_id = $1
 LIMIT 1
 `, tenantID, token).Scan(&bookingID, &vehicleID, &status, &bookingCode, &driverMode, &preDone)
 		if err != nil {
-			return errors.New("NOT_FOUND:QR Gate Pass tidak ditemukan.")
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			// Fallback: penugasan supir non-pool (GP-DRV-... / DRV-...)
+			var (
+				daID, reqUserID                     uuid.UUID
+				daCode, daStatus, vehicleNote       string
+				dest, tripPurpose, driverName       string
+				reqName, reqDept, reqPhone, daNotes string
+				existingQR                          sql.NullString
+				existingCheckoutAt                  sql.NullTime
+				daStart, daEnd                      time.Time
+			)
+			daErr := tx.QueryRow(ctx, `
+SELECT da.id, da.assignment_code, da.status, da.vehicle_note,
+       da.destination, COALESCE(da.trip_purpose, 'OPERASIONAL'),
+       da.start_time, da.end_time, COALESCE(da.notes, ''),
+       da.gate_pass_qr, da.gate_checkout_at,
+       du.full_name, da.requester_id, ru.full_name, COALESCE(ru.department, '-'), COALESCE(ru.phone, '')
+FROM bkg_driver_assignments da
+JOIN emp_driver d ON d.id = da.driver_id AND d.tenant_id = da.tenant_id
+JOIN emp_user du ON du.id = d.user_id AND du.tenant_id = d.tenant_id
+JOIN emp_user ru ON ru.id = da.requester_id AND ru.tenant_id = da.tenant_id
+WHERE da.tenant_id = $1
+  AND (UPPER(COALESCE(da.gate_pass_qr, '')) = UPPER($2) OR UPPER(da.assignment_code) = UPPER($2))
+LIMIT 1
+FOR UPDATE OF da
+`, tenantID, token).Scan(
+				&daID, &daCode, &daStatus, &vehicleNote,
+				&dest, &tripPurpose,
+				&daStart, &daEnd, &daNotes,
+				&existingQR, &existingCheckoutAt,
+				&driverName, &reqUserID, &reqName, &reqDept, &reqPhone,
+			)
+			if daErr != nil {
+				return errors.New("NOT_FOUND:QR Gate Pass tidak ditemukan (pastikan kode GP-BKG-... atau GP-DRV-... benar).")
+			}
+			_ = reqUserID
+			if daStatus == "SCHEDULED" {
+				return errors.New("PRECHECK_REQUIRED:Supir belum menyelesaikan preflight & foto kendaraan serta memulai tugas. Tolak keluar hingga status IN_PROGRESS.")
+			}
+			if daStatus != "IN_PROGRESS" {
+				return fmt.Errorf("CONFLICT:Status penugasan tidak sah untuk Check-Out (status saat ini: %s).", daStatus)
+			}
+			if existingCheckoutAt.Valid {
+				wib := time.FixedZone("WIB", 7*3600)
+				return fmt.Errorf("CONFLICT:Penugasan %s sudah Check-Out keluar pool pada %s WIB.", daCode, existingCheckoutAt.Time.In(wib).Format("02 Jan 2006 15:04"))
+			}
+
+			var gateQR string
+			var checkoutAt time.Time
+			if err := tx.QueryRow(ctx, `
+UPDATE bkg_driver_assignments
+SET gate_pass_qr = COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code),
+    gate_checkout_at = NOW(),
+    gate_checkout_by = $3,
+    gate_checkout_notes = NULLIF($4, ''),
+    updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+RETURNING gate_pass_qr, gate_checkout_at
+`, tenantID, daID, actorID, strings.TrimSpace(req.Notes)).Scan(&gateQR, &checkoutAt); err != nil {
+				return err
+			}
+			_ = existingQR
+
+			writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "BOOKING", "GATE_CHECKOUT_CONFIRMED", "bkg_driver_assignments", daID.String(), map[string]any{
+				"assignment_code":  daCode,
+				"gate_pass_qr":     gateQR,
+				"gate_checkout_at": checkoutAt,
+				"vehicle_note":     vehicleNote,
+				"driver_name":      driverName,
+				"keys_handed_over": req.KeysHandedOver,
+			}, req.Notes, platform)
+
+			result = SOPWorkflowDetail{
+				BookingID:           daID,
+				BookingCode:         daCode,
+				BookingStatus:       daStatus,
+				SOPStage:            "CHECKED_OUT_ON_TRIP",
+				TripPurpose:         tripPurpose,
+				DriverMode:          "DRIVER_ASSIGNMENT",
+				Destination:         dest,
+				StartTime:           daStart,
+				EndTime:             daEnd,
+				RequesterName:       reqName,
+				RequesterDepartment: reqDept,
+				RequesterPhone:      reqPhone,
+				Notes:               daNotes,
+				InternalDriverName:  driverName,
+				PlateNumber:         vehicleNote,
+				VehicleName:         "Penugasan Non-Pool / Direksi",
+				VehicleCategory:     "NON_POOL",
+				GatePassQR:          gateQR,
+				QRImageDataURL:      pkg.MakeQRDataURL(gateQR),
+				GateCheckoutAt:      &checkoutAt,
+				KeysHandedOutAt:     &checkoutAt,
+			}
+			return nil
 		}
 		if status != "APPROVED" {
 			return fmt.Errorf("CONFLICT:Status booking tidak sah untuk Check-Out (status saat ini: %s).", status)
@@ -1854,6 +1943,12 @@ updated_at = NOW()
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
 		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
 			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
+		case strings.HasPrefix(msg, "PHOTOS_5_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_5_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_5_REQUIRED:"))
+		case strings.HasPrefix(msg, "NOTES_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "NOTES_REQUIRED", strings.TrimPrefix(msg, "NOTES_REQUIRED:"))
+		case strings.HasPrefix(msg, "STORAGE_ERROR:"):
+			writeErr(w, http.StatusBadGateway, "STORAGE_ERROR", strings.TrimPrefix(msg, "STORAGE_ERROR:"))
 		default:
 			writeErr(w, http.StatusInternalServerError, "CHECKOUT_FAILED", msg)
 		}
@@ -2016,7 +2111,19 @@ WHERE b.tenant_id = $1 AND b.id = $2
 			return fmt.Errorf("VALIDATION:Odometer akhir (%d km) tidak boleh lebih kecil dari odometer awal (%d km).", req.OdometerKM, preOdo.Int32)
 		}
 
-		photoJSON, _ := json.Marshal(req.PhotoURLs)
+		trimmedNotes := strings.TrimSpace(req.Notes)
+		if len(req.PhotoURLs) < 5 {
+			return errors.New("PHOTOS_5_REQUIRED:Wajib melampirkan 5 foto kondisi akhir (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odo & BBM Bar) saat menutup perjalanan.")
+		}
+		if len(trimmedNotes) < 3 {
+			return errors.New("NOTES_REQUIRED:Catatan kondisi akhir / kejadian di jalan wajib diisi minimal 3 karakter sebelum menutup tugas.")
+		}
+		storedPhotoURLs, pErr := h.persistInspectionPhotoURLs(ctx, tenantID, bookingCode, req.PhotoURLs, "POST")
+		if pErr != nil {
+			return pErr
+		}
+
+		photoJSON, _ := json.Marshal(storedPhotoURLs)
 		_, err = tx.Exec(ctx, `
 INSERT INTO bkg_sop_workflows (
 tenant_id, booking_id, sop_stage,
@@ -2034,7 +2141,7 @@ post_checkin_etoll_balance = EXCLUDED.post_checkin_etoll_balance,
 post_checkin_photo_urls = EXCLUDED.post_checkin_photo_urls,
 post_checkin_notes = EXCLUDED.post_checkin_notes,
 updated_at = NOW()
-`, tenantID, bookingID, actorID, req.OdometerKM, req.FuelLevelPct, req.EtollBalance, string(photoJSON), req.Notes)
+`, tenantID, bookingID, actorID, req.OdometerKM, req.FuelLevelPct, req.EtollBalance, string(photoJSON), trimmedNotes)
 		if err != nil {
 			return err
 		}
@@ -2043,8 +2150,9 @@ updated_at = NOW()
 			"booking_code": bookingCode,
 			"odometer_km":  req.OdometerKM,
 			"fuel_pct":     req.FuelLevelPct,
-			"photos_count": len(req.PhotoURLs),
-		}, req.Notes, platform)
+			"photos_count": len(storedPhotoURLs),
+			"notes":        trimmedNotes,
+		}, trimmedNotes, platform)
 
 		items, err := h.queryWorkflowByFilter(ctx, tx, tenantID, `b.id = $2`, bookingID)
 		if err != nil || len(items) == 0 {
@@ -2064,6 +2172,12 @@ updated_at = NOW()
 			writeErr(w, http.StatusConflict, "INVALID_STATUS", strings.TrimPrefix(msg, "CONFLICT:"))
 		case strings.HasPrefix(msg, "GATE_RETURN_REQUIRED:"):
 			writeErr(w, http.StatusConflict, "GATE_RETURN_REQUIRED", strings.TrimPrefix(msg, "GATE_RETURN_REQUIRED:"))
+		case strings.HasPrefix(msg, "PHOTOS_5_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "PHOTOS_5_REQUIRED", strings.TrimPrefix(msg, "PHOTOS_5_REQUIRED:"))
+		case strings.HasPrefix(msg, "NOTES_REQUIRED:"):
+			writeErr(w, http.StatusUnprocessableEntity, "NOTES_REQUIRED", strings.TrimPrefix(msg, "NOTES_REQUIRED:"))
+		case strings.HasPrefix(msg, "STORAGE_ERROR:"):
+			writeErr(w, http.StatusBadGateway, "STORAGE_ERROR", strings.TrimPrefix(msg, "STORAGE_ERROR:"))
 		default:
 			writeErr(w, http.StatusInternalServerError, "POSTCHECK_FAILED", msg)
 		}

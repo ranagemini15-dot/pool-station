@@ -450,6 +450,11 @@ export interface DriverAssignment {
   driver_ack_at?: string;
   driver_appeal_category?: string;
   driver_appeal_reason?: string;
+  gate_pass_qr?: string;
+  qr_image_data_url?: string;
+  gate_checkout_at?: string;
+  gate_checkout_by_name?: string;
+  gate_returned_at?: string;
   created_at: string;
   updated_at: string;
 }

@@ -48,6 +48,11 @@ type DriverAssignment struct {
 	DriverAckAt          *time.Time `json:"driver_ack_at,omitempty"`
 	DriverAppealCategory *string    `json:"driver_appeal_category,omitempty"`
 	DriverAppealReason   *string    `json:"driver_appeal_reason,omitempty"`
+	GatePassQR           *string    `json:"gate_pass_qr,omitempty"`
+	QRImageDataURL       string     `json:"qr_image_data_url,omitempty"`
+	GateCheckoutAt       *time.Time `json:"gate_checkout_at,omitempty"`
+	GateCheckoutByName   *string    `json:"gate_checkout_by_name,omitempty"`
+	GateReturnedAt       *time.Time `json:"gate_returned_at,omitempty"`
 	CreatedAt            time.Time  `json:"created_at"`
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
@@ -66,8 +71,14 @@ type CreateDriverAssignmentRequest struct {
 
 // UpdateDriverAssignmentStatusRequest is the payload for PATCH /api/v1/driver-assignments/{id}/status.
 type UpdateDriverAssignmentStatusRequest struct {
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	Status            string          `json:"status"`
+	Reason            string          `json:"reason,omitempty"`
+	OdometerKM        *int            `json:"odometer_km,omitempty"`
+	FuelLevelPct      *int            `json:"fuel_level_pct,omitempty"`
+	Notes             string          `json:"notes,omitempty"`
+	DocumentChecklist map[string]bool `json:"document_checklist,omitempty"`
+	PhotoURLs         []string        `json:"photo_urls,omitempty"`
+	ReadyConfirmed    *bool           `json:"ready_confirmed,omitempty"`
 }
 
 // RescheduleDriverAssignmentRequest is the payload for PATCH /api/v1/driver-assignments/{id}/reschedule.
@@ -118,6 +129,10 @@ const driverAssignmentSelectColumns = `
 	COALESCE(ack.confirmed_at, ack.appealed_at),
 	ack.appeal_category,
 	ack.appeal_reason,
+	da.gate_pass_qr,
+	da.gate_checkout_at,
+	gc.full_name,
+	da.gate_returned_at,
 	da.created_at,
 	da.updated_at
 `
@@ -152,10 +167,24 @@ func scanDriverAssignment(row pgx.Row) (*DriverAssignment, error) {
 		&a.DriverAckAt,
 		&a.DriverAppealCategory,
 		&a.DriverAppealReason,
+		&a.GatePassQR,
+		&a.GateCheckoutAt,
+		&a.GateCheckoutByName,
+		&a.GateReturnedAt,
 		&a.CreatedAt,
 		&a.UpdatedAt,
 	); err != nil {
 		return nil, err
+	}
+	qrToken := ""
+	if a.GatePassQR != nil && strings.TrimSpace(*a.GatePassQR) != "" {
+		qrToken = strings.TrimSpace(*a.GatePassQR)
+	} else if a.Status == "IN_PROGRESS" && strings.TrimSpace(a.AssignmentCode) != "" {
+		qrToken = "GP-" + strings.TrimSpace(a.AssignmentCode)
+		a.GatePassQR = &qrToken
+	}
+	if qrToken != "" {
+		a.QRImageDataURL = pkg.MakeQRDataURL(qrToken)
 	}
 	return &a, nil
 }
@@ -221,6 +250,9 @@ func (r *Repository) ListDriverAssignments(ctx context.Context, tx pgx.Tx, tenan
 			AND ack.task_kind = 'DRIVER_ASSIGNMENT'
 			AND ack.task_id = da.id
 			AND ack.driver_user_id = du.id
+		LEFT JOIN emp_user gc
+			ON gc.id = da.gate_checkout_by
+			AND gc.tenant_id = da.tenant_id
 		WHERE %s
 		ORDER BY da.start_time DESC, da.created_at DESC
 		LIMIT $%d OFFSET $%d
@@ -258,6 +290,9 @@ func (r *Repository) GetDriverAssignmentForUpdate(ctx context.Context, tx pgx.Tx
 			AND ack.task_kind = 'DRIVER_ASSIGNMENT'
 			AND ack.task_id = da.id
 			AND ack.driver_user_id = du.id
+		LEFT JOIN emp_user gc
+			ON gc.id = da.gate_checkout_by
+			AND gc.tenant_id = da.tenant_id
 		WHERE da.tenant_id = $1 AND da.id = $2
 		FOR UPDATE OF da
 	`, driverAssignmentSelectColumns)
@@ -334,7 +369,12 @@ func (r *Repository) UpdateDriverAssignmentStatus(ctx context.Context, tx pgx.Tx
 		UPDATE bkg_driver_assignments
 		SET
 			status = $3,
-			cancel_reason = COALESCE($4, cancel_reason)
+			cancel_reason = COALESCE($4, cancel_reason),
+			gate_pass_qr = CASE
+				WHEN $3 = 'IN_PROGRESS' THEN COALESCE(NULLIF(gate_pass_qr, ''), 'GP-' || assignment_code)
+				ELSE gate_pass_qr
+			END,
+			updated_at = NOW()
 		WHERE tenant_id = $1 AND id = $2
 	`
 	if _, err := tx.Exec(ctx, updateQuery, tenantID, id, status, cancelReason); err != nil {
@@ -694,6 +734,56 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			}
 		}
 
+		cleanPhotos := make([]string, 0, len(req.PhotoURLs))
+		for _, u := range req.PhotoURLs {
+			if s := pkg.StripMediaSignature(strings.TrimSpace(u)); s != "" {
+				cleanPhotos = append(cleanPhotos, s)
+			}
+		}
+		trimmedNotes := strings.TrimSpace(req.Notes)
+
+		if !isAdmin && (nextStatus == "IN_PROGRESS" || nextStatus == "COMPLETED") {
+			if req.OdometerKM == nil || *req.OdometerKM <= 0 {
+				return pkg.NewAppError(
+					http.StatusUnprocessableEntity,
+					"ODOMETER_REQUIRED",
+					"Odometer wajib diisi (> 0 km).",
+				)
+			}
+			if len(cleanPhotos) < 5 {
+				return pkg.NewAppError(
+					http.StatusUnprocessableEntity,
+					"PHOTOS_5_REQUIRED",
+					"Wajib melampirkan 5 foto (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odo & BBM Bar).",
+				)
+			}
+			if len(trimmedNotes) < 3 {
+				return pkg.NewAppError(
+					http.StatusUnprocessableEntity,
+					"NOTES_REQUIRED",
+					"Catatan kondisi kendaraan / kejadian di jalan wajib diisi minimal 3 karakter.",
+				)
+			}
+			if nextStatus == "IN_PROGRESS" && len(req.DocumentChecklist) > 0 {
+				for _, ok := range req.DocumentChecklist {
+					if !ok {
+						return pkg.NewAppError(
+							http.StatusUnprocessableEntity,
+							"DOCUMENTS_INCOMPLETE",
+							"Semua checklist kesiapan dokumen wajib dipastikan siap sebelum memulai tugas.",
+						)
+					}
+				}
+			}
+			if req.ReadyConfirmed != nil && !*req.ReadyConfirmed {
+				return pkg.NewAppError(
+					http.StatusUnprocessableEntity,
+					"READY_CONFIRM_REQUIRED",
+					"Centang konfirmasi kesiapan terlebih dahulu.",
+				)
+			}
+		}
+
 		var cancelReason *string
 		if nextStatus == "CANCELLED" {
 			cancelReason = &reason
@@ -705,7 +795,30 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 
 		auditReason := reason
 		if auditReason == "" {
-			auditReason = fmt.Sprintf("Status penugasan supir diubah: %s -> %s", before.Status, nextStatus)
+			if trimmedNotes != "" {
+				auditReason = trimmedNotes
+			} else {
+				auditReason = fmt.Sprintf("Status penugasan supir diubah: %s -> %s", before.Status, nextStatus)
+			}
+		}
+		var auditAfter any = after
+		if nextStatus == "IN_PROGRESS" || nextStatus == "COMPLETED" {
+			phase := "START"
+			if nextStatus == "COMPLETED" {
+				phase = "END"
+			}
+			auditAfter = map[string]any{
+				"assignment": after,
+				"inspection": map[string]any{
+					"phase":              phase,
+					"odometer_km":        req.OdometerKM,
+					"fuel_level_pct":     req.FuelLevelPct,
+					"document_checklist": req.DocumentChecklist,
+					"photo_urls":         cleanPhotos,
+					"notes":              trimmedNotes,
+					"ready_confirmed":    req.ReadyConfirmed == nil || *req.ReadyConfirmed,
+				},
+			}
 		}
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(
 			ctx,
@@ -714,7 +827,7 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 			"bkg_driver_assignments",
 			after.ID.String(),
 			before,
-			after,
+			auditAfter,
 			auditReason,
 		)); err != nil {
 			return err

@@ -2012,6 +2012,40 @@ function DriverScheduleContent() {
                   {formatDateTimeID(detailItem.endTime)}
                 </p>
               </div>
+              {detailItem.kind === "assignment" &&
+                (detailItem.raw.gate_pass_qr ||
+                  detailItem.raw.gate_checkout_at ||
+                  detailItem.status === "IN_PROGRESS") && (
+                  <div className="col-span-2 rounded-lg border border-border bg-secondary/40 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-semibold text-muted-foreground">
+                          QR Gate Pass &amp; Jam Keluar Pool
+                        </p>
+                        <p className="font-mono text-xs font-bold text-primary tabular-nums">
+                          {detailItem.raw.gate_pass_qr ||
+                            `GP-${detailItem.raw.assignment_code}`}
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold text-foreground tabular-nums">
+                          {detailItem.raw.gate_checkout_at
+                            ? `Sah Keluar Pool: ${formatDateTimeID(detailItem.raw.gate_checkout_at)} WIB${
+                                detailItem.raw.gate_checkout_by_name
+                                  ? ` · ${detailItem.raw.gate_checkout_by_name}`
+                                  : ""
+                              }`
+                            : "Menunggu Scan Pos Security"}
+                        </p>
+                      </div>
+                      {detailItem.raw.qr_image_data_url && (
+                        <img
+                          src={detailItem.raw.qr_image_data_url}
+                          alt={`QR ${detailItem.raw.gate_pass_qr || detailItem.raw.assignment_code}`}
+                          className="h-16 w-16 rounded border border-border bg-card p-1"
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
             </div>
             {!isDriverOnly && (
               <p className="text-[11px] text-muted-foreground">

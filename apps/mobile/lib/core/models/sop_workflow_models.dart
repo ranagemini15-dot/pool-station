@@ -484,6 +484,11 @@ class DriverAssignmentModel {
     this.startTime,
     this.endTime,
     this.notes,
+    this.gatePassQr,
+    this.qrImageDataUrl,
+    this.gateCheckoutAt,
+    this.gateCheckoutByName,
+    this.gateReturnedAt,
   });
 
   final String id;
@@ -507,6 +512,23 @@ class DriverAssignmentModel {
   final String? driverAppealCategory;
   final String? driverAppealReason;
   final String? notes;
+  final String? gatePassQr;
+  final String? qrImageDataUrl;
+  final DateTime? gateCheckoutAt;
+  final String? gateCheckoutByName;
+  final DateTime? gateReturnedAt;
+
+  Uint8List? get qrImageBytes {
+    final raw = qrImageDataUrl;
+    if (raw == null || raw.isEmpty) return null;
+    final idx = raw.indexOf(',');
+    final b64 = idx >= 0 ? raw.substring(idx + 1) : raw;
+    try {
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool get isScheduled => status == 'SCHEDULED';
   bool get isInProgress => status == 'IN_PROGRESS';
@@ -554,6 +576,11 @@ class DriverAssignmentModel {
       driverAppealCategory: _sopOptStr(json['driver_appeal_category']),
       driverAppealReason: _sopOptStr(json['driver_appeal_reason']),
       notes: _sopOptStr(json['notes']),
+      gatePassQr: _sopOptStr(json['gate_pass_qr']),
+      qrImageDataUrl: _sopOptStr(json['qr_image_data_url']),
+      gateCheckoutAt: _sopDate(json['gate_checkout_at']),
+      gateCheckoutByName: _sopOptStr(json['gate_checkout_by_name']),
+      gateReturnedAt: _sopDate(json['gate_returned_at']),
     );
   }
 }

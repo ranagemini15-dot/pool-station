@@ -100,9 +100,16 @@ class _SecuritySopGateCardState extends ConsumerState<SecuritySopGateCard> {
           );
       if (!mounted) return;
       _outQrCtrl.clear();
+      String outTimeLabel = 'baru saja';
+      if (wf.gateCheckoutAt != null) {
+        final wib = wf.gateCheckoutAt!.toUtc().add(const Duration(hours: 7));
+        final hh = wib.hour.toString().padLeft(2, '0');
+        final mm = wib.minute.toString().padLeft(2, '0');
+        outTimeLabel = '$hh:$mm WIB';
+      }
       setState(() {
         _statusMsg =
-            'SAH KELUAR — ${wf.plateNumber} (${wf.bookingCode}). Kunci diserahkan & GPS supir aktif.';
+            'SAH KELUAR — ${wf.plateNumber} (${wf.bookingCode}) · Jam Keluar Pool: $outTimeLabel.';
         _isError = false;
       });
       await _loadKeyQueue();
@@ -323,8 +330,8 @@ class _SecuritySopGateCardState extends ConsumerState<SecuritySopGateCard> {
                   child: TextField(
                     controller: _outQrCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'QR Gate Pass / Kode Booking',
-                      hintText: 'GP-BKG-...',
+                      labelText: 'QR Gate Pass / Kode Tugas',
+                      hintText: 'GP-BKG-... / GP-DRV-...',
                     ),
                   ),
                 ),

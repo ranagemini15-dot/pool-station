@@ -264,13 +264,13 @@ export function SecurityGateSopConsole() {
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                Pindai QR Gate Pass / Ketik Kode Booking (USB Scanner siap Enter)
+                Pindai QR Gate Pass / Ketik Kode Tugas (USB Scanner siap Enter)
               </label>
               <input
                 type="text"
                 value={outToken}
                 onChange={(e) => setOutToken(e.target.value)}
-                placeholder="Contoh: GP-BKG-20261225-0001 atau BKG-20261225-0001"
+                placeholder="Contoh: GP-BKG-20261225-0001 atau GP-DRV-20261225-ABC123"
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono"
               />
             </div>
@@ -321,14 +321,26 @@ export function SecurityGateSopConsole() {
                 <CheckCircle2 className="h-4 w-4" />
                 SAH KELUAR POOL — {outResult.plate_number} ({outResult.booking_code})
               </p>
+              <p className="inline-flex items-center gap-1.5 rounded-md bg-white/80 px-2 py-0.5 font-mono font-bold text-emerald-800 tabular-nums">
+                <Clock className="h-3.5 w-3.5" />
+                Jam Keluar Pool: {fmtTime(outResult.gate_checkout_at)} WIB
+                {outResult.gate_pass_qr ? ` · ${outResult.gate_pass_qr}` : ""}
+              </p>
               <p>
                 Pemohon: <strong>{outResult.requester_name}</strong> · Mode:{" "}
-                <strong>{outResult.driver_mode}</strong> · Tujuan: {outResult.destination}
+                <strong>
+                  {outResult.driver_mode === "DRIVER_ASSIGNMENT"
+                    ? "Non-Pool / Direksi"
+                    : outResult.driver_mode}
+                </strong>{" "}
+                · Tujuan: {outResult.destination}
               </p>
               <p className="opacity-85">
-                {outResult.requires_gps_tracking
-                  ? "Status GPS Tracking HP Supir & Watchdog 10 Menit otomatis AKTIF."
-                  : "Mode Lepas Kunci (Watchdog GPS non-aktif sesuai kebijakan sementara)."}
+                {outResult.driver_mode === "DRIVER_ASSIGNMENT"
+                  ? "Jam keluar pool penugasan Non-Pool / Direksi telah tercatat resmi di Audit Log."
+                  : outResult.requires_gps_tracking
+                    ? "Status GPS Tracking HP Supir & Watchdog 10 Menit otomatis AKTIF."
+                    : "Mode Lepas Kunci (Watchdog GPS non-aktif sesuai kebijakan sementara)."}
               </p>
             </div>
           )}

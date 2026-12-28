@@ -178,8 +178,8 @@ function PublicBookingLandingInner() {
     DOC_SURAT_JALAN: false,
   });
   const [preSidePhotos, setPreSidePhotos] = React.useState<Record<string, string>>({});
+  const [preStep, setPreStep] = React.useState<1 | 2>(1);
   const [preReadyConfirmed, setPreReadyConfirmed] = React.useState(false);
-  const [photos, setPhotos] = React.useState<string[]>([]);
   const [postNotes, setPostNotes] = React.useState("");
   const [actionBusy, setActionBusy] = React.useState(false);
   const [actionErr, setActionErr] = React.useState<string | null>(null);
@@ -347,8 +347,8 @@ function PublicBookingLandingInner() {
       DOC_SURAT_JALAN: false,
     });
     setPreSidePhotos({});
+    setPreStep(1);
     setPreReadyConfirmed(false);
-    setPhotos([]);
     setPostNotes("");
     setActionErr(null);
   };
@@ -361,12 +361,15 @@ function PublicBookingLandingInner() {
   const preNotesReady = postNotes.trim().length >= 3;
   const preAllPrereqsMet =
     preDocsReady && prePhotosReady && preOdoReady && preNotesReady;
+  const postAllPrereqsMet = prePhotosReady && preOdoReady && preNotesReady;
 
   React.useEffect(() => {
-    if (!preAllPrereqsMet && preReadyConfirmed) {
+    const activeReady =
+      activeAction?.mode === "POST" ? postAllPrereqsMet : preAllPrereqsMet;
+    if (!activeReady && preReadyConfirmed) {
       setPreReadyConfirmed(false);
     }
-  }, [preAllPrereqsMet, preReadyConfirmed]);
+  }, [activeAction?.mode, postAllPrereqsMet, preAllPrereqsMet, preReadyConfirmed]);
 
   const handlePreSlotPhoto = async (
     slotKey: string,
@@ -383,22 +386,6 @@ function PublicBookingLandingInner() {
     } finally {
       e.target.value = "";
     }
-  };
-
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const added: string[] = [];
-    for (let i = 0; i < Math.min(files.length, 4); i++) {
-      try {
-        const dataUrl = await compressImageToDataUrl(files[i]);
-        added.push(dataUrl);
-      } catch {
-        // skip invalid image
-      }
-    }
-    setPhotos((prev) => [...prev, ...added].slice(0, 6));
-    e.target.value = "";
   };
 
   const handleSaveInspection = async () => {
@@ -437,13 +424,28 @@ function PublicBookingLandingInner() {
           photo_urls: orderedPhotos,
         });
       } else {
+        if (!postAllPrereqsMet) {
+          setActionErr(
+            "Lengkapi 5 foto akhir (4 sisi + plat nomor + odo/BBM bar), odometer, dan catatan kondisi / kejadian di jalan terlebih dahulu."
+          );
+          setActionBusy(false);
+          return;
+        }
+        if (!preReadyConfirmed) {
+          setActionErr("Centang konfirmasi penutupan tugas terlebih dahulu.");
+          setActionBusy(false);
+          return;
+        }
+        const orderedPhotos = PRE_PHOTO_SLOTS.map(
+          (s) => preSidePhotos[s.key]
+        ).filter(Boolean);
         await submitPublicPostCheckin({
           booking_code: activeAction.item.booking_code,
           odometer_km: odo,
           fuel_level_pct: fuel,
           etoll_balance: etoll,
-          photo_urls: photos,
-          notes: postNotes.trim() || undefined,
+          photo_urls: orderedPhotos,
+          notes: postNotes.trim(),
         });
       }
       const code = activeAction.item.booking_code;
@@ -1129,7 +1131,7 @@ function PublicBookingLandingInner() {
         )}
       </main>
 
-      {/* Modal Cek Kondisi Awal / Inspeksi Akhir */}
+      {/* Modal Cek Kondisi Awal (2-Step Wizard) / Inspeksi Akhir (5 Foto Wajib) */}
       {activeAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 p-4">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-xl space-y-4">
@@ -1137,7 +1139,9 @@ function PublicBookingLandingInner() {
               <div>
                 <h3 className="text-base font-bold text-foreground">
                   {activeAction.mode === "PRE"
-                    ? "Cek Kondisi Awal (Pre-Check-Out)"
+                    ? preStep === 1
+                      ? "Langkah 1/2 · Ceklist Dokumen & Unit"
+                      : "Langkah 2/2 · Foto 4 Sisi, Odo & BBM"
                     : "Inspeksi Akhir di Parkiran (Post-Check-In)"}
                 </h3>
                 <p className="text-xs text-muted-foreground">
@@ -1154,309 +1158,344 @@ function PublicBookingLandingInner() {
             </div>
 
             {activeAction.mode === "PRE" && (
-              <div
-                className={`space-y-2 rounded-xl border p-3 ${
-                  preDocsReady
-                    ? "border-status-available/40 bg-status-available-soft/60"
-                    : "border-border bg-muted/40"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-bold text-foreground">
-                    Tahap 1 · Checklist Kesiapan Dokumen
-                  </p>
-                  <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
-                    {preDocsDone}/{PRE_DOC_ITEMS.length}
-                  </span>
-                </div>
-                {PRE_DOC_ITEMS.map((d) => (
-                  <label
-                    key={d.key}
-                    className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(docCheckMap[d.key])}
-                      onChange={(e) =>
-                        setDocCheckMap((prev) => ({
-                          ...prev,
-                          [d.key]: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>{d.label}</span>
-                  </label>
-                ))}
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="h-1.5 rounded-full bg-primary" />
+                <div
+                  className={`h-1.5 rounded-full ${
+                    preStep === 2 ? "bg-primary" : "bg-border"
+                  }`}
+                />
               </div>
             )}
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  Odometer (km) *
-                </label>
-                <input
-                  type="number"
-                  value={odoInput}
-                  onChange={(e) => setOdoInput(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  BBM Bar (%)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={fuelInput}
-                  onChange={(e) => setFuelInput(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  Saldo E-Toll (Rp)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={etollInput}
-                  onChange={(e) => setEtollInput(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
-                />
-              </div>
-            </div>
-
-            {activeAction.mode === "PRE" && (() => {
-              const pct = Math.max(0, Math.min(100, parseInt(fuelInput, 10) || 0));
-              const filled = Math.round((pct / 100) * 8);
-              const barColor =
-                pct <= 25
-                  ? "bg-status-overdue"
-                  : pct <= 50
-                    ? "bg-status-maintenance"
-                    : "bg-status-available";
-              return (
-                <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 py-2">
-                  <span className="text-[10px] font-bold text-status-overdue">E</span>
-                  {Array.from({ length: 8 }).map((_, idx) => (
-                    <span
-                      key={idx}
-                      className={`h-2.5 flex-1 rounded-sm ${
-                        idx < filled ? barColor : "bg-border"
-                      }`}
-                    />
-                  ))}
-                  <span className="text-[10px] font-bold text-status-available">F</span>
-                  <span className="ml-1 font-mono text-[11px] font-bold text-primary tabular-nums">
-                    {pct}%
-                  </span>
-                </div>
-              );
-            })()}
-
-            {activeAction.mode === "PRE" &&
-              (activeAction.item.checklist_items || []).length > 0 && (
-                <div className="space-y-2 rounded-xl border border-border p-3">
-                  <p className="text-xs font-bold text-foreground">
-                    Checklist Kelengkapan ({activeAction.item.vehicle_category})
-                  </p>
-                  {(activeAction.item.checklist_items || []).map((ci) => (
+            {activeAction.mode === "PRE" && preStep === 1 ? (
+              <>
+                <div
+                  className={`space-y-2 rounded-xl border p-3 ${
+                    preDocsReady
+                      ? "border-status-available/40 bg-status-available-soft/60"
+                      : "border-border bg-muted/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-foreground">
+                      Checklist Kesiapan Dokumen
+                    </p>
+                    <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
+                      {preDocsDone}/{PRE_DOC_ITEMS.length}
+                    </span>
+                  </div>
+                  {PRE_DOC_ITEMS.map((d) => (
                     <label
-                      key={ci.code}
-                      className="flex items-center gap-2 text-xs text-foreground"
+                      key={d.key}
+                      className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
                     >
                       <input
                         type="checkbox"
-                        checked={Boolean(checkMap[ci.code])}
+                        checked={Boolean(docCheckMap[d.key])}
                         onChange={(e) =>
-                          setCheckMap((prev) => ({
+                          setDocCheckMap((prev) => ({
                             ...prev,
-                            [ci.code]: e.target.checked,
+                            [d.key]: e.target.checked,
                           }))
                         }
                       />
-                      <span>
-                        {ci.label}
-                        {ci.is_required ? " *" : ""}
-                      </span>
+                      <span>{d.label}</span>
                     </label>
                   ))}
                 </div>
-              )}
 
-            {activeAction.mode === "PRE" ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-foreground">
-                    Tahap 2 · Foto Wajib 4 Sisi + Plat &amp; Odo/BBM Bar
-                  </label>
-                  <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
-                    {prePhotosDone}/{PRE_PHOTO_SLOTS.length}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {PRE_PHOTO_SLOTS.map((slot) => {
-                    const src = preSidePhotos[slot.key];
-                    return (
-                      <div
-                        key={slot.key}
-                        className={`relative flex flex-col items-center justify-center overflow-hidden rounded-xl border p-2 text-center ${
-                          src
-                            ? "border-status-available/50 bg-status-available-soft/40"
-                            : "border-dashed border-border bg-muted/30"
-                        }`}
+                {(activeAction.item.checklist_items || []).length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-border p-3">
+                    <p className="text-xs font-bold text-foreground">
+                      Checklist Kelengkapan ({activeAction.item.vehicle_category})
+                    </p>
+                    {(activeAction.item.checklist_items || []).map((ci) => (
+                      <label
+                        key={ci.code}
+                        className="flex items-center gap-2 text-xs text-foreground"
                       >
-                        {src ? (
-                          <>
-                            <img
-                              src={src}
-                              alt={slot.label}
-                              className="h-20 w-full rounded-lg object-cover"
-                            />
-                            <span className="mt-1 text-[10px] font-semibold text-status-available">
-                              {slot.label}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreSidePhotos((prev) => {
-                                  const next = { ...prev };
-                                  delete next[slot.key];
-                                  return next;
-                                })
-                              }
-                              className="absolute right-1.5 top-1.5 rounded-full bg-foreground/75 px-1.5 py-0.5 text-[10px] font-bold text-background"
-                            >
-                              ×
-                            </button>
-                          </>
-                        ) : (
-                          <label className="flex h-24 w-full cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-primary">
-                            <span className="text-xs font-bold text-primary">+ Foto</span>
-                            <span>{slot.label}</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              className="hidden"
-                              onChange={(e) => handlePreSlotPhoto(slot.key, e)}
-                            />
-                          </label>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold text-muted-foreground">
-                  Foto Kamera Kondisi Kendaraan &amp; Spidometer ({photos.length} foto)
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  multiple
-                  onChange={handlePhotoUpload}
-                  className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-lg file:border-0 file:bg-primary/10 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-primary"
-                />
-                {photos.length > 0 && (
-                  <div className="grid grid-cols-4 gap-2 pt-1">
-                    {photos.map((src, i) => (
-                      <img
-                        key={i}
-                        src={src}
-                        alt={`Foto ${i + 1}`}
-                        className="h-16 w-full rounded-lg border border-border object-cover"
-                      />
+                        <input
+                          type="checkbox"
+                          checked={Boolean(checkMap[ci.code])}
+                          onChange={(e) =>
+                            setCheckMap((prev) => ({
+                              ...prev,
+                              [ci.code]: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>
+                          {ci.label}
+                          {ci.is_required ? " *" : ""}
+                        </span>
+                      </label>
                     ))}
                   </div>
                 )}
-              </div>
-            )}
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                {activeAction.mode === "PRE"
-                  ? "Catatan Tambahan Kondisi Kendaraan (Wajib, min. 3 karakter) *"
-                  : "Catatan Kondisi Akhir / Temuan Baret (Opsional)"}
-              </label>
-              <textarea
-                rows={2}
-                value={postNotes}
-                onChange={(e) => setPostNotes(e.target.value)}
-                placeholder={
-                  activeAction.mode === "PRE"
-                    ? "Contoh: Bodi mulus, AC dingin, rem & lampu normal, siap jalan"
-                    : "Contoh: Bodi aman, tidak ada kendala"
-                }
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              />
-            </div>
-
-            {activeAction.mode === "PRE" && (
-              <div
-                className={`space-y-1.5 rounded-xl border p-3 ${
-                  preAllPrereqsMet
-                    ? "border-status-available/40 bg-status-available-soft/60"
-                    : "border-status-due-soon/40 bg-status-due-soon-soft/50"
-                }`}
-              >
-                <p className="text-[11px] font-bold text-foreground">
-                  {preAllPrereqsMet
-                    ? "Tahap 3 · Siap Konfirmasi Memulai Perjalanan"
-                    : "Tahap 3 · Terkunci — Lengkapi dokumen, 5 foto, odometer & catatan dulu"}
+                <p className="text-[11px] text-muted-foreground">
+                  Setelah semua dokumen siap, klik Lanjut untuk mengambil 5 foto kondisi awal (4 sisi + plat nomor + odometer &amp; BBM bar).
                 </p>
-                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={preReadyConfirmed}
-                    disabled={!preAllPrereqsMet}
-                    onChange={(e) => setPreReadyConfirmed(e.target.checked)}
-                    className="mt-0.5"
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveAction(null)}
+                    className="rounded-lg border border-border px-4 py-2 text-xs font-semibold"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!preDocsReady}
+                    onClick={() => {
+                      setActionErr(null);
+                      setPreStep(2);
+                    }}
+                    className="rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground disabled:opacity-50"
+                  >
+                    Lanjut: Foto &amp; Odo/BBM →
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Odometer (km) *
+                    </label>
+                    <input
+                      type="number"
+                      value={odoInput}
+                      onChange={(e) => setOdoInput(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      BBM Bar (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={fuelInput}
+                      onChange={(e) => setFuelInput(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Saldo E-Toll (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={etollInput}
+                      onChange={(e) => setEtollInput(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {(() => {
+                  const pct = Math.max(0, Math.min(100, parseInt(fuelInput, 10) || 0));
+                  const filled = Math.round((pct / 100) * 8);
+                  const barColor =
+                    pct <= 25
+                      ? "bg-status-overdue"
+                      : pct <= 50
+                        ? "bg-status-maintenance"
+                        : "bg-status-available";
+                  return (
+                    <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 py-2">
+                      <span className="text-[10px] font-bold text-status-overdue">E</span>
+                      {Array.from({ length: 8 }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-2.5 flex-1 rounded-sm ${
+                            idx < filled ? barColor : "bg-border"
+                          }`}
+                        />
+                      ))}
+                      <span className="text-[10px] font-bold text-status-available">F</span>
+                      <span className="ml-1 font-mono text-[11px] font-bold text-primary tabular-nums">
+                        {pct}%
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-foreground">
+                      {activeAction.mode === "PRE"
+                        ? "Foto Awal Wajib 4 Sisi + Plat & Odo/BBM Bar"
+                        : "Foto Akhir Wajib 4 Sisi + Plat & Odo/BBM Bar"}
+                    </label>
+                    <span className="font-mono text-[11px] font-bold text-primary tabular-nums">
+                      {prePhotosDone}/{PRE_PHOTO_SLOTS.length}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {PRE_PHOTO_SLOTS.map((slot) => {
+                      const src = preSidePhotos[slot.key];
+                      return (
+                        <div
+                          key={slot.key}
+                          className={`relative flex flex-col items-center justify-center overflow-hidden rounded-xl border p-2 text-center ${
+                            src
+                              ? "border-status-available/50 bg-status-available-soft/40"
+                              : "border-dashed border-border bg-muted/30"
+                          }`}
+                        >
+                          {src ? (
+                            <>
+                              <img
+                                src={src}
+                                alt={slot.label}
+                                className="h-20 w-full rounded-lg object-cover"
+                              />
+                              <span className="mt-1 text-[10px] font-semibold text-status-available">
+                                {slot.label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreSidePhotos((prev) => {
+                                    const next = { ...prev };
+                                    delete next[slot.key];
+                                    return next;
+                                  })
+                                }
+                                className="absolute right-1.5 top-1.5 rounded-full bg-foreground/75 px-1.5 py-0.5 text-[10px] font-bold text-background"
+                              >
+                                ×
+                              </button>
+                            </>
+                          ) : (
+                            <label className="flex h-24 w-full cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-primary">
+                              <span className="text-xs font-bold text-primary">+ Foto</span>
+                              <span>{slot.label}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                className="hidden"
+                                onChange={(e) => handlePreSlotPhoto(slot.key, e)}
+                              />
+                            </label>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    {activeAction.mode === "PRE"
+                      ? "Catatan Kondisi Awal Kendaraan (Wajib, min. 3 karakter) *"
+                      : "Catatan Kondisi Akhir / Kejadian di Jalan (Wajib, min. 3 karakter) *"}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={postNotes}
+                    onChange={(e) => setPostNotes(e.target.value)}
+                    placeholder={
+                      activeAction.mode === "PRE"
+                        ? "Contoh: Bodi mulus, AC dingin, rem & lampu normal, siap jalan"
+                        : "Contoh: Bodi aman, tidak ada kejadian di jalan"
+                    }
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
                   />
-                  <span className="font-semibold">
-                    Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, dan catatan tambahan lengkap untuk memulai perjalanan.
-                  </span>
-                </label>
-              </div>
-            )}
+                </div>
 
-            {actionErr && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
-                {actionErr}
-              </div>
-            )}
+                {(() => {
+                  const readyNow =
+                    activeAction.mode === "PRE"
+                      ? preAllPrereqsMet
+                      : postAllPrereqsMet;
+                  return (
+                    <div
+                      className={`space-y-1.5 rounded-xl border p-3 ${
+                        readyNow
+                          ? "border-status-available/40 bg-status-available-soft/60"
+                          : "border-status-due-soon/40 bg-status-due-soon-soft/50"
+                      }`}
+                    >
+                      <p className="text-[11px] font-bold text-foreground">
+                        {readyNow
+                          ? activeAction.mode === "PRE"
+                            ? "Siap Konfirmasi Memulai Perjalanan"
+                            : "Siap Konfirmasi Penutupan Tugas"
+                          : "Terkunci — Lengkapi 5 foto, odometer & catatan terlebih dahulu"}
+                      </p>
+                      <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={preReadyConfirmed}
+                          disabled={!readyNow}
+                          onChange={(e) => setPreReadyConfirmed(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span className="font-semibold">
+                          {activeAction.mode === "PRE"
+                            ? "Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, dan catatan awal lengkap."
+                            : "Saya pastikan 5 foto kondisi akhir (4 sisi + plat + odo/BBM bar) dan catatan kejadian di jalan sudah lengkap."}
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
 
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveAction(null)}
-                className="rounded-lg border border-border px-4 py-2 text-xs font-semibold"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={
-                  actionBusy ||
-                  (activeAction.mode === "PRE" &&
-                    (!preAllPrereqsMet || !preReadyConfirmed))
-                }
-                onClick={handleSaveInspection}
-                className="rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground disabled:opacity-50"
-              >
-                {actionBusy
-                  ? "Menyimpan..."
-                  : activeAction.mode === "PRE"
-                    ? "Mulai Perjalanan & Terbitkan QR"
-                    : "Simpan Inspeksi Akhir"}
-              </button>
-            </div>
+                {actionErr && (
+                  <div className="rounded-lg border border-status-overdue/30 bg-status-overdue-soft p-2.5 text-xs text-status-overdue">
+                    {actionErr}
+                  </div>
+                )}
+
+                <div className="flex justify-between gap-2">
+                  {activeAction.mode === "PRE" ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreStep(1)}
+                      className="rounded-lg border border-border px-4 py-2 text-xs font-semibold"
+                    >
+                      ← Kembali
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveAction(null)}
+                      className="rounded-lg border border-border px-4 py-2 text-xs font-semibold"
+                    >
+                      Batal
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      actionBusy ||
+                      !preReadyConfirmed ||
+                      (activeAction.mode === "PRE"
+                        ? !preAllPrereqsMet
+                        : !postAllPrereqsMet)
+                    }
+                    onClick={handleSaveInspection}
+                    className="rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground disabled:opacity-50"
+                  >
+                    {actionBusy
+                      ? "Menyimpan..."
+                      : activeAction.mode === "PRE"
+                        ? "Mulai & Terbitkan QR"
+                        : "Simpan Inspeksi Akhir"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

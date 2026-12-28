@@ -147,6 +147,13 @@ Future<void> showPoolTaskDetailSheet(
         ackBg: driverAckBackground(wf.driverAckStatus),
         ackFg: driverAckForeground(wf.driverAckStatus),
         bodyChildren: [
+          if ((wf.readyForGate || wf.isOnTrip) && onShowLargeQr != null)
+            _GatePassDetailCard(
+              code: wf.gatePassQr ?? 'GP-${wf.bookingCode}',
+              qrBytes: wf.qrImageBytes,
+              gateCheckoutAt: wf.gateCheckoutAt,
+              onOpenQr: () => runAfterClose(onShowLargeQr),
+            ),
           if (wf.isOnTrip && (activeTrip != null || wf.gateCheckoutAt != null))
             _HighlightBox(
               icon: Icons.timer_rounded,
@@ -389,6 +396,7 @@ Future<void> showDriverAssignmentDetailSheet(
   VoidCallback? onAppeal,
   VoidCallback? onStart,
   VoidCallback? onComplete,
+  VoidCallback? onShowQr,
 }) {
   final hasNotes = (assignment.notes ?? '').trim().isNotEmpty;
   final hasAppeal = assignment.isDriverAppealed &&
@@ -430,6 +438,14 @@ Future<void> showDriverAssignmentDetailSheet(
         ackBg: driverAckBackground(assignment.driverAckStatus),
         ackFg: driverAckForeground(assignment.driverAckStatus),
         bodyChildren: [
+          if (assignment.isInProgress && onShowQr != null)
+            _GatePassDetailCard(
+              code: assignment.gatePassQr ?? 'GP-${assignment.assignmentCode}',
+              qrBytes: assignment.qrImageBytes,
+              gateCheckoutAt: assignment.gateCheckoutAt,
+              gateCheckoutByName: assignment.gateCheckoutByName,
+              onOpenQr: () => runAfterClose(onShowQr),
+            ),
           if (assignment.isInProgress && activeTrip != null)
             _HighlightBox(
               icon: Icons.timer_rounded,
@@ -550,6 +566,14 @@ Future<void> showDriverAssignmentDetailSheet(
                 onPressed: () => runAfterClose(onStart),
                 icon: const Icon(Icons.play_arrow_rounded, size: 17),
                 label: const Text('Mulai Tugas'),
+              ),
+            ),
+          if (assignment.isInProgress && onShowQr != null)
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => runAfterClose(onShowQr),
+                icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+                label: const Text('QR Security'),
               ),
             ),
           if (assignment.isInProgress && onComplete != null)
@@ -1027,6 +1051,120 @@ class _DetailRow extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _GatePassDetailCard extends StatelessWidget {
+  const _GatePassDetailCard({
+    required this.code,
+    required this.onOpenQr,
+    this.qrBytes,
+    this.gateCheckoutAt,
+    this.gateCheckoutByName,
+  });
+
+  final String code;
+  final Uint8List? qrBytes;
+  final DateTime? gateCheckoutAt;
+  final String? gateCheckoutByName;
+  final VoidCallback onOpenQr;
+
+  @override
+  Widget build(BuildContext context) {
+    final checkedOut = gateCheckoutAt != null;
+    final checkoutLabel = checkedOut
+        ? '${DateFormat('dd MMM, HH:mm').format(gateCheckoutAt!.toUtc().add(const Duration(hours: 7)))} WIB'
+        : null;
+
+    return Container(
+      padding: const EdgeInsets.all(AppTokens.s3),
+      decoration: BoxDecoration(
+        color: checkedOut ? AppTokens.availableSoft : AppTokens.dueSoonSoft,
+        borderRadius: BorderRadius.circular(AppTokens.rMd),
+        border: Border.all(
+          color: checkedOut
+              ? AppTokens.available.withValues(alpha: 0.4)
+              : AppTokens.dueSoon.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          InkWell(
+            onTap: onOpenQr,
+            borderRadius: BorderRadius.circular(AppTokens.rSm),
+            child: Container(
+              width: 60,
+              height: 60,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: AppTokens.surface,
+                borderRadius: BorderRadius.circular(AppTokens.rSm),
+                border: Border.all(color: AppTokens.border),
+              ),
+              child: qrBytes != null
+                  ? Image.memory(qrBytes!, fit: BoxFit.contain)
+                  : const Icon(
+                      Icons.qr_code_2_rounded,
+                      size: 32,
+                      color: AppTokens.primary,
+                    ),
+            ),
+          ),
+          const SizedBox(width: AppTokens.s3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Gate Pass & Jam Keluar Pool',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: AppTokens.textSecondary,
+                  ),
+                ),
+                Text(
+                  code,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: AppTokens.primary,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  checkedOut
+                      ? 'Sah Keluar: $checkoutLabel'
+                          '${gateCheckoutByName != null && gateCheckoutByName!.isNotEmpty ? " · $gateCheckoutByName" : ""}'
+                      : 'Menunggu Scan Pos Security',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: checkedOut
+                        ? AppTokens.available
+                        : AppTokens.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                InkWell(
+                  onTap: onOpenQr,
+                  child: const Text(
+                    'Perbesar QR Security →',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: AppTokens.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

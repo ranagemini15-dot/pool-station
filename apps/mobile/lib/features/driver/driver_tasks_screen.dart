@@ -22,6 +22,7 @@ import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 import '../../shared/widgets/app_status_chip.dart';
 import 'driver_appeal_sheet.dart';
+import 'driver_gate_pass_sheet.dart';
 import 'driver_task_detail_sheet.dart';
 
 const List<(String, String)> _kIssueCategories = [
@@ -204,42 +205,59 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     return 'data:image/jpeg;base64,${base64Encode(bytes)}';
   }
 
+  Future<List<String>> _uploadAssignmentInspectionPhotos({
+    required DriverAssignmentModel assignment,
+    required Map<String, String> sidePhotos,
+    required String phase, // START | END
+  }) async {
+    final api = ref.read(poolStationApiProvider);
+    final urls = <String>[];
+    for (final slot in const [
+      'FRONT',
+      'LEFT',
+      'BACK',
+      'RIGHT',
+      'ODOMETER_FUEL',
+    ]) {
+      final raw = sidePhotos[slot];
+      if (raw == null || raw.isEmpty) continue;
+      final comma = raw.indexOf(',');
+      final b64 = comma >= 0 ? raw.substring(comma + 1) : raw;
+      final bytes = base64Decode(b64);
+      final url = await api.uploadMediaBytes(
+        bytes: bytes,
+        filename: '${phase.toLowerCase()}_${slot.toLowerCase()}.jpg',
+        category: 'inspections',
+        driverAssignmentId: assignment.id,
+        tripCode: assignment.assignmentCode,
+        expenseCategory: '${phase}_$slot',
+      );
+      urls.add(url);
+    }
+    return urls;
+  }
+
   Future<void> _updateAssignmentStatus(
     DriverAssignmentModel assignment,
-    String nextStatus,
-  ) async {
-    if (nextStatus == 'COMPLETED') {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text(
-            'Selesaikan Penugasan?',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-          ),
-          content: Text(
-            'Konfirmasi penugasan ${assignment.assignmentCode} bersama ${assignment.requesterName} (${assignment.vehicleNote}) telah selesai?',
-            style: const TextStyle(fontSize: 13),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Ya, Selesai'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true) return;
-    }
-
+    String nextStatus, {
+    int? odometerKm,
+    int? fuelLevelPct,
+    String? notes,
+    Map<String, bool>? documentChecklist,
+    List<String>? photoUrls,
+    bool? readyConfirmed,
+  }) async {
     setState(() => _updatingAssignmentId = assignment.id);
     try {
       await ref.read(poolStationApiProvider).updateDriverAssignmentStatus(
             assignmentId: assignment.id,
             status: nextStatus,
+            odometerKm: odometerKm,
+            fuelLevelPct: fuelLevelPct,
+            notes: notes,
+            documentChecklist: documentChecklist,
+            photoUrls: photoUrls,
+            readyConfirmed: readyConfirmed,
           );
       if (nextStatus == 'IN_PROGRESS') {
         await ref
@@ -256,12 +274,19 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
           backgroundColor: AppTokens.available,
           content: Text(
             nextStatus == 'IN_PROGRESS'
-                ? 'Tugas ${assignment.assignmentCode} dimulai — timer perjalanan aktif!'
-                : 'Check-In selesai: tugas ${assignment.assignmentCode} ditutup & timer berhenti.',
+                ? 'Tugas ${assignment.assignmentCode} dimulai — tunjukkan QR Gate Pass ke Pos Security!'
+                : 'Penugasan ${assignment.assignmentCode} ditutup — 5 foto akhir tersimpan & timer berhenti.',
           ),
         ),
       );
       await _load();
+      if (nextStatus == 'IN_PROGRESS' && mounted) {
+        final refreshed = _assignments
+                .where((a) => a.id == assignment.id)
+                .firstOrNull ??
+            assignment;
+        _showAssignmentQrSheet(refreshed);
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -275,147 +300,796 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   Future<void> _confirmStartAssignmentWithChecklist(
     DriverAssignmentModel assignment,
   ) async {
-    bool docStnk = false;
-    bool docSim = false;
-    bool pickupOk = false;
-    bool readyToStart = false;
+    final docChecklist = <String, bool>{
+      'DOC_STNK': false,
+      'DOC_SIM': false,
+      'DOC_KEYS_CARDS': false,
+      'DOC_PICKUP_CONFIRMED': false,
+    };
+    const docLabels = <(String, String)>[
+      ('DOC_STNK', 'STNK asli & pajak kendaraan aktif'),
+      ('DOC_SIM', 'SIM aktif & kondisi fisik fit mengemudi'),
+      ('DOC_KEYS_CARDS', 'Kunci, perlengkapan & E-Toll / BBM siap'),
+      ('DOC_PICKUP_CONFIRMED', 'Titik jemput, tujuan & pejabat sudah dikonfirmasi'),
+    ];
+    final vehicleChecklist = <String, bool>{
+      'VEH_TIRES': false,
+      'VEH_BRAKES': false,
+      'VEH_LIGHTS': false,
+      'VEH_WIPERS': false,
+      'VEH_EMERGENCY_KIT': false,
+    };
+    const vehicleLabels = <(String, String)>[
+      ('VEH_TIRES', 'Ban & tekanan angin dalam kondisi baik'),
+      ('VEH_BRAKES', 'Rem & kemudi berfungsi normal'),
+      ('VEH_LIGHTS', 'Lampu utama, rem & sein menyala baik'),
+      ('VEH_WIPERS', 'Wiper, spion & klakson berfungsi normal'),
+      ('VEH_EMERGENCY_KIT', 'AC, ban serep & dongkrak tersedia'),
+    ];
+    final odoCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
+    final sidePhotos = <String, String>{};
+    double fuelPct = 80;
+    int step = 0; // 0 = Dokumen, 1 = 5 Foto + Odo + BBM + Catatan
+    bool readyConfirmed = false;
+    bool submitting = false;
+    String? sheetErr;
 
-    final confirmed = await showDialog<bool>(
+    final submitted = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTokens.rLg)),
+      ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) {
-          final docsReady = docStnk && docSim && pickupOk;
+        builder: (ctx, setSheetState) {
+          final docsDone = docChecklist.values.where((v) => v).length;
+          final docsReady = docsDone == docLabels.length;
+          final vehDone = vehicleChecklist.values.where((v) => v).length;
+          final vehReady = vehDone == vehicleLabels.length;
+          final step1Ready = docsReady && vehReady;
+          final odoVal = int.tryParse(odoCtrl.text.trim()) ?? 0;
+          final requiredKeys = const [
+            'FRONT',
+            'LEFT',
+            'BACK',
+            'RIGHT',
+            'ODOMETER_FUEL',
+          ];
+          final photosReady =
+              requiredKeys.every((k) => (sidePhotos[k] ?? '').isNotEmpty);
           final notesReady = notesCtrl.text.trim().length >= 3;
-          final canCheckReady = docsReady && notesReady;
-          if (!canCheckReady && readyToStart) {
-            readyToStart = false;
+          final step2Ready = odoVal > 0 && photosReady && notesReady;
+          if (!step2Ready && readyConfirmed) {
+            readyConfirmed = false;
           }
 
-          return AlertDialog(
-            title: Text(
-              'Kesiapan Perjalanan — ${assignment.assignmentCode}',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${assignment.requesterName} · ${assignment.vehicleNote}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppTokens.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.s2),
-                  const Text(
-                    '1. Checklist Kesiapan Dokumen',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppTokens.textPrimary,
-                    ),
-                  ),
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeColor: AppTokens.primary,
-                    value: docStnk,
-                    onChanged: (v) => setDlg(() => docStnk = v ?? false),
-                    title: const Text(
-                      'STNK asli & pajak kendaraan aktif',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeColor: AppTokens.primary,
-                    value: docSim,
-                    onChanged: (v) => setDlg(() => docSim = v ?? false),
-                    title: const Text(
-                      'SIM aktif & kondisi fisik fit mengemudi',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeColor: AppTokens.primary,
-                    value: pickupOk,
-                    onChanged: (v) => setDlg(() => pickupOk = v ?? false),
-                    title: const Text(
-                      'Titik jemput, tujuan & kondisi unit sudah dicek',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.s2),
-                  TextField(
-                    controller: notesCtrl,
-                    maxLines: 2,
-                    onChanged: (_) => setDlg(() {}),
-                    decoration: const InputDecoration(
-                      labelText: '2. Catatan Kondisi Kendaraan (Wajib) *',
-                      hintText: 'Contoh: BBM cukup, rem & lampu normal, siap jalan',
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.s2),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    decoration: BoxDecoration(
-                      color: canCheckReady
-                          ? AppTokens.availableSoft
-                          : AppTokens.subtle,
-                      borderRadius: BorderRadius.circular(AppTokens.rSm),
-                      border: Border.all(
-                        color: canCheckReady
-                            ? AppTokens.available
-                            : AppTokens.border,
+          final missing = <String>[];
+          if (odoVal <= 0) missing.add('Odometer awal (> 0 km)');
+          if (!photosReady) {
+            missing.add('Foto wajib (${sidePhotos.length}/5)');
+          }
+          if (!notesReady) {
+            missing.add('Catatan kondisi awal (min. 3 karakter)');
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppTokens.s4,
+                AppTokens.s4,
+                AppTokens.s4,
+                MediaQuery.of(ctx).viewInsets.bottom + AppTokens.s4,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      step == 0
+                          ? 'Langkah 1/2 · Preflight (Dokumen & Unit) — ${assignment.assignmentCode}'
+                          : 'Langkah 2/2 · Foto 4 Sisi, Odo & BBM — ${assignment.assignmentCode}',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppTokens.textPrimary,
                       ),
                     ),
-                    child: CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      activeColor: AppTokens.available,
-                      value: readyToStart,
-                      onChanged: canCheckReady
-                          ? (v) => setDlg(() => readyToStart = v ?? false)
-                          : null,
-                      title: const Text(
-                        '3. Saya pastikan dokumen & kondisi siap memulai perjalanan',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
+                    const SizedBox(height: 2),
+                    Text(
+                      '${assignment.requesterName} · ${assignment.vehicleNote}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTokens.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: AppTokens.primary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Container(
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: step == 1
+                                  ? AppTokens.primary
+                                  : AppTokens.border,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    if (step == 0) ...[
+                      Container(
+                        padding: const EdgeInsets.all(AppTokens.s3),
+                        decoration: BoxDecoration(
+                          color: docsReady
+                              ? AppTokens.availableSoft
+                              : AppTokens.subtle,
+                          borderRadius: BorderRadius.circular(AppTokens.rMd),
+                          border: Border.all(
+                            color: docsReady
+                                ? AppTokens.available
+                                : AppTokens.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'A. Checklist Kesiapan Dokumen',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '$docsDone/${docLabels.length}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: docsReady
+                                        ? AppTokens.available
+                                        : AppTokens.primary,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            for (final d in docLabels)
+                              CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: AppTokens.primary,
+                                value: docChecklist[d.$1] ?? false,
+                                onChanged: (v) => setSheetState(
+                                  () => docChecklist[d.$1] = v ?? false,
+                                ),
+                                title: Text(
+                                  d.$2,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                  ),
-                ],
+                      const SizedBox(height: AppTokens.s2),
+                      Container(
+                        padding: const EdgeInsets.all(AppTokens.s3),
+                        decoration: BoxDecoration(
+                          color: vehReady
+                              ? AppTokens.availableSoft
+                              : AppTokens.subtle,
+                          borderRadius: BorderRadius.circular(AppTokens.rMd),
+                          border: Border.all(
+                            color: vehReady
+                                ? AppTokens.available
+                                : AppTokens.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'B. Checklist Kesiapan Kendaraan',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '$vehDone/${vehicleLabels.length}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: vehReady
+                                        ? AppTokens.available
+                                        : AppTokens.primary,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            for (final vItem in vehicleLabels)
+                              CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: AppTokens.primary,
+                                value: vehicleChecklist[vItem.$1] ?? false,
+                                onChanged: (v) => setSheetState(
+                                  () => vehicleChecklist[vItem.$1] = v ?? false,
+                                ),
+                                title: Text(
+                                  vItem.$2,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.s2),
+                      const Text(
+                        'Setelah semua dokumen & kesiapan kendaraan dipastikan aman, lanjutkan ke pengambilan 5 foto kondisi awal (4 sisi + plat nomor + odometer & BBM bar).',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppTokens.textSecondary,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.s4),
+                      Row(
+                        children: [
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: const Text('Batal'),
+                          ),
+                          const Spacer(),
+                          FilledButton.icon(
+                            onPressed: step1Ready
+                                ? () => setSheetState(() {
+                                      step = 1;
+                                      sheetErr = null;
+                                    })
+                                : null,
+                            icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+                            label: const Text('Lanjut: Foto 4 Sisi & Odo/BBM'),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: odoCtrl,
+                              keyboardType: TextInputType.number,
+                              onChanged: (_) => setSheetState(() {}),
+                              decoration: const InputDecoration(
+                                labelText: 'Odometer Awal (km) *',
+                                hintText: 'Contoh: 45200',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Indikator BBM Bar Awal',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTokens.textSecondary,
+                            ),
+                          ),
+                          Text(
+                            '${fuelPct.round()}%',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: AppTokens.primary,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      _FuelBarIndicator(fuelPct: fuelPct),
+                      Slider(
+                        value: fuelPct,
+                        min: 0,
+                        max: 100,
+                        divisions: 20,
+                        activeColor: AppTokens.primary,
+                        onChanged: submitting
+                            ? null
+                            : (v) => setSheetState(() => fuelPct = v),
+                      ),
+                      const SizedBox(height: AppTokens.s2),
+                      _FourSidePhotoGrid(
+                        title:
+                            'Foto Kondisi Awal Wajib (${sidePhotos.length}/5)',
+                        includeOdometerSlot: true,
+                        photos: sidePhotos,
+                        disabled: submitting,
+                        onCapture: (slot) async {
+                          try {
+                            final dataUrl = await _captureCameraPhotoDataUrl();
+                            if (dataUrl != null) {
+                              setSheetState(() {
+                                sidePhotos[slot] = dataUrl;
+                                sheetErr = null;
+                              });
+                            }
+                          } catch (e) {
+                            setSheetState(
+                              () => sheetErr = 'Kamera gagal: $e',
+                            );
+                          }
+                        },
+                        onRemove: (slot) =>
+                            setSheetState(() => sidePhotos.remove(slot)),
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      TextField(
+                        controller: notesCtrl,
+                        maxLines: 2,
+                        onChanged: (_) => setSheetState(() {}),
+                        decoration: const InputDecoration(
+                          labelText: 'Catatan Kondisi Awal (Wajib) *',
+                          hintText:
+                              'Contoh: Bodi mulus, ban normal, tidak ada baret, siap jalan',
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.s3),
+                      Container(
+                        padding: const EdgeInsets.all(AppTokens.s3),
+                        decoration: BoxDecoration(
+                          color: step2Ready
+                              ? AppTokens.availableSoft
+                              : AppTokens.dueSoonSoft,
+                          borderRadius: BorderRadius.circular(AppTokens.rMd),
+                          border: Border.all(
+                            color: step2Ready
+                                ? AppTokens.available
+                                : AppTokens.dueSoon.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!step2Ready)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Text(
+                                  'Lengkapi dulu:\n${missing.map((m) => '• $m').join('\n')}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppTokens.textPrimary,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              activeColor: AppTokens.available,
+                              value: readyConfirmed,
+                              onChanged: (step2Ready && !submitting)
+                                  ? (v) => setSheetState(
+                                        () => readyConfirmed = v ?? false,
+                                      )
+                                  : null,
+                              title: const Text(
+                                'Saya pastikan dokumen, 5 foto kondisi awal (4 sisi + plat + odo/BBM), dan catatan sudah lengkap — siap memulai tugas.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (sheetErr != null) ...[
+                        const SizedBox(height: AppTokens.s2),
+                        Text(
+                          sheetErr!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTokens.overdue,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: AppTokens.s4),
+                      Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: submitting
+                                ? null
+                                : () => setSheetState(() => step = 0),
+                            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                            label: const Text('Kembali'),
+                          ),
+                          const SizedBox(width: AppTokens.s2),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: (submitting ||
+                                      !step2Ready ||
+                                      !readyConfirmed)
+                                  ? null
+                                  : () async {
+                                      setSheetState(() {
+                                        submitting = true;
+                                        sheetErr = null;
+                                      });
+                                      try {
+                                        final urls =
+                                            await _uploadAssignmentInspectionPhotos(
+                                          assignment: assignment,
+                                          sidePhotos: sidePhotos,
+                                          phase: 'START',
+                                        );
+                                        if (ctx.mounted) {
+                                          Navigator.of(ctx).pop(true);
+                                        }
+                                        await _updateAssignmentStatus(
+                                          assignment,
+                                          'IN_PROGRESS',
+                                          odometerKm: odoVal,
+                                          fuelLevelPct: fuelPct.round(),
+                                          notes: notesCtrl.text.trim(),
+                                          documentChecklist: {
+                                            ...docChecklist,
+                                            ...vehicleChecklist,
+                                          },
+                                          photoUrls: urls,
+                                          readyConfirmed: true,
+                                        );
+                                      } on ApiException catch (e) {
+                                        setSheetState(() {
+                                          submitting = false;
+                                          sheetErr = e.message;
+                                        });
+                                      } catch (e) {
+                                        setSheetState(() {
+                                          submitting = false;
+                                          sheetErr =
+                                              'Gagal mengunggah foto kondisi awal: $e';
+                                        });
+                                      }
+                                    },
+                              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                              label: Text(
+                                submitting
+                                    ? 'Mengunggah Foto...'
+                                    : 'Mulai Tugas',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Batal'),
-              ),
-              FilledButton.icon(
-                onPressed: (canCheckReady && readyToStart)
-                    ? () => Navigator.of(ctx).pop(true)
-                    : null,
-                icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                label: const Text('Mulai Tugas'),
-              ),
-            ],
           );
         },
       ),
     );
+    odoCtrl.dispose();
     notesCtrl.dispose();
-    if (confirmed == true) {
-      await _updateAssignmentStatus(assignment, 'IN_PROGRESS');
+    if (submitted == true) {
+      // handled inside submit callback
     }
+  }
+
+  Future<void> _openCompleteAssignmentSheet(
+    DriverAssignmentModel assignment,
+  ) async {
+    final odoCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    final sidePhotos = <String, String>{};
+    double fuelPct = 60;
+    bool readyConfirmed = false;
+    bool submitting = false;
+    String? sheetErr;
+
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppTokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTokens.rLg)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final odoVal = int.tryParse(odoCtrl.text.trim()) ?? 0;
+          final requiredKeys = const [
+            'FRONT',
+            'LEFT',
+            'BACK',
+            'RIGHT',
+            'ODOMETER_FUEL',
+          ];
+          final photosReady =
+              requiredKeys.every((k) => (sidePhotos[k] ?? '').isNotEmpty);
+          final notesReady = notesCtrl.text.trim().length >= 3;
+          final allReady = odoVal > 0 && photosReady && notesReady;
+          if (!allReady && readyConfirmed) {
+            readyConfirmed = false;
+          }
+
+          final missing = <String>[];
+          if (odoVal <= 0) missing.add('Odometer akhir (> 0 km)');
+          if (!photosReady) {
+            missing.add('Foto akhir (${sidePhotos.length}/5)');
+          }
+          if (!notesReady) {
+            missing.add('Catatan kondisi akhir / kejadian di jalan (min. 3 karakter)');
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppTokens.s4,
+                AppTokens.s4,
+                AppTokens.s4,
+                MediaQuery.of(ctx).viewInsets.bottom + AppTokens.s4,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Inspeksi Akhir — Tutup ${assignment.assignmentCode}',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppTokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${assignment.requesterName} · ${assignment.vehicleNote} — foto kondisi akhir untuk dibandingkan dengan foto awal.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTokens.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    TextField(
+                      controller: odoCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setSheetState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Odometer Akhir (km) *',
+                        hintText: 'Contoh: 45320',
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Indikator BBM Bar Akhir',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppTokens.textSecondary,
+                          ),
+                        ),
+                        Text(
+                          '${fuelPct.round()}%',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: AppTokens.primary,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    _FuelBarIndicator(fuelPct: fuelPct),
+                    Slider(
+                      value: fuelPct,
+                      min: 0,
+                      max: 100,
+                      divisions: 20,
+                      activeColor: AppTokens.primary,
+                      onChanged: submitting
+                          ? null
+                          : (v) => setSheetState(() => fuelPct = v),
+                    ),
+                    const SizedBox(height: AppTokens.s2),
+                    _FourSidePhotoGrid(
+                      title: 'Foto Akhir Wajib 4 Sisi + Odo & BBM Bar (${sidePhotos.length}/5)',
+                      includeOdometerSlot: true,
+                      photos: sidePhotos,
+                      disabled: submitting,
+                      onCapture: (slot) async {
+                        try {
+                          final dataUrl = await _captureCameraPhotoDataUrl();
+                          if (dataUrl != null) {
+                            setSheetState(() {
+                              sidePhotos[slot] = dataUrl;
+                              sheetErr = null;
+                            });
+                          }
+                        } catch (e) {
+                          setSheetState(
+                            () => sheetErr = 'Kamera gagal: $e',
+                          );
+                        }
+                      },
+                      onRemove: (slot) =>
+                          setSheetState(() => sidePhotos.remove(slot)),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    TextField(
+                      controller: notesCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => setSheetState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Catatan Akhir / Kejadian di Jalan (Wajib) *',
+                        hintText:
+                            'Contoh: Bodi aman, tidak ada kejadian di jalan (atau tulis detail baret/kendala)',
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    Container(
+                      padding: const EdgeInsets.all(AppTokens.s3),
+                      decoration: BoxDecoration(
+                        color: allReady
+                            ? AppTokens.availableSoft
+                            : AppTokens.dueSoonSoft,
+                        borderRadius: BorderRadius.circular(AppTokens.rMd),
+                        border: Border.all(
+                          color: allReady
+                              ? AppTokens.available
+                              : AppTokens.dueSoon.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (!allReady)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                'Lengkapi dulu:\n${missing.map((m) => '• $m').join('\n')}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTokens.textPrimary,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            activeColor: AppTokens.available,
+                            value: readyConfirmed,
+                            onChanged: (allReady && !submitting)
+                                ? (v) => setSheetState(
+                                      () => readyConfirmed = v ?? false,
+                                    )
+                                : null,
+                            title: const Text(
+                              'Saya pastikan 5 foto kondisi akhir, odometer, BBM bar & catatan kejadian di jalan sudah lengkap untuk menutup tugas.',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (sheetErr != null) ...[
+                      const SizedBox(height: AppTokens.s2),
+                      Text(
+                        sheetErr!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTokens.overdue,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: AppTokens.s4),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTokens.available,
+                        foregroundColor: AppTokens.surface,
+                      ),
+                      onPressed: (submitting || !allReady || !readyConfirmed)
+                          ? null
+                          : () async {
+                              setSheetState(() {
+                                submitting = true;
+                                sheetErr = null;
+                              });
+                              try {
+                                final urls =
+                                    await _uploadAssignmentInspectionPhotos(
+                                  assignment: assignment,
+                                  sidePhotos: sidePhotos,
+                                  phase: 'END',
+                                );
+                                if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                await _updateAssignmentStatus(
+                                  assignment,
+                                  'COMPLETED',
+                                  odometerKm: odoVal,
+                                  fuelLevelPct: fuelPct.round(),
+                                  notes: notesCtrl.text.trim(),
+                                  photoUrls: urls,
+                                  readyConfirmed: true,
+                                );
+                              } on ApiException catch (e) {
+                                setSheetState(() {
+                                  submitting = false;
+                                  sheetErr = e.message;
+                                });
+                              } catch (e) {
+                                setSheetState(() {
+                                  submitting = false;
+                                  sheetErr =
+                                      'Gagal mengunggah foto kondisi akhir: $e';
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.check_circle_rounded, size: 18),
+                      label: Text(
+                        submitting
+                            ? 'Mengunggah Foto...'
+                            : 'Selesaikan & Tutup Tugas',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    odoCtrl.dispose();
+    notesCtrl.dispose();
   }
 
   Future<void> _acknowledgeTask(
@@ -799,11 +1473,29 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       ('DOC_KEYS_CARDS', 'Kunci kendaraan, kartu E-Toll / BBM siap'),
       ('DOC_SURAT_JALAN', 'Surat Jalan / dokumen tugas sudah dicek'),
     ];
+    const defaultVehicleChecks = <(String, String)>[
+      ('VEH_TIRES', 'Ban & tekanan angin dalam kondisi baik'),
+      ('VEH_BRAKES', 'Rem & kemudi berfungsi normal'),
+      ('VEH_LIGHTS', 'Lampu utama, rem & sein menyala baik'),
+      ('VEH_WIPERS', 'Wiper, spion & klakson berfungsi normal'),
+      ('VEH_EMERGENCY_KIT', 'AC, ban serep & dongkrak tersedia'),
+    ];
+    final vehicleItems = wf.checklistItems.isNotEmpty
+        ? wf.checklistItems
+        : [
+            for (final v in defaultVehicleChecks)
+              SopChecklistItemModel(
+                code: v.$1,
+                label: v.$2,
+                isRequired: true,
+              ),
+          ];
     final checklist = <String, bool>{};
-    for (final ci in wf.checklistItems) {
-      checklist[ci.code] = true;
+    for (final ci in vehicleItems) {
+      checklist[ci.code] = false;
     }
     final sidePhotos = <String, String>{};
+    int step = 0; // 0 = Dokumen & Kelengkapan Unit, 1 = Odo, BBM Bar, 5 Foto & Catatan
     bool readyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
@@ -818,12 +1510,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            final uncheckedRequiredCount = wf.checklistItems
-                .where((ci) => ci.isRequired && checklist[ci.code] == false)
-                .length;
+            final vehDoneCount =
+                checklist.values.where((v) => v).length;
+            final vehAllReady = vehDoneCount == vehicleItems.length;
             final docsDoneCount =
                 documentChecklist.values.where((v) => v).length;
             final docsAllReady = docsDoneCount == docLabels.length;
+            final step1Ready = wf.isEmergency || (docsAllReady && vehAllReady);
             final requiredPhotoKeys = wf.isEmergency
                 ? const <String>[]
                 : const <String>[
@@ -890,452 +1583,548 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${wf.plateNumber} · ${wf.vehicleName} (${wf.bookingCode}) — lengkapi berurutan agar konfirmasi mulai perjalanan aktif.',
+                        step == 0
+                            ? 'Langkah 1/2 · Preflight (Dokumen & Unit) — ${wf.plateNumber} (${wf.bookingCode})'
+                            : 'Langkah 2/2 · Foto 4 Sisi, Odo & BBM — ${wf.plateNumber} (${wf.bookingCode})',
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppTokens.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: AppTokens.s3),
-
-                      // TAHAP 1: Checklist Kesiapan Dokumen
-                      Container(
-                        padding: const EdgeInsets.all(AppTokens.s3),
-                        decoration: BoxDecoration(
-                          color: docsAllReady
-                              ? AppTokens.availableSoft
-                              : AppTokens.subtle,
-                          borderRadius: BorderRadius.circular(AppTokens.rMd),
-                          border: Border.all(
-                            color: docsAllReady
-                                ? AppTokens.available
-                                : AppTokens.border,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'Tahap 1 · Checklist Kesiapan Dokumen',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: docsAllReady
-                                          ? AppTokens.available
-                                          : AppTokens.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  '$docsDoneCount/${docLabels.length}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: docsAllReady
-                                        ? AppTokens.available
-                                        : AppTokens.primary,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            for (final d in docLabels)
-                              CheckboxListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                activeColor: AppTokens.primary,
-                                title: Text(
-                                  d.$2,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                                value: documentChecklist[d.$1] ?? false,
-                                onChanged: submitting
-                                    ? null
-                                    : (v) => setSheetState(
-                                          () => documentChecklist[d.$1] =
-                                              v ?? false,
-                                        ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: AppTokens.s3),
-
-                      // TAHAP 2: Kondisi Kendaraan, Foto 4 Sisi + Plat & Odo/BBM Bar + Catatan
-                      const Text(
-                        'Tahap 2 · Kondisi Kendaraan, Foto & Catatan',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: AppTokens.textPrimary,
                         ),
                       ),
                       const SizedBox(height: AppTokens.s2),
                       Row(
                         children: [
                           Expanded(
-                            child: TextField(
-                              controller: odoCtrl,
-                              keyboardType: TextInputType.number,
-                              onChanged: (_) => setSheetState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: 'Odometer Awal (km) *',
+                            child: Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: AppTokens.primary,
+                                borderRadius: BorderRadius.circular(999),
                               ),
                             ),
                           ),
-                          const SizedBox(width: AppTokens.s2),
+                          const SizedBox(width: 6),
                           Expanded(
-                            child: TextField(
-                              controller: etollCtrl,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Saldo E-Toll (Rp)',
-                                helperText: 'Isi saldo kartu saat ini',
+                            child: Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: step == 1
+                                    ? AppTokens.primary
+                                    : AppTokens.border,
+                                borderRadius: BorderRadius.circular(999),
                               ),
                             ),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: AppTokens.s3),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Indikator BBM Bar Awal',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppTokens.textSecondary,
-                            ),
-                          ),
-                          Text(
-                            '${fuelPct.round()}%',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: AppTokens.primary,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      _FuelBarIndicator(fuelPct: fuelPct),
-                      Slider(
-                        value: fuelPct,
-                        min: 0,
-                        max: 100,
-                        divisions: 20,
-                        activeColor: AppTokens.primary,
-                        onChanged: (v) => setSheetState(() => fuelPct = v),
-                      ),
-                      if (wf.checklistItems.isNotEmpty) ...[
-                        const SizedBox(height: AppTokens.s2),
-                        const Text(
-                          'Checklist Kelengkapan Unit',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: AppTokens.textPrimary,
-                          ),
-                        ),
-                        for (final ci in wf.checklistItems)
-                          CheckboxListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            activeColor: AppTokens.primary,
-                            title: Text(
-                              '${ci.label}${ci.isRequired ? " *" : ""}',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: checklist[ci.code] ?? true,
-                            onChanged: (v) => setSheetState(
-                              () => checklist[ci.code] = v ?? false,
-                            ),
-                          ),
-                        if (uncheckedRequiredCount > 0) ...[
-                          const SizedBox(height: AppTokens.s1),
-                          Container(
-                            padding: const EdgeInsets.all(AppTokens.s2),
-                            decoration: BoxDecoration(
-                              color: AppTokens.dueSoonSoft,
-                              borderRadius:
-                                  BorderRadius.circular(AppTokens.rSm),
-                            ),
-                            child: Text(
-                              'Ada $uncheckedRequiredCount item checklist wajib tidak normal — catat detailnya di Catatan Tambahan di bawah.',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppTokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                      const SizedBox(height: AppTokens.s3),
-                      _FourSidePhotoGrid(
-                        title: wf.isEmergency
-                            ? 'Foto Kondisi (Break-Glass: min. 1 foto, disarankan 5)'
-                            : 'Foto Wajib 4 Sisi + Odo & BBM Bar (${sidePhotos.length}/5)',
-                        includeOdometerSlot: true,
-                        photos: sidePhotos,
-                        disabled: submitting,
-                        onCapture: (slot) async {
-                          try {
-                            final dataUrl = await _captureCameraPhotoDataUrl();
-                            if (dataUrl != null) {
-                              setSheetState(() {
-                                sidePhotos[slot] = dataUrl;
-                                sheetErr = null;
-                              });
-                            }
-                          } catch (e) {
-                            setSheetState(
-                              () => sheetErr = 'Kamera gagal: $e',
-                            );
-                          }
-                        },
-                        onRemove: (slot) =>
-                            setSheetState(() => sidePhotos.remove(slot)),
-                      ),
-                      const SizedBox(height: AppTokens.s3),
-                      TextField(
-                        controller: notesCtrl,
-                        maxLines: 3,
-                        onChanged: (_) => setSheetState(() {}),
-                        decoration: const InputDecoration(
-                          labelText:
-                              'Catatan Tambahan Kondisi Kendaraan (Wajib) *',
-                          hintText:
-                              'Contoh: Bodi mulus, ban normal, AC dingin, tidak ada baret baru, siap jalan',
-                        ),
                       ),
                       const SizedBox(height: AppTokens.s3),
 
-                      // TAHAP 3: Konfirmasi Memulai Perjalanan (Gated)
-                      Container(
-                        padding: const EdgeInsets.all(AppTokens.s3),
-                        decoration: BoxDecoration(
-                          color: allPrereqsMet
-                              ? AppTokens.availableSoft
-                              : AppTokens.dueSoonSoft,
-                          borderRadius: BorderRadius.circular(AppTokens.rMd),
-                          border: Border.all(
-                            color: allPrereqsMet
-                                ? AppTokens.available
-                                : AppTokens.dueSoon.withValues(alpha: 0.45),
+                      if (step == 0) ...[
+                        // TAHAP 1: Checklist Kesiapan Dokumen
+                        Container(
+                          padding: const EdgeInsets.all(AppTokens.s3),
+                          decoration: BoxDecoration(
+                            color: docsAllReady
+                                ? AppTokens.availableSoft
+                                : AppTokens.subtle,
+                            borderRadius: BorderRadius.circular(AppTokens.rMd),
+                            border: Border.all(
+                              color: docsAllReady
+                                  ? AppTokens.available
+                                  : AppTokens.border,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'A. Checklist Kesiapan Dokumen',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: docsAllReady
+                                            ? AppTokens.available
+                                            : AppTokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '$docsDoneCount/${docLabels.length}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: docsAllReady
+                                          ? AppTokens.available
+                                          : AppTokens.primary,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              for (final d in docLabels)
+                                CheckboxListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  activeColor: AppTokens.primary,
+                                  title: Text(
+                                    d.$2,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  value: documentChecklist[d.$1] ?? false,
+                                  onChanged: submitting
+                                      ? null
+                                      : (v) => setSheetState(
+                                            () => documentChecklist[d.$1] =
+                                                v ?? false,
+                                          ),
+                                ),
+                            ],
                           ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              allPrereqsMet
-                                  ? 'Tahap 3 · Siap Konfirmasi Memulai Perjalanan'
-                                  : 'Tahap 3 · Terkunci — Lengkapi Dulu:',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: allPrereqsMet
-                                    ? AppTokens.available
-                                    : AppTokens.maintenance,
-                              ),
+                        const SizedBox(height: AppTokens.s2),
+                        Container(
+                          padding: const EdgeInsets.all(AppTokens.s3),
+                          decoration: BoxDecoration(
+                            color: vehAllReady
+                                ? AppTokens.availableSoft
+                                : AppTokens.subtle,
+                            borderRadius: BorderRadius.circular(AppTokens.rMd),
+                            border: Border.all(
+                              color: vehAllReady
+                                  ? AppTokens.available
+                                  : AppTokens.border,
                             ),
-                            if (!allPrereqsMet) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                missingItems.map((m) => '• $m').join('\n'),
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: AppTokens.textPrimary,
-                                  height: 1.35,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'B. Checklist Kesiapan Kendaraan',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: vehAllReady
+                                            ? AppTokens.available
+                                            : AppTokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '$vehDoneCount/${vehicleItems.length}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: vehAllReady
+                                          ? AppTokens.available
+                                          : AppTokens.primary,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              for (final ci in vehicleItems)
+                                CheckboxListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  activeColor: AppTokens.primary,
+                                  title: Text(
+                                    '${ci.label}${ci.isRequired ? " *" : ""}',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  value: checklist[ci.code] ?? false,
+                                  onChanged: submitting
+                                      ? null
+                                      : (v) => setSheetState(
+                                            () => checklist[ci.code] =
+                                                v ?? false,
+                                          ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.s4),
+                        Row(
+                          children: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('Batal'),
+                            ),
+                            const Spacer(),
+                            FilledButton.icon(
+                              onPressed: step1Ready
+                                  ? () => setSheetState(() {
+                                        step = 1;
+                                        sheetErr = null;
+                                      })
+                                  : null,
+                              icon: const Icon(
+                                Icons.arrow_forward_rounded,
+                                size: 17,
+                              ),
+                              label:
+                                  const Text('Lanjut: Foto 4 Sisi & Odo/BBM'),
+                            ),
+                          ],
+                        ),
+                      ] else ...[
+                        // TAHAP 2: Kondisi Kendaraan, Foto 4 Sisi + Plat & Odo/BBM Bar + Catatan
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: odoCtrl,
+                                keyboardType: TextInputType.number,
+                                onChanged: (_) => setSheetState(() {}),
+                                decoration: const InputDecoration(
+                                  labelText: 'Odometer Awal (km) *',
                                 ),
                               ),
-                            ],
-                            CheckboxListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              activeColor: AppTokens.available,
-                              value: readyConfirmed,
-                              onChanged: (allPrereqsMet && !submitting)
-                                  ? (v) => setSheetState(
-                                        () => readyConfirmed = v ?? false,
-                                      )
-                                  : null,
-                              title: const Text(
-                                'Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, dan catatan tambahan lengkap untuk memulai perjalanan.',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
+                            ),
+                            const SizedBox(width: AppTokens.s2),
+                            Expanded(
+                              child: TextField(
+                                controller: etollCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Saldo E-Toll (Rp)',
+                                  helperText: 'Isi saldo kartu saat ini',
                                 ),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                      if (sheetErr != null) ...[
+                        const SizedBox(height: AppTokens.s3),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Indikator BBM Bar Awal',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppTokens.textSecondary,
+                              ),
+                            ),
+                            Text(
+                              '${fuelPct.round()}%',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppTokens.primary,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        _FuelBarIndicator(fuelPct: fuelPct),
+                        Slider(
+                          value: fuelPct,
+                          min: 0,
+                          max: 100,
+                          divisions: 20,
+                          activeColor: AppTokens.primary,
+                          onChanged: (v) => setSheetState(() => fuelPct = v),
+                        ),
                         const SizedBox(height: AppTokens.s2),
-                        Text(
-                          sheetErr!,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppTokens.overdue,
+                        _FourSidePhotoGrid(
+                          title: wf.isEmergency
+                              ? 'Foto Kondisi (Break-Glass: min. 1 foto, disarankan 5)'
+                              : 'Foto Wajib 4 Sisi + Odo & BBM Bar (${sidePhotos.length}/5)',
+                          includeOdometerSlot: true,
+                          photos: sidePhotos,
+                          disabled: submitting,
+                          onCapture: (slot) async {
+                            try {
+                              final dataUrl =
+                                  await _captureCameraPhotoDataUrl();
+                              if (dataUrl != null) {
+                                setSheetState(() {
+                                  sidePhotos[slot] = dataUrl;
+                                  sheetErr = null;
+                                });
+                              }
+                            } catch (e) {
+                              setSheetState(
+                                () => sheetErr = 'Kamera gagal: $e',
+                              );
+                            }
+                          },
+                          onRemove: (slot) =>
+                              setSheetState(() => sidePhotos.remove(slot)),
+                        ),
+                        const SizedBox(height: AppTokens.s3),
+                        TextField(
+                          controller: notesCtrl,
+                          maxLines: 3,
+                          onChanged: (_) => setSheetState(() {}),
+                          decoration: const InputDecoration(
+                            labelText:
+                                'Catatan Tambahan Kondisi Kendaraan (Wajib) *',
+                            hintText:
+                                'Contoh: Bodi mulus, ban normal, AC dingin, tidak ada baret baru, siap jalan',
                           ),
                         ),
-                      ],
-                      const SizedBox(height: AppTokens.s4),
-                      FilledButton.icon(
-                        onPressed:
-                            (submitting || !allPrereqsMet || !readyConfirmed)
-                                ? null
-                                : () async {
-                                    final odo =
-                                        int.tryParse(odoCtrl.text.trim()) ?? 0;
-                                    if (odo <= 0) {
-                                      setSheetState(
-                                        () => sheetErr =
-                                            'Odometer awal wajib diisi.',
-                                      );
-                                      return;
-                                    }
-                                    final orderedPhotos = <String>[
-                                      for (final k in const [
-                                        'FRONT',
-                                        'LEFT',
-                                        'BACK',
-                                        'RIGHT',
-                                        'ODOMETER_FUEL',
-                                      ])
-                                        if ((sidePhotos[k] ?? '').isNotEmpty)
-                                          sidePhotos[k]!,
-                                    ];
-                                    if (orderedPhotos.length < minPhotos) {
-                                      setSheetState(
-                                        () => sheetErr = wf.isEmergency
-                                            ? 'Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.'
-                                            : 'Wajib lengkapi 5 foto (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odo & BBM Bar).',
-                                      );
-                                      return;
-                                    }
-                                    final txId = const Uuid().v4();
-                                    final etollVal =
-                                        double.tryParse(etollCtrl.text.trim()) ??
-                                            0;
-                                    setSheetState(() {
-                                      submitting = true;
-                                      sheetErr = null;
-                                    });
-                                    try {
-                                      await ref
-                                          .read(driverGpsTrackerProvider.notifier)
-                                          .ensureLocationReady();
-                                      await ref
-                                          .read(poolStationApiProvider)
-                                          .submitSopPreCheckout(
-                                            bookingId: wf.bookingId,
-                                            odometerKm: odo,
-                                            fuelLevelPct: fuelPct.round(),
-                                            etollBalance: etollVal,
-                                            checklist: checklist,
-                                            documentChecklist:
-                                                documentChecklist,
-                                            notes: notesTrimmed,
-                                            readyConfirmed: readyConfirmed,
-                                            photoUrls: orderedPhotos,
-                                            idempotencyKey: txId,
-                                          );
-                                      if (ctx.mounted) {
-                                        Navigator.of(ctx).pop(true);
-                                      }
-                                    } on ApiException catch (e) {
-                                      if (e.isNetworkError) {
-                                        final mediaDrafts =
-                                            <OfflineMediaDraft>[];
-                                        for (final entry
-                                            in sidePhotos.entries) {
-                                          final path = await OfflineDb
-                                              .persistDataUrlToAppDocs(
-                                            entry.value,
-                                            prefix:
-                                                'pre_${entry.key.toLowerCase()}',
-                                          );
-                                          if (path != null) {
-                                            mediaDrafts.add(
-                                              OfflineMediaDraft(
-                                                localFilePath: path,
-                                                category: entry.key ==
-                                                        'ODOMETER_FUEL'
-                                                    ? 'ODOMETER'
-                                                    : 'BODY_${entry.key}',
-                                              ),
-                                            );
-                                          }
-                                        }
-                                        await ref
-                                            .read(offlineSyncProvider.notifier)
-                                            .enqueueTransaction(
-                                              clientTxId: txId,
-                                              bookingId: wf.bookingId,
-                                              actionType: 'PRE_CHECKOUT',
-                                              endpoint:
-                                                  '/sop/bookings/${wf.bookingId}/pre-checkout',
-                                              payload: <String, dynamic>{
-                                                'odometer_km': odo,
-                                                'fuel_level_pct':
-                                                    fuelPct.round(),
-                                                'etoll_balance': etollVal,
-                                                'checklist': checklist,
-                                                'document_checklist':
-                                                    documentChecklist,
-                                                'notes': notesTrimmed,
-                                                'ready_confirmed':
-                                                    readyConfirmed,
-                                                'photo_urls': const <String>[],
-                                                'channel': 'DRIVER_APP',
-                                              },
-                                              media: mediaDrafts,
-                                            );
-                                        if (ctx.mounted) {
-                                          Navigator.of(ctx).pop(false);
-                                        }
-                                        if (mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              backgroundColor:
-                                                  AppTokens.maintenance,
-                                              content: Text(
-                                                'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
-                                              ),
-                                            ),
-                                          );
-                                        }
-                                        return;
-                                      }
-                                      setSheetState(() {
-                                        submitting = false;
-                                        sheetErr = e.message;
-                                      });
-                                    } catch (e) {
-                                      setSheetState(() {
-                                        submitting = false;
-                                        sheetErr = 'Gagal menyimpan: $e';
-                                      });
-                                    }
-                                  },
-                        icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                        label: Text(
-                          submitting
-                              ? 'Menyimpan...'
-                              : 'Mulai Perjalanan & Terbitkan QR',
+                        const SizedBox(height: AppTokens.s3),
+
+                        // Konfirmasi Memulai Perjalanan (Gated)
+                        Container(
+                          padding: const EdgeInsets.all(AppTokens.s3),
+                          decoration: BoxDecoration(
+                            color: allPrereqsMet
+                                ? AppTokens.availableSoft
+                                : AppTokens.dueSoonSoft,
+                            borderRadius: BorderRadius.circular(AppTokens.rMd),
+                            border: Border.all(
+                              color: allPrereqsMet
+                                  ? AppTokens.available
+                                  : AppTokens.dueSoon.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                allPrereqsMet
+                                    ? 'Siap Konfirmasi Memulai Perjalanan'
+                                    : 'Terkunci — Lengkapi Dulu:',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: allPrereqsMet
+                                      ? AppTokens.available
+                                      : AppTokens.maintenance,
+                                ),
+                              ),
+                              if (!allPrereqsMet) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  missingItems.map((m) => '• $m').join('\n'),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppTokens.textPrimary,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                              CheckboxListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: AppTokens.available,
+                                value: readyConfirmed,
+                                onChanged: (allPrereqsMet && !submitting)
+                                    ? (v) => setSheetState(
+                                          () => readyConfirmed = v ?? false,
+                                        )
+                                    : null,
+                                title: const Text(
+                                  'Saya pastikan dokumen siap, foto 4 sisi + plat nomor + odo/BBM bar terlampir, dan catatan tambahan lengkap untuk memulai perjalanan.',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                        if (sheetErr != null) ...[
+                          const SizedBox(height: AppTokens.s2),
+                          Text(
+                            sheetErr!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTokens.overdue,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: AppTokens.s4),
+                        Row(
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: submitting
+                                  ? null
+                                  : () => setSheetState(() => step = 0),
+                              icon: const Icon(
+                                Icons.arrow_back_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Kembali'),
+                            ),
+                            const SizedBox(width: AppTokens.s2),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: (submitting ||
+                                        !allPrereqsMet ||
+                                        !readyConfirmed)
+                                    ? null
+                                    : () async {
+                                        final odo =
+                                            int.tryParse(odoCtrl.text.trim()) ??
+                                                0;
+                                        if (odo <= 0) {
+                                          setSheetState(
+                                            () => sheetErr =
+                                                'Odometer awal wajib diisi.',
+                                          );
+                                          return;
+                                        }
+                                        final orderedPhotos = <String>[
+                                          for (final k in const [
+                                            'FRONT',
+                                            'LEFT',
+                                            'BACK',
+                                            'RIGHT',
+                                            'ODOMETER_FUEL',
+                                          ])
+                                            if ((sidePhotos[k] ?? '').isNotEmpty)
+                                              sidePhotos[k]!,
+                                        ];
+                                        if (orderedPhotos.length < minPhotos) {
+                                          setSheetState(
+                                            () => sheetErr = wf.isEmergency
+                                                ? 'Mode Break-Glass membutuhkan minimal 1 foto kondisi kendaraan.'
+                                                : 'Wajib lengkapi 5 foto (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odo & BBM Bar).',
+                                          );
+                                          return;
+                                        }
+                                        final txId = const Uuid().v4();
+                                        final etollVal = double.tryParse(
+                                              etollCtrl.text.trim(),
+                                            ) ??
+                                            0;
+                                        setSheetState(() {
+                                          submitting = true;
+                                          sheetErr = null;
+                                        });
+                                        try {
+                                          await ref
+                                              .read(
+                                                driverGpsTrackerProvider
+                                                    .notifier,
+                                              )
+                                              .ensureLocationReady();
+                                          await ref
+                                              .read(poolStationApiProvider)
+                                              .submitSopPreCheckout(
+                                                bookingId: wf.bookingId,
+                                                odometerKm: odo,
+                                                fuelLevelPct: fuelPct.round(),
+                                                etollBalance: etollVal,
+                                                checklist: checklist,
+                                                documentChecklist:
+                                                    documentChecklist,
+                                                notes: notesTrimmed,
+                                                readyConfirmed: readyConfirmed,
+                                                photoUrls: orderedPhotos,
+                                                idempotencyKey: txId,
+                                              );
+                                          if (ctx.mounted) {
+                                            Navigator.of(ctx).pop(true);
+                                          }
+                                        } on ApiException catch (e) {
+                                          if (e.isNetworkError) {
+                                            final mediaDrafts =
+                                                <OfflineMediaDraft>[];
+                                            for (final entry
+                                                in sidePhotos.entries) {
+                                              final path = await OfflineDb
+                                                  .persistDataUrlToAppDocs(
+                                                entry.value,
+                                                prefix:
+                                                    'pre_${entry.key.toLowerCase()}',
+                                              );
+                                              if (path != null) {
+                                                mediaDrafts.add(
+                                                  OfflineMediaDraft(
+                                                    localFilePath: path,
+                                                    category: entry.key ==
+                                                            'ODOMETER_FUEL'
+                                                        ? 'ODOMETER'
+                                                        : 'BODY_${entry.key}',
+                                                  ),
+                                                );
+                                              }
+                                            }
+                                            await ref
+                                                .read(
+                                                  offlineSyncProvider.notifier,
+                                                )
+                                                .enqueueTransaction(
+                                                  clientTxId: txId,
+                                                  bookingId: wf.bookingId,
+                                                  actionType: 'PRE_CHECKOUT',
+                                                  endpoint:
+                                                      '/sop/bookings/${wf.bookingId}/pre-checkout',
+                                                  payload: <String, dynamic>{
+                                                    'odometer_km': odo,
+                                                    'fuel_level_pct':
+                                                        fuelPct.round(),
+                                                    'etoll_balance': etollVal,
+                                                    'checklist': checklist,
+                                                    'document_checklist':
+                                                        documentChecklist,
+                                                    'notes': notesTrimmed,
+                                                    'ready_confirmed':
+                                                        readyConfirmed,
+                                                    'photo_urls':
+                                                        const <String>[],
+                                                    'channel': 'DRIVER_APP',
+                                                  },
+                                                  media: mediaDrafts,
+                                                );
+                                            if (ctx.mounted) {
+                                              Navigator.of(ctx).pop(false);
+                                            }
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                const SnackBar(
+                                                  backgroundColor:
+                                                      AppTokens.maintenance,
+                                                  content: Text(
+                                                    'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                            return;
+                                          }
+                                          setSheetState(() {
+                                            submitting = false;
+                                            sheetErr = e.message;
+                                          });
+                                        } catch (e) {
+                                          setSheetState(() {
+                                            submitting = false;
+                                            sheetErr = 'Gagal menyimpan: $e';
+                                          });
+                                        }
+                                      },
+                                icon: const Icon(
+                                  Icons.qr_code_2_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  submitting
+                                      ? 'Menyimpan...'
+                                      : 'Mulai & Terbitkan QR',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1384,6 +2173,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     String issueCategory = 'BODY';
     String issuePriority = 'MEDIUM';
     bool isUnsafeToDrive = false;
+    bool postReadyConfirmed = false;
     bool submitting = false;
     String? sheetErr;
 
@@ -1397,6 +2187,23 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            final requiredKeys = const [
+              'FRONT',
+              'LEFT',
+              'BACK',
+              'RIGHT',
+              'ODOMETER_FUEL',
+            ];
+            final postPhotosReady = wf.isEmergency
+                ? sidePhotos.isNotEmpty
+                : requiredKeys.every((k) => (sidePhotos[k] ?? '').isNotEmpty);
+            final postNotesReady = notesCtrl.text.trim().length >= 3;
+            final postOdoVal = int.tryParse(odoCtrl.text.trim()) ?? 0;
+            final postAllReady =
+                postOdoVal >= startOdo && postPhotosReady && postNotesReady;
+            if (!postAllReady && postReadyConfirmed) {
+              postReadyConfirmed = false;
+            }
             return SafeArea(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
@@ -1472,6 +2279,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 6),
+                      _FuelBarIndicator(fuelPct: fuelPct),
                       Slider(
                         value: fuelPct,
                         min: 0,
@@ -1481,8 +2290,10 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         onChanged: (v) => setSheetState(() => fuelPct = v),
                       ),
                       _FourSidePhotoGrid(
-                        title:
-                            'Foto Akhir 4 Sisi Kendaraan (${sidePhotos.length}/4)',
+                        title: wf.isEmergency
+                            ? 'Foto Akhir Kondisi (min. 1 foto, disarankan 5)'
+                            : 'Foto Akhir Wajib 4 Sisi + Odo & BBM Bar (${sidePhotos.length}/5)',
+                        includeOdometerSlot: true,
                         photos: sidePhotos,
                         disabled: submitting,
                         onCapture: (slot) async {
@@ -1507,8 +2318,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       TextField(
                         controller: notesCtrl,
                         maxLines: 2,
+                        onChanged: (_) => setSheetState(() {}),
                         decoration: const InputDecoration(
-                          labelText: 'Catatan Kondisi / Baret Baru (Opsional)',
+                          labelText:
+                              'Catatan Kondisi Akhir / Kejadian di Jalan (Wajib) *',
+                          hintText:
+                              'Contoh: Bodi aman, tidak ada kejadian di jalan',
                         ),
                       ),
                       const SizedBox(height: AppTokens.s3),
@@ -1649,11 +2464,45 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                           ),
                         ),
                       ],
+                      const SizedBox(height: AppTokens.s3),
+                      Container(
+                        padding: const EdgeInsets.all(AppTokens.s3),
+                        decoration: BoxDecoration(
+                          color: postAllReady
+                              ? AppTokens.availableSoft
+                              : AppTokens.dueSoonSoft,
+                          borderRadius: BorderRadius.circular(AppTokens.rMd),
+                          border: Border.all(
+                            color: postAllReady
+                                ? AppTokens.available
+                                : AppTokens.dueSoon.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          activeColor: AppTokens.available,
+                          value: postReadyConfirmed,
+                          onChanged: (postAllReady && !submitting)
+                              ? (v) => setSheetState(
+                                    () => postReadyConfirmed = v ?? false,
+                                  )
+                              : null,
+                          title: const Text(
+                            'Saya pastikan 5 foto kondisi akhir (4 sisi + plat + odo/BBM bar) dan catatan kejadian di jalan sudah lengkap.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
                       const SizedBox(height: AppTokens.s4),
                       FilledButton.icon(
-                        onPressed: submitting
-                            ? null
-                            : () async {
+                        onPressed:
+                            (submitting || !postAllReady || !postReadyConfirmed)
+                                ? null
+                                : () async {
                                 final odo =
                                     int.tryParse(odoCtrl.text.trim()) ?? 0;
                                 if (odo < startOdo) {
@@ -1663,13 +2512,23 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                   );
                                   return;
                                 }
-                                final photoList = sidePhotos.values.toList();
-                                final minPhotos = wf.isEmergency ? 1 : 4;
+                                final photoList = <String>[
+                                  for (final k in const [
+                                    'FRONT',
+                                    'LEFT',
+                                    'BACK',
+                                    'RIGHT',
+                                    'ODOMETER_FUEL',
+                                  ])
+                                    if ((sidePhotos[k] ?? '').isNotEmpty)
+                                      sidePhotos[k]!,
+                                ];
+                                final minPhotos = wf.isEmergency ? 1 : 5;
                                 if (photoList.length < minPhotos) {
                                   setSheetState(
                                     () => sheetErr = wf.isEmergency
                                         ? 'Wajib ambil minimal 1 foto kondisi akhir kendaraan di parkiran.'
-                                        : 'Wajib lengkapi 4 foto akhir (Depan, Belakang, Sisi Kiri, Sisi Kanan) di parkiran.',
+                                        : 'Wajib lengkapi 5 foto akhir (Depan+Plat, Samping Kiri, Belakang+Plat, Samping Kanan, serta Odo & BBM Bar).',
                                   );
                                   return;
                                 }
@@ -1944,43 +2803,34 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
   }
 
   void _showLargeQrDialog(SopWorkflowModel wf) {
-    final qrBytes = wf.qrImageBytes;
-    if (qrBytes == null) return;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          'QR Gate Pass — ${wf.plateNumber}',
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Image.memory(qrBytes, width: 220, height: 220),
-            const SizedBox(height: AppTokens.s2),
-            Text(
-              wf.gatePassQr ?? wf.bookingCode,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color: AppTokens.primary,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Tunjukkan QR ini ke Pos Security untuk keluar gerbang & ambil Kunci/STNK/E-Toll.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: AppTokens.textSecondary),
-            ),
-          ],
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Tutup'),
-          ),
-        ],
-      ),
+    showGatePassQrSheet(
+      context,
+      code: wf.bookingCode,
+      qrToken: wf.gatePassQr ?? 'GP-${wf.bookingCode}',
+      title: wf.plateNumber,
+      subtitle: '${wf.plateNumber} — ${wf.vehicleName}',
+      requesterName: wf.requesterName,
+      destination: wf.destination,
+      qrBytes: wf.qrImageBytes,
+      gateCheckoutAt: wf.gateCheckoutAt,
+      onRefresh: _load,
+    );
+  }
+
+  void _showAssignmentQrSheet(DriverAssignmentModel da) {
+    showGatePassQrSheet(
+      context,
+      code: da.assignmentCode,
+      qrToken: da.gatePassQr ?? 'GP-${da.assignmentCode}',
+      title: da.assignmentCode,
+      subtitle: da.vehicleNote,
+      requesterName: da.requesterName,
+      destination: da.destination,
+      qrBytes: da.qrImageBytes,
+      gateCheckoutAt: da.gateCheckoutAt,
+      gateCheckoutByName: da.gateCheckoutByName,
+      isNonPool: true,
+      onRefresh: _load,
     );
   }
 
@@ -2847,12 +3697,12 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               }
                             : null,
                         onStart: () => _confirmStartAssignmentWithChecklist(da),
-                        onComplete: () =>
-                            _updateAssignmentStatus(da, 'COMPLETED'),
+                        onComplete: () => _openCompleteAssignmentSheet(da),
+                        onShowQr: () => _showAssignmentQrSheet(da),
                       ),
                       onStart: () => _confirmStartAssignmentWithChecklist(da),
-                      onComplete: () =>
-                          _updateAssignmentStatus(da, 'COMPLETED'),
+                      onComplete: () => _openCompleteAssignmentSheet(da),
+                      onShowQr: () => _showAssignmentQrSheet(da),
                     ),
                     const SizedBox(height: AppTokens.s3),
                   ],
@@ -3289,6 +4139,16 @@ class _DriverWorkflowCard extends StatelessWidget {
                               color: AppTokens.available,
                             ),
                           ),
+                          if (wf.gateCheckoutAt != null)
+                            Text(
+                              'Jam Keluar Pool: ${fmtDateTime(wf.gateCheckoutAt)} WIB',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppTokens.textSecondary,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
                           Text(
                             formatElapsedTripDuration(
                               activeTrip?.startedAt ?? wf.gateCheckoutAt!,
@@ -3333,6 +4193,14 @@ class _DriverWorkflowCard extends StatelessWidget {
             const SizedBox(height: AppTokens.s2),
             Row(
               children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onShowLargeQr,
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                    label: const Text('QR Security'),
+                  ),
+                ),
+                const SizedBox(width: AppTokens.s2),
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: onOpenExpensesPage,
@@ -3444,6 +4312,7 @@ class _DriverAssignmentCard extends StatelessWidget {
     required this.onTap,
     required this.onStart,
     required this.onComplete,
+    required this.onShowQr,
   });
 
   final DriverAssignmentModel assignment;
@@ -3453,6 +4322,7 @@ class _DriverAssignmentCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onStart;
   final VoidCallback onComplete;
+  final VoidCallback onShowQr;
 
   @override
   Widget build(BuildContext context) {
@@ -3575,6 +4445,53 @@ class _DriverAssignmentCard extends StatelessWidget {
                 label: Text(updating ? 'Memproses...' : 'Mulai Tugas'),
               ),
           ] else if (assignment.isInProgress) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: AppTokens.s2),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTokens.s3,
+                vertical: AppTokens.s2,
+              ),
+              decoration: BoxDecoration(
+                color: assignment.gateCheckoutAt != null
+                    ? AppTokens.availableSoft
+                    : AppTokens.dueSoonSoft,
+                borderRadius: BorderRadius.circular(AppTokens.rSm),
+                border: Border.all(
+                  color: assignment.gateCheckoutAt != null
+                      ? AppTokens.available.withValues(alpha: 0.35)
+                      : AppTokens.dueSoon.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    assignment.gateCheckoutAt != null
+                        ? Icons.verified_rounded
+                        : Icons.qr_code_2_rounded,
+                    size: 16,
+                    color: assignment.gateCheckoutAt != null
+                        ? AppTokens.available
+                        : AppTokens.maintenance,
+                  ),
+                  const SizedBox(width: AppTokens.s2),
+                  Expanded(
+                    child: Text(
+                      assignment.gateCheckoutAt != null
+                          ? 'Keluar Pool: ${fmtDateTime(assignment.gateCheckoutAt)} WIB'
+                          : 'Menunggu Scan Pos Security · ${assignment.gatePassQr ?? 'GP-${assignment.assignmentCode}'}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: assignment.gateCheckoutAt != null
+                            ? AppTokens.available
+                            : AppTokens.textPrimary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             if (activeTrip != null)
               Container(
                 margin: const EdgeInsets.only(bottom: AppTokens.s2),
@@ -3606,16 +4523,31 @@ class _DriverAssignmentCard extends StatelessWidget {
                   ],
                 ),
               ),
-            FilledButton.icon(
-              onPressed: updating ? null : onComplete,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTokens.available,
-                foregroundColor: AppTokens.surface,
-              ),
-              icon: const Icon(Icons.check_circle_rounded, size: 18),
-              label: Text(
-                updating ? 'Memproses...' : 'Check-In / Selesai Tugas',
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onShowQr,
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+                    label: const Text('QR Security'),
+                  ),
+                ),
+                const SizedBox(width: AppTokens.s2),
+                Expanded(
+                  flex: 2,
+                  child: FilledButton.icon(
+                    onPressed: updating ? null : onComplete,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTokens.available,
+                      foregroundColor: AppTokens.surface,
+                    ),
+                    icon: const Icon(Icons.check_circle_rounded, size: 18),
+                    label: Text(
+                      updating ? 'Memproses...' : 'Check-In / Selesai',
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ],

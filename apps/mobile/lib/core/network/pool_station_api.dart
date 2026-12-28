@@ -758,6 +758,12 @@ class PoolStationApi {
     required String assignmentId,
     required String status,
     String? reason,
+    int? odometerKm,
+    int? fuelLevelPct,
+    String? notes,
+    Map<String, bool>? documentChecklist,
+    List<String>? photoUrls,
+    bool? readyConfirmed,
   }) async {
     try {
       final res = await _dio.patch<dynamic>(
@@ -766,6 +772,14 @@ class PoolStationApi {
           'status': status,
           if (reason != null && reason.trim().isNotEmpty)
             'reason': reason.trim(),
+          if (odometerKm != null) 'odometer_km': odometerKm,
+          if (fuelLevelPct != null) 'fuel_level_pct': fuelLevelPct,
+          if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+          if (documentChecklist != null && documentChecklist.isNotEmpty)
+            'document_checklist': documentChecklist,
+          if (photoUrls != null && photoUrls.isNotEmpty)
+            'photo_urls': photoUrls,
+          if (readyConfirmed != null) 'ready_confirmed': readyConfirmed,
         },
       );
       return DriverAssignmentModel.fromJson(_dataMap(res.data));
