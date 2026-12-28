@@ -1801,16 +1801,77 @@ export function resolveMediaUrl(url?: string | null): string {
 
 export async function uploadMediaFile(
   file: File,
-  category: "receipts" | "inspections" | "incidents" | "documents" | "general" = "general"
+  category: "receipts" | "inspections" | "incidents" | "documents" | "general" = "general",
+  binding?: {
+    booking_id?: string;
+    driver_assignment_id?: string;
+    trip_code?: string;
+    expense_category?: string;
+  }
 ): Promise<import("./types").MediaUploadResult> {
   const form = new FormData();
   form.append("file", file);
   form.append("category", category);
+  if (binding?.booking_id) form.append("booking_id", binding.booking_id);
+  if (binding?.driver_assignment_id)
+    form.append("driver_assignment_id", binding.driver_assignment_id);
+  if (binding?.trip_code) form.append("trip_code", binding.trip_code);
+  if (binding?.expense_category)
+    form.append("expense_category", binding.expense_category);
   const res = await apiFetch<import("./types").MediaUploadResult>(
     `/media/upload?category=${encodeURIComponent(category)}`,
     {
       method: "POST",
       body: form,
+    }
+  );
+  return res.data;
+}
+
+export async function getDriverExpenses(params?: {
+  scope?: "all" | "mine";
+  category?: string;
+  status?: string;
+  booking_id?: string;
+  driver_assignment_id?: string;
+  task_code?: string;
+}): Promise<import("./types").DriverExpenseListResponse> {
+  const qs = buildQuery({
+    scope: params?.scope,
+    category: params?.category,
+    status: params?.status,
+    booking_id: params?.booking_id,
+    driver_assignment_id: params?.driver_assignment_id,
+    task_code: params?.task_code,
+  });
+  const res = await apiFetch<import("./types").DriverExpenseListResponse>(
+    `/driver/expenses${qs}`
+  );
+  return res.data;
+}
+
+export async function createDriverExpense(
+  payload: import("./types").CreateDriverExpensePayload
+): Promise<import("./types").DriverExpenseReport> {
+  const res = await apiFetch<import("./types").DriverExpenseReport>(
+    "/driver/expenses",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function updateDriverExpense(
+  expenseId: string,
+  payload: import("./types").UpdateDriverExpensePayload
+): Promise<import("./types").DriverExpenseReport> {
+  const res = await apiFetch<import("./types").DriverExpenseReport>(
+    `/driver/expenses/${expenseId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }
   );
   return res.data;

@@ -1,6 +1,6 @@
 /// Environment configuration injected via `--dart-define`.
 ///
-/// Example:
+/// Example (override for local dev/emulator):
 /// ```bash
 /// flutter run \
 ///   --dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1 \
@@ -11,7 +11,7 @@ class AppConfig {
 
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8080/api/v1',
+    defaultValue: 'https://pool.rananugraha.online/api/v1',
   );
 
   static const String tenantId = String.fromEnvironment(

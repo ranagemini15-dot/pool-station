@@ -400,6 +400,15 @@ func (s *Service) CreateExpense(ctx context.Context, bookingID uuid.UUID, req Cr
 		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "liters harus >= 0")
 	}
 
+	if req.ReceiptURL != nil {
+		cleaned := pkg.StripMediaSignature(strings.TrimSpace(*req.ReceiptURL))
+		if cleaned == "" {
+			req.ReceiptURL = nil
+		} else {
+			req.ReceiptURL = &cleaned
+		}
+	}
+
 	var created *TripExpense
 	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
 		bc, err := s.repo.GetBookingContextForUpdate(ctx, tx, meta.TenantID, bookingID)
@@ -416,6 +425,19 @@ func (s *Service) CreateExpense(ctx context.Context, bookingID uuid.UUID, req Cr
 		expense, err := s.repo.InsertTripExpense(ctx, tx, meta.TenantID, bookingID, bc.VehicleID, *meta.UserID, req)
 		if err != nil {
 			return mapRefError(err, "Referensi fleet_card_id atau user tidak valid")
+		}
+		if req.ReceiptURL != nil && strings.HasPrefix(*req.ReceiptURL, "/pool/report/image/") {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO ops_driver_expense_reports (
+					tenant_id, task_kind, booking_id, trip_expense_id,
+					driver_user_id, expense_category, amount, liters,
+					receipt_image_url, billed_to, status, expense_date
+				) VALUES (
+					$1, 'POOL_BOOKING', $2, $3,
+					$4, $5, $6, $7,
+					$8, $9, 'VERIFIED', NOW()
+				)
+			`, meta.TenantID, bookingID, expense.ID, *meta.UserID, req.ExpenseType, req.Amount, req.Liters, *req.ReceiptURL, req.BilledTo)
 		}
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "ops", "TRIP_EXPENSE_CREATED", "ops_trip_expenses", expense.ID.String(), nil, expense, "")); err != nil {
 			return err

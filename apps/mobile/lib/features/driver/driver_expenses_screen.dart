@@ -40,11 +40,13 @@ class _TaskOption {
   const _TaskOption({
     required this.taskKind,
     required this.id,
+    required this.code,
     required this.label,
   });
 
   final String taskKind; // POOL_BOOKING | DRIVER_ASSIGNMENT
   final String id;
+  final String code;
   final String label;
 }
 
@@ -64,6 +66,7 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
   bool _loading = true;
   String? _error;
   String _categoryFilter = '';
+  final TextEditingController _searchCtrl = TextEditingController();
   DriverExpenseListResponse? _feed;
   List<_TaskOption> _taskOptions = const [];
 
@@ -71,6 +74,12 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -83,6 +92,9 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
       final results = await Future.wait<dynamic>([
         api.getDriverExpenses(
           category: _categoryFilter.isEmpty ? null : _categoryFilter,
+          taskCode: _searchCtrl.text.trim().isEmpty
+              ? null
+              : _searchCtrl.text.trim(),
         ),
         api.getDriverUnifiedSchedule().catchError(
               (_) => const DriverUnifiedScheduleModel(
@@ -100,12 +112,14 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
           _TaskOption(
             taskKind: 'POOL_BOOKING',
             id: b.bookingId,
+            code: b.bookingCode,
             label: 'POOL · ${b.plateNumber} (${b.bookingCode})',
           ),
         for (final a in sched.driverAssignments)
           _TaskOption(
             taskKind: 'DRIVER_ASSIGNMENT',
             id: a.id,
+            code: a.assignmentCode,
             label: 'DIREKSI · ${a.requesterName} (${a.assignmentCode})',
           ),
       ];
@@ -162,6 +176,29 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
       ImageSource source,
       void Function(void Function()) setSheetState,
     ) async {
+      String? bindBookingId;
+      String? bindAssignmentId;
+      String? bindTripCode;
+      if (isEdit) {
+        bindBookingId =
+            existing.taskKind == 'POOL_BOOKING' ? existing.bookingId : null;
+        bindAssignmentId = existing.taskKind == 'DRIVER_ASSIGNMENT'
+            ? existing.driverAssignmentId
+            : null;
+        bindTripCode = existing.taskCode;
+      } else {
+        final match = _taskOptions
+            .where((o) => '${o.taskKind}:${o.id}' == selectedTaskKey)
+            .firstOrNull ?? (_taskOptions.isNotEmpty ? _taskOptions.first : null);
+        if (match != null) {
+          bindBookingId =
+              match.taskKind == 'POOL_BOOKING' ? match.id : null;
+          bindAssignmentId =
+              match.taskKind == 'DRIVER_ASSIGNMENT' ? match.id : null;
+          bindTripCode = match.code;
+        }
+      }
+
       try {
         final shot = await _picker.pickImage(
           source: source,
@@ -179,6 +216,10 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
         final serverUrl = await api.uploadExpenseReceipt(
           bytes: bytes,
           filename: shot.name.isNotEmpty ? shot.name : 'nota.jpg',
+          bookingId: bindBookingId,
+          driverAssignmentId: bindAssignmentId,
+          tripCode: bindTripCode,
+          expenseCategory: category,
         );
         setSheetState(() {
           uploadedUrl = serverUrl;
@@ -237,7 +278,7 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                       ),
                     ),
                     const Text(
-                      'Foto nota disimpan aman di server pada /pool/report/image.',
+                      'Foto nota otomatis terikat pada kode perjalanan di Object Storage.',
                       style: TextStyle(
                         fontSize: 11,
                         color: AppTokens.textSecondary,
@@ -777,6 +818,29 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
               padding: const EdgeInsets.fromLTRB(
                 AppTokens.s4,
                 AppTokens.s3,
+                AppTokens.s4,
+                0,
+              ),
+              child: TextField(
+                controller: _searchCtrl,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _load(),
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                  hintText: 'Cari kode perjalanan (mis. BKG-...)...',
+                  suffixIcon: IconButton(
+                    tooltip: 'Cari',
+                    onPressed: _load,
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.s4,
+                AppTokens.s2,
                 AppTokens.s4,
                 0,
               ),

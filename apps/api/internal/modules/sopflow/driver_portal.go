@@ -85,6 +85,9 @@ type DriverExpenseReportItem struct {
 	TripExpenseID      *uuid.UUID `json:"trip_expense_id,omitempty"`
 	TaskCode           string     `json:"task_code"`
 	TaskLabel          string     `json:"task_label"`
+	ReporterName       string     `json:"reporter_name,omitempty"`
+	ReporterRole       string     `json:"reporter_role,omitempty"`
+	DriverName         string     `json:"driver_name,omitempty"`
 	ExpenseCategory    string     `json:"expense_category"`
 	Amount             float64    `json:"amount"`
 	Liters             *float64   `json:"liters,omitempty"`
@@ -125,6 +128,7 @@ type UpdateDriverExpenseRequest struct {
 	Description     *string    `json:"description,omitempty"`
 	ReceiptImageURL *string    `json:"receipt_image_url,omitempty"`
 	BilledTo        *string    `json:"billed_to,omitempty"`
+	Status          *string    `json:"status,omitempty"`
 	ExpenseDate     *time.Time `json:"expense_date,omitempty"`
 }
 
@@ -806,6 +810,31 @@ func sanitizeMediaCategory(raw, fallback string) string {
 	}
 }
 
+func sanitizeTripCodeSegment(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-_")
+}
+
+func sanitizeMediaPrefix(raw string) string {
+	s := sanitizeTripCodeSegment(raw)
+	if len(s) > 24 {
+		s = strings.Trim(s[:24], "-_")
+	}
+	return s
+}
+
 func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defaultCategory, okMessage string) {
 	ctx := r.Context()
 	tenantID, _, _, err := h.resolveTenant(ctx, r)
@@ -819,8 +848,12 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 	}
 
 	var (
-		data     []byte
-		category = sanitizeMediaCategory(r.URL.Query().Get("category"), defaultCategory)
+		data               []byte
+		category           = sanitizeMediaCategory(r.URL.Query().Get("category"), defaultCategory)
+		bookingIDRaw       = strings.TrimSpace(r.URL.Query().Get("booking_id"))
+		assignmentIDRaw    = strings.TrimSpace(r.URL.Query().Get("driver_assignment_id"))
+		tripCodeRaw        = strings.TrimSpace(r.URL.Query().Get("trip_code"))
+		expenseCategoryRaw = strings.TrimSpace(r.URL.Query().Get("expense_category"))
 	)
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
@@ -830,6 +863,18 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		}
 		if fc := strings.TrimSpace(r.FormValue("category")); fc != "" {
 			category = sanitizeMediaCategory(fc, category)
+		}
+		if v := strings.TrimSpace(r.FormValue("booking_id")); v != "" {
+			bookingIDRaw = v
+		}
+		if v := strings.TrimSpace(r.FormValue("driver_assignment_id")); v != "" {
+			assignmentIDRaw = v
+		}
+		if v := strings.TrimSpace(r.FormValue("trip_code")); v != "" {
+			tripCodeRaw = v
+		}
+		if v := strings.TrimSpace(r.FormValue("expense_category")); v != "" {
+			expenseCategoryRaw = v
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
@@ -844,8 +889,12 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		}
 	} else {
 		var body struct {
-			ImageBase64 string `json:"image_base64"`
-			Category    string `json:"category"`
+			ImageBase64        string `json:"image_base64"`
+			Category           string `json:"category"`
+			BookingID          string `json:"booking_id"`
+			DriverAssignmentID string `json:"driver_assignment_id"`
+			TripCode           string `json:"trip_code"`
+			ExpenseCategory    string `json:"expense_category"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, "INVALID_JSON", "Payload upload gambar tidak valid.")
@@ -853,6 +902,18 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		}
 		if strings.TrimSpace(body.Category) != "" {
 			category = sanitizeMediaCategory(body.Category, category)
+		}
+		if v := strings.TrimSpace(body.BookingID); v != "" {
+			bookingIDRaw = v
+		}
+		if v := strings.TrimSpace(body.DriverAssignmentID); v != "" {
+			assignmentIDRaw = v
+		}
+		if v := strings.TrimSpace(body.TripCode); v != "" {
+			tripCodeRaw = v
+		}
+		if v := strings.TrimSpace(body.ExpenseCategory); v != "" {
+			expenseCategoryRaw = v
 		}
 		raw := strings.TrimSpace(body.ImageBase64)
 		if raw == "" {
@@ -885,9 +946,38 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		return
 	}
 
+	resolvedTripCode := ""
+	if bookingID, pErr := uuid.Parse(bookingIDRaw); pErr == nil && bookingID != uuid.Nil {
+		_ = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+			var code string
+			if qErr := tx.QueryRow(ctx, `SELECT booking_code FROM bkg_bookings WHERE tenant_id = $1 AND id = $2`, tenantID, bookingID).Scan(&code); qErr == nil {
+				resolvedTripCode = sanitizeTripCodeSegment(code)
+			}
+			return nil
+		})
+	} else if assignmentID, pErr := uuid.Parse(assignmentIDRaw); pErr == nil && assignmentID != uuid.Nil {
+		_ = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+			var code string
+			if qErr := tx.QueryRow(ctx, `SELECT assignment_code FROM bkg_driver_assignments WHERE tenant_id = $1 AND id = $2`, tenantID, assignmentID).Scan(&code); qErr == nil {
+				resolvedTripCode = sanitizeTripCodeSegment(code)
+			}
+			return nil
+		})
+	}
+	if resolvedTripCode == "" && tripCodeRaw != "" {
+		resolvedTripCode = sanitizeTripCodeSegment(tripCodeRaw)
+	}
+
 	monthFolder := time.Now().Format("200601")
+	expensePrefix := sanitizeMediaPrefix(expenseCategoryRaw)
 	filename := uuid.NewString() + ext
+	if expensePrefix != "" {
+		filename = expensePrefix + "_" + uuid.NewString() + ext
+	}
 	objectKey := tenantID.String() + "/" + category + "/" + monthFolder + "/" + filename
+	if resolvedTripCode != "" {
+		objectKey = tenantID.String() + "/trips/" + resolvedTripCode + "/" + category + "/" + monthFolder + "/" + filename
+	}
 
 	var (
 		driverName   = "local"
@@ -914,12 +1004,18 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 			return
 		}
 	} else {
-		targetDir := filepath.Join(h.reportImageDir, monthFolder)
+		relDir := monthFolder
+		if resolvedTripCode != "" {
+			relDir = filepath.Join("trips", resolvedTripCode, category, monthFolder)
+			objectKey = "trips/" + resolvedTripCode + "/" + category + "/" + monthFolder + "/" + filename
+		} else {
+			objectKey = monthFolder + "/" + filename
+		}
+		targetDir := filepath.Join(h.reportImageDir, relDir)
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
 			writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyiapkan direktori penyimpanan gambar.")
 			return
 		}
-		objectKey = monthFolder + "/" + filename
 		if err := os.WriteFile(filepath.Join(targetDir, filename), data, 0o644); err != nil {
 			writeErr(w, http.StatusInternalServerError, "STORAGE_ERROR", "Gagal menyimpan file gambar di server.")
 			return
@@ -937,6 +1033,15 @@ func (h *Handler) handleMediaUpload(w http.ResponseWriter, r *http.Request, defa
 		"bucket":            bucketName,
 		"file_size_bytes":   len(data),
 		"content_type":      contentType,
+	}
+	if resolvedTripCode != "" {
+		respData["trip_code"] = resolvedTripCode
+	}
+	if bookingIDRaw != "" {
+		respData["booking_id"] = bookingIDRaw
+	}
+	if assignmentIDRaw != "" {
+		respData["driver_assignment_id"] = assignmentIDRaw
 	}
 	if presignedURL != "" {
 		respData["presigned_url"] = presignedURL
@@ -1136,6 +1241,10 @@ func (h *Handler) ListDriverExpenses(w http.ResponseWriter, r *http.Request) {
 	isAdmin := strings.EqualFold(role, "ADMIN_GA") || strings.EqualFold(role, "SUPER_ADMIN")
 	scopeAll := isAdmin && strings.EqualFold(r.URL.Query().Get("scope"), "all")
 	catFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("category")))
+	statusFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	bookingIDFilter := strings.TrimSpace(r.URL.Query().Get("booking_id"))
+	assignmentIDFilter := strings.TrimSpace(r.URL.Query().Get("driver_assignment_id"))
+	taskCodeFilter := strings.TrimSpace(r.URL.Query().Get("task_code"))
 
 	var (
 		items          []DriverExpenseReportItem
@@ -1148,13 +1257,33 @@ func (h *Handler) ListDriverExpenses(w http.ResponseWriter, r *http.Request) {
 		args := []any{tenantID}
 		idx := 2
 		if !scopeAll {
-			conds = append(conds, fmt.Sprintf("e.driver_user_id = $%d", idx))
+			conds = append(conds, fmt.Sprintf("(e.driver_user_id = $%d OR bd.user_id = $%d OR dad.user_id = $%d)", idx, idx, idx))
 			args = append(args, *actorID)
 			idx++
 		}
 		if catFilter != "" && isValidDriverExpenseCategory(catFilter) {
 			conds = append(conds, fmt.Sprintf("e.expense_category = $%d", idx))
 			args = append(args, catFilter)
+			idx++
+		}
+		if statusFilter == "SUBMITTED" || statusFilter == "VERIFIED" || statusFilter == "REJECTED" {
+			conds = append(conds, fmt.Sprintf("e.status = $%d", idx))
+			args = append(args, statusFilter)
+			idx++
+		}
+		if bookingUUID, pErr := uuid.Parse(bookingIDFilter); pErr == nil && bookingUUID != uuid.Nil {
+			conds = append(conds, fmt.Sprintf("e.booking_id = $%d", idx))
+			args = append(args, bookingUUID)
+			idx++
+		}
+		if assignUUID, pErr := uuid.Parse(assignmentIDFilter); pErr == nil && assignUUID != uuid.Nil {
+			conds = append(conds, fmt.Sprintf("e.driver_assignment_id = $%d", idx))
+			args = append(args, assignUUID)
+			idx++
+		}
+		if taskCodeFilter != "" {
+			conds = append(conds, fmt.Sprintf("COALESCE(b.booking_code, da.assignment_code, '') ILIKE $%d", idx))
+			args = append(args, "%"+taskCodeFilter+"%")
 			idx++
 		}
 
@@ -1165,16 +1294,24 @@ func (h *Handler) ListDriverExpenses(w http.ResponseWriter, r *http.Request) {
 			           WHEN e.task_kind = 'POOL_BOOKING' THEN COALESCE(v.plate_number || ' · ' || b.destination, 'Mobil Pool')
 			           ELSE COALESCE(da.vehicle_note || ' · ' || da.destination, 'Non-Pool Direksi')
 			       END AS task_label,
+			       COALESCE(rep.full_name, '-') AS reporter_name,
+			       COALESCE(rep.role::text, '') AS reporter_role,
+			       COALESCE(bdu.full_name, dadu.full_name, rep.full_name, '-') AS driver_name,
 			       e.expense_category, e.amount::double precision, e.liters::double precision,
 			       COALESCE(e.merchant_name, ''), COALESCE(e.description, ''),
 			       e.receipt_image_url, e.billed_to, e.status, e.expense_date, e.created_at, e.updated_at
 			FROM ops_driver_expense_reports e
 			LEFT JOIN bkg_bookings b ON b.id = e.booking_id AND b.tenant_id = e.tenant_id
 			LEFT JOIN flt_vehicles v ON v.id = b.vehicle_id AND v.tenant_id = b.tenant_id
+			LEFT JOIN emp_driver bd ON bd.id = b.internal_driver_id AND bd.tenant_id = b.tenant_id
+			LEFT JOIN emp_user bdu ON bdu.id = bd.user_id AND bdu.tenant_id = b.tenant_id
 			LEFT JOIN bkg_driver_assignments da ON da.id = e.driver_assignment_id AND da.tenant_id = e.tenant_id
+			LEFT JOIN emp_driver dad ON dad.id = da.driver_id AND dad.tenant_id = da.tenant_id
+			LEFT JOIN emp_user dadu ON dadu.id = dad.user_id AND dadu.tenant_id = da.tenant_id
+			LEFT JOIN emp_user rep ON rep.id = e.driver_user_id AND rep.tenant_id = e.tenant_id
 			WHERE ` + strings.Join(conds, " AND ") + `
 			ORDER BY e.expense_date DESC, e.created_at DESC
-			LIMIT 100
+			LIMIT 150
 		`
 		rows, qErr := tx.Query(ctx, query, args...)
 		if qErr != nil {
@@ -1190,6 +1327,7 @@ func (h *Handler) ListDriverExpenses(w http.ResponseWriter, r *http.Request) {
 			if err := rows.Scan(
 				&it.ID, &it.TaskKind, &bkgID, &daID, &teID,
 				&it.TaskCode, &it.TaskLabel,
+				&it.ReporterName, &it.ReporterRole, &it.DriverName,
 				&it.ExpenseCategory, &it.Amount, &liters,
 				&it.MerchantName, &it.Description,
 				&it.ReceiptImageURL, &it.BilledTo, &it.Status,
@@ -1297,17 +1435,32 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		expDate = *req.ExpenseDate
 	}
 
+	isAdminActor := strings.EqualFold(role, "ADMIN_GA") || strings.EqualFold(role, "SUPER_ADMIN")
+	initialStatus := "SUBMITTED"
+	if isAdminActor {
+		initialStatus = "VERIFIED"
+	}
+
 	var created DriverExpenseReportItem
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var tripExpenseID *uuid.UUID
+		var resolvedTaskCode, resolvedTaskLabel string
 		if taskKind == "POOL_BOOKING" {
 			var vehicleID uuid.UUID
 			var costCenter sql.NullString
+			var plate, dest string
 			if err := tx.QueryRow(ctx, `
-				SELECT vehicle_id, cost_center_code FROM bkg_bookings
-				WHERE tenant_id = $1 AND id = $2
-			`, tenantID, *req.BookingID).Scan(&vehicleID, &costCenter); err != nil {
+				SELECT b.vehicle_id, b.cost_center_code, b.booking_code, COALESCE(v.plate_number, ''), COALESCE(b.destination, '')
+				FROM bkg_bookings b
+				LEFT JOIN flt_vehicles v ON v.id = b.vehicle_id AND v.tenant_id = b.tenant_id
+				WHERE b.tenant_id = $1 AND b.id = $2
+			`, tenantID, *req.BookingID).Scan(&vehicleID, &costCenter, &resolvedTaskCode, &plate, &dest); err != nil {
 				return errors.New("NOT_FOUND:Booking pool tidak ditemukan.")
+			}
+			if plate != "" {
+				resolvedTaskLabel = plate + " · " + dest
+			} else {
+				resolvedTaskLabel = dest
 			}
 
 			var teID uuid.UUID
@@ -1324,13 +1477,22 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 				tripExpenseID = &teID
 			}
 		} else {
-			var exists bool
+			var vehicleNote, dest string
 			if err := tx.QueryRow(ctx, `
-				SELECT EXISTS(SELECT 1 FROM bkg_driver_assignments WHERE tenant_id = $1 AND id = $2)
-			`, tenantID, *req.DriverAssignmentID).Scan(&exists); err != nil || !exists {
+				SELECT assignment_code, COALESCE(vehicle_note, ''), COALESCE(destination, '')
+				FROM bkg_driver_assignments WHERE tenant_id = $1 AND id = $2
+			`, tenantID, *req.DriverAssignmentID).Scan(&resolvedTaskCode, &vehicleNote, &dest); err != nil {
 				return errors.New("NOT_FOUND:Penugasan supir non-pool tidak ditemukan.")
 			}
+			if vehicleNote != "" {
+				resolvedTaskLabel = vehicleNote + " · " + dest
+			} else {
+				resolvedTaskLabel = dest
+			}
 		}
+
+		var reporterName string
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(full_name, '-') FROM emp_user WHERE tenant_id = $1 AND id = $2`, tenantID, *actorID).Scan(&reporterName)
 
 		var litersVal sql.NullFloat64
 		var bkgID, daID, teID uuid.NullUUID
@@ -1342,7 +1504,7 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			) VALUES (
 				$1, $2, $3, $4, $5,
 				$6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''),
-				$12, $13, 'SUBMITTED', $14
+				$12, $13, $14, $15
 			)
 			RETURNING id, task_kind, booking_id, driver_assignment_id, trip_expense_id,
 			          expense_category, amount::double precision, liters::double precision,
@@ -1351,7 +1513,7 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		`,
 			tenantID, taskKind, req.BookingID, req.DriverAssignmentID, tripExpenseID,
 			*actorID, cat, req.Amount, req.Liters, strings.TrimSpace(req.MerchantName), strings.TrimSpace(req.Description),
-			receiptURL, billedTo, expDate,
+			receiptURL, billedTo, initialStatus, expDate,
 		).Scan(
 			&created.ID, &created.TaskKind, &bkgID, &daID, &teID,
 			&created.ExpenseCategory, &created.Amount, &litersVal,
@@ -1362,6 +1524,11 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		created.TaskCode = resolvedTaskCode
+		created.TaskLabel = resolvedTaskLabel
+		created.ReporterName = reporterName
+		created.ReporterRole = role
+		created.ReceiptImageURL = h.signMediaURL(created.ReceiptImageURL, 2*time.Hour)
 		if bkgID.Valid {
 			id := bkgID.UUID
 			created.BookingID = &id
@@ -1381,10 +1548,12 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 
 		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "EXPENSE", "DRIVER_EXPENSE_REPORTED", "ops_driver_expense_reports", created.ID.String(), map[string]any{
 			"task_kind":         taskKind,
+			"task_code":         resolvedTaskCode,
 			"expense_category":  cat,
 			"amount":            req.Amount,
 			"receipt_image_url": receiptURL,
 			"billed_to":         billedTo,
+			"status":            initialStatus,
 		}, strings.TrimSpace(req.Description), platform)
 		return nil
 	})
@@ -1501,6 +1670,21 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			}
 			nextBilled = b
 		}
+		nextStatus := curStatus
+		auditAction := "DRIVER_EXPENSE_UPDATED"
+		if req.Status != nil {
+			if !isAdmin {
+				return errors.New("FORBIDDEN:Hanya Admin GA atau Super Admin yang dapat memverifikasi atau menolak laporan biaya.")
+			}
+			st := strings.ToUpper(strings.TrimSpace(*req.Status))
+			if st != "SUBMITTED" && st != "VERIFIED" && st != "REJECTED" {
+				return errors.New("VALIDATION:status harus SUBMITTED, VERIFIED, atau REJECTED.")
+			}
+			if st != curStatus {
+				auditAction = "DRIVER_EXPENSE_REVIEWED"
+			}
+			nextStatus = st
+		}
 		nextDate := curDate
 		if req.ExpenseDate != nil && !req.ExpenseDate.IsZero() {
 			nextDate = *req.ExpenseDate
@@ -1522,14 +1706,15 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			    description = NULLIF($7, ''),
 			    receipt_image_url = $8,
 			    billed_to = $9,
-			    expense_date = $10,
+			    status = $10,
+			    expense_date = $11,
 			    updated_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 			RETURNING id, task_kind, booking_id, driver_assignment_id, trip_expense_id,
 			          expense_category, amount::double precision, liters::double precision,
 			          COALESCE(merchant_name, ''), COALESCE(description, ''),
 			          receipt_image_url, billed_to, status, expense_date, created_at, updated_at
-		`, tenantID, expenseID, nextCat, nextAmount, litersArg, nextMerchant, nextDesc, nextReceipt, nextBilled, nextDate).Scan(
+		`, tenantID, expenseID, nextCat, nextAmount, litersArg, nextMerchant, nextDesc, nextReceipt, nextBilled, nextStatus, nextDate).Scan(
 			&updated.ID, &updated.TaskKind, &bkgID, &daID, &outTeID,
 			&updated.ExpenseCategory, &updated.Amount, &outLiters,
 			&updated.MerchantName, &updated.Description,
@@ -1538,6 +1723,7 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		); err != nil {
 			return err
 		}
+		updated.ReceiptImageURL = h.signMediaURL(updated.ReceiptImageURL, 2*time.Hour)
 		if bkgID.Valid {
 			id := bkgID.UUID
 			updated.BookingID = &id
@@ -1569,11 +1755,12 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			`, tenantID, teID.UUID, coreType, nextAmount, litersArg, nextReceipt, nextBilled)
 		}
 
-		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "EXPENSE", "DRIVER_EXPENSE_UPDATED", "ops_driver_expense_reports", expenseID.String(), map[string]any{
+		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "EXPENSE", auditAction, "ops_driver_expense_reports", expenseID.String(), map[string]any{
 			"expense_category":  nextCat,
 			"amount":            nextAmount,
 			"receipt_image_url": nextReceipt,
 			"billed_to":         nextBilled,
+			"status":            nextStatus,
 		}, nextDesc, platform)
 		return nil
 	})

@@ -392,8 +392,56 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
     String expenseType = 'FUEL';
     final amountCtrl = TextEditingController();
     final litersCtrl = TextEditingController();
+    final merchantCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    String uploadedReceiptUrl = '';
+    Uint8List? receiptPreviewBytes;
+    bool uploadingReceipt = false;
     bool submitting = false;
     String? sheetErr;
+    final api = ref.read(poolStationApiProvider);
+
+    Future<void> pickReceipt(
+      ImageSource source,
+      void Function(void Function()) setSheetState,
+    ) async {
+      try {
+        final shot = await _picker.pickImage(
+          source: source,
+          maxWidth: 1440,
+          maxHeight: 1440,
+          imageQuality: 78,
+        );
+        if (shot == null) return;
+        final bytes = await shot.readAsBytes();
+        setSheetState(() {
+          receiptPreviewBytes = bytes;
+          uploadingReceipt = true;
+          sheetErr = null;
+        });
+        final serverUrl = await api.uploadExpenseReceipt(
+          bytes: bytes,
+          filename: shot.name.isNotEmpty ? shot.name : 'nota.jpg',
+          bookingId: wf.bookingId,
+          tripCode: wf.bookingCode,
+          expenseCategory: expenseType,
+        );
+        setSheetState(() {
+          uploadedReceiptUrl = serverUrl;
+          uploadingReceipt = false;
+        });
+      } on ApiException catch (e) {
+        setSheetState(() {
+          uploadingReceipt = false;
+          sheetErr = e.message;
+        });
+      } catch (e) {
+        setSheetState(() {
+          uploadingReceipt = false;
+          sheetErr = 'Gagal unggah foto bon: $e';
+        });
+      }
+    }
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -426,7 +474,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       ),
                     ),
                     Text(
-                      '${wf.plateNumber} · ${wf.bookingCode}',
+                      '${wf.plateNumber} · ${wf.bookingCode} (bon terikat pada kode perjalanan)',
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppTokens.textSecondary,
@@ -454,7 +502,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                       controller: amountCtrl,
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
-                        labelText: 'Nominal Biaya (Rp)',
+                        labelText: 'Nominal Biaya (Rp) *',
                         hintText: 'Contoh: 150000',
                       ),
                     ),
@@ -471,6 +519,113 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: AppTokens.s2),
+                    TextField(
+                      controller: merchantCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'SPBU / Gerbang Tol / Merchant (Opsional)',
+                        hintText: 'Contoh: SPBU Pertamina 34-40122',
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s2),
+                    TextField(
+                      controller: descCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Keterangan (Opsional)',
+                        hintText: 'Contoh: Top-up saldo E-Toll / isi Pertamax',
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.s3),
+                    Container(
+                      padding: const EdgeInsets.all(AppTokens.s3),
+                      decoration: BoxDecoration(
+                        color: AppTokens.subtle,
+                        borderRadius: BorderRadius.circular(AppTokens.rMd),
+                        border: Border.all(
+                          color: uploadedReceiptUrl.isNotEmpty
+                              ? AppTokens.available
+                              : AppTokens.border,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                uploadedReceiptUrl.isNotEmpty
+                                    ? Icons.check_circle_rounded
+                                    : Icons.receipt_long_outlined,
+                                size: 17,
+                                color: uploadedReceiptUrl.isNotEmpty
+                                    ? AppTokens.available
+                                    : AppTokens.textSecondary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  uploadingReceipt
+                                      ? 'Mengunggah bon ke storage...'
+                                      : uploadedReceiptUrl.isNotEmpty
+                                          ? 'Foto bon terikat ke ${wf.bookingCode}'
+                                          : 'Lampirkan Foto Bon / Struk (Disarankan)',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (receiptPreviewBytes != null) ...[
+                            const SizedBox(height: AppTokens.s2),
+                            ClipRRect(
+                              borderRadius:
+                                  BorderRadius.circular(AppTokens.rSm),
+                              child: Image.memory(
+                                receiptPreviewBytes!,
+                                height: 120,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: AppTokens.s2),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: uploadingReceipt || submitting
+                                      ? null
+                                      : () => pickReceipt(
+                                            ImageSource.camera,
+                                            setSheetState,
+                                          ),
+                                  icon: const Icon(Icons.camera_alt_rounded,
+                                      size: 16),
+                                  label: const Text('Kamera'),
+                                ),
+                              ),
+                              const SizedBox(width: AppTokens.s2),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: uploadingReceipt || submitting
+                                      ? null
+                                      : () => pickReceipt(
+                                            ImageSource.gallery,
+                                            setSheetState,
+                                          ),
+                                  icon: const Icon(Icons.photo_library_outlined,
+                                      size: 16),
+                                  label: const Text('Galeri'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                     if (sheetErr != null) ...[
                       const SizedBox(height: AppTokens.s2),
                       Text(
@@ -483,7 +638,7 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                     ],
                     const SizedBox(height: AppTokens.s4),
                     FilledButton.icon(
-                      onPressed: submitting
+                      onPressed: uploadingReceipt || submitting
                           ? null
                           : () async {
                               final amount =
@@ -501,15 +656,27 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                                 sheetErr = null;
                               });
                               try {
-                                await ref
-                                    .read(poolStationApiProvider)
-                                    .createTripExpense(
-                                      bookingId: wf.bookingId,
-                                      expenseType: expenseType,
-                                      amount: amount,
-                                      liters:
-                                          expenseType == 'FUEL' ? liters : null,
-                                    );
+                                if (uploadedReceiptUrl.isNotEmpty) {
+                                  await api.createDriverExpense(
+                                    taskKind: 'POOL_BOOKING',
+                                    bookingId: wf.bookingId,
+                                    expenseCategory: expenseType,
+                                    amount: amount,
+                                    liters:
+                                        expenseType == 'FUEL' ? liters : null,
+                                    merchantName: merchantCtrl.text.trim(),
+                                    description: descCtrl.text.trim(),
+                                    receiptImageUrl: uploadedReceiptUrl,
+                                  );
+                                } else {
+                                  await api.createTripExpense(
+                                    bookingId: wf.bookingId,
+                                    expenseType: expenseType,
+                                    amount: amount,
+                                    liters:
+                                        expenseType == 'FUEL' ? liters : null,
+                                  );
+                                }
                                 if (ctx.mounted) Navigator.of(ctx).pop(true);
                               } on ApiException catch (e) {
                                 setSheetState(() {
@@ -539,6 +706,8 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
 
     amountCtrl.dispose();
     litersCtrl.dispose();
+    merchantCtrl.dispose();
+    descCtrl.dispose();
 
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

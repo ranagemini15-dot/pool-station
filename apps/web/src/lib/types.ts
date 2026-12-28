@@ -1216,9 +1216,80 @@ export interface MediaUploadResult {
   storage_driver: string;
   storage_provider: string;
   bucket: string;
+  trip_code?: string;
+  booking_id?: string;
+  driver_assignment_id?: string;
   presigned_url?: string;
   file_size_bytes: number;
   content_type: string;
+}
+
+export type DriverExpenseCategory =
+  | "FUEL"
+  | "ETOLL"
+  | "PARKING"
+  | "TIRE_REPAIR"
+  | "WASH"
+  | "MEAL"
+  | "FINE"
+  | "OTHER";
+
+export type DriverExpenseStatus = "SUBMITTED" | "VERIFIED" | "REJECTED";
+
+export interface DriverExpenseReport {
+  id: string;
+  task_kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  booking_id?: string;
+  driver_assignment_id?: string;
+  trip_expense_id?: string;
+  task_code: string;
+  task_label: string;
+  reporter_name?: string;
+  reporter_role?: string;
+  driver_name?: string;
+  expense_category: DriverExpenseCategory;
+  amount: number;
+  liters?: number;
+  merchant_name?: string;
+  description?: string;
+  receipt_image_url: string;
+  billed_to: "COMPANY" | "PERSONAL";
+  status: DriverExpenseStatus;
+  expense_date: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DriverExpenseListResponse {
+  total_amount: number;
+  total_count: number;
+  submitted_count: number;
+  verified_count: number;
+  items: DriverExpenseReport[];
+}
+
+export interface CreateDriverExpensePayload {
+  task_kind: "POOL_BOOKING" | "DRIVER_ASSIGNMENT";
+  booking_id?: string;
+  driver_assignment_id?: string;
+  expense_category: DriverExpenseCategory;
+  amount: number;
+  liters?: number;
+  merchant_name?: string;
+  description?: string;
+  receipt_image_url: string;
+  billed_to?: "COMPANY" | "PERSONAL";
+}
+
+export interface UpdateDriverExpensePayload {
+  expense_category?: DriverExpenseCategory;
+  amount?: number;
+  liters?: number;
+  merchant_name?: string;
+  description?: string;
+  receipt_image_url?: string;
+  billed_to?: "COMPANY" | "PERSONAL";
+  status?: DriverExpenseStatus;
 }
 
 export interface AlertsSummaryResponse {

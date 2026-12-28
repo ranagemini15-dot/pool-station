@@ -8,6 +8,7 @@ import {
   CreditCard,
   Fuel,
   RefreshCw,
+  Upload,
 } from "lucide-react";
 import {
   ApiClientError,
@@ -15,9 +16,16 @@ import {
   getBookings,
   getFleetCards,
   getVehicles,
+  resolveMediaUrl,
+  uploadMediaFile,
 } from "@/lib/api";
 import { getFuelAnomalies, type FuelAnalyticsResponse } from "@/lib/fleetio-api";
-import type { Booking, FleetCard, Vehicle } from "@/lib/types";
+import type {
+  Booking,
+  FleetCard,
+  MediaUploadResult,
+  Vehicle,
+} from "@/lib/types";
 import { formatCurrencyIDR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,7 +60,11 @@ function FuelContent() {
   const [billedTo, setBilledTo] = React.useState<"COMPANY" | "PERSONAL">(
     "COMPANY"
   );
+  const [uploadedReceipt, setUploadedReceipt] =
+    React.useState<MediaUploadResult | null>(null);
+  const [uploadingReceipt, setUploadingReceipt] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const fuelFileRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadData = React.useCallback(async () => {
     setLoading(true);
@@ -111,6 +123,37 @@ function FuelContent() {
   const activeCardsCount = cards.filter((c) => c.is_active).length;
   const fuelCardsCount = cards.filter((c) => c.card_type === "FUEL_CARD").length;
 
+  const selectedBooking = React.useMemo(
+    () => bookings.find((b) => b.id === bookingId) ?? null,
+    [bookings, bookingId]
+  );
+
+  const handleFuelReceiptUpload = async (file: File | null) => {
+    if (!file || !selectedBooking) return;
+    setUploadingReceipt(true);
+    setErrorMsg(null);
+    try {
+      const res = await uploadMediaFile(file, "receipts", {
+        booking_id: selectedBooking.id,
+        trip_code: selectedBooking.booking_code,
+        expense_category: "FUEL",
+      });
+      setUploadedReceipt(res);
+      setSuccessMsg(
+        `Foto bon BBM diunggah ke ${res.storage_provider} (${res.object_key}).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : "Gagal mengunggah foto bon BBM."
+      );
+    } finally {
+      setUploadingReceipt(false);
+      if (fuelFileRef.current) fuelFileRef.current.value = "";
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bookingId) return;
@@ -124,9 +167,13 @@ function FuelContent() {
         liters: Number(liters) || 0,
         fleet_card_id: cardId || undefined,
         billed_to: billedTo,
+        receipt_url: uploadedReceipt?.receipt_image_url,
       });
+      setUploadedReceipt(null);
       setSuccessMsg(
-        "Transaksi pengisian BBM berhasil dicatat ke ops_trip_expenses."
+        uploadedReceipt
+          ? `Transaksi pengisian BBM + foto bon terikat pada ${selectedBooking?.booking_code ?? bookingId} berhasil dicatat.`
+          : "Transaksi pengisian BBM berhasil dicatat ke ops_trip_expenses."
       );
     } catch (err) {
       setErrorMsg(
@@ -324,7 +371,10 @@ function FuelContent() {
                 <Select
                   id="fuel-booking"
                   value={bookingId}
-                  onChange={(e) => setBookingId(e.target.value)}
+                  onChange={(e) => {
+                    setBookingId(e.target.value);
+                    setUploadedReceipt(null);
+                  }}
                   required
                 >
                   {bookings.map((b) => (
@@ -387,11 +437,60 @@ function FuelContent() {
                   <option value="PERSONAL">PERSONAL</option>
                 </Select>
               </div>
+              <div className="space-y-2 rounded-xl border border-dashed border-border bg-muted/40 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-foreground">
+                      Foto Bon BBM (Opsional)
+                    </p>
+                    <p className="font-mono text-[10px] text-muted-foreground">
+                      Folder: trips/{selectedBooking?.booking_code ?? "..."}/receipts/
+                    </p>
+                  </div>
+                  <input
+                    ref={fuelFileRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) =>
+                      void handleFuelReceiptUpload(e.target.files?.[0] ?? null)
+                    }
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={uploadingReceipt || !selectedBooking}
+                    onClick={() => fuelFileRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingReceipt ? "Mengunggah..." : "Upload Bon"}
+                  </Button>
+                </div>
+                {uploadedReceipt && (
+                  <div className="flex items-center gap-3 rounded-lg border border-status-available/30 bg-status-available-soft/60 p-2">
+                    <img
+                      src={resolveMediaUrl(uploadedReceipt.receipt_image_url)}
+                      alt="Preview bon BBM"
+                      className="h-11 w-11 rounded border border-border object-cover"
+                    />
+                    <div className="min-w-0 flex-1 text-[10px]">
+                      <p className="font-semibold text-status-available">
+                        {uploadedReceipt.storage_provider} ·{" "}
+                        {uploadedReceipt.bucket || "local"}
+                      </p>
+                      <p className="truncate font-mono text-muted-foreground">
+                        {uploadedReceipt.object_key}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
               <Button
                 type="submit"
                 variant="accent"
                 className="w-full h-10"
-                disabled={saving || !bookingId}
+                disabled={saving || uploadingReceipt || !bookingId}
               >
                 {saving ? "Menyimpan..." : "Simpan Log BBM"}
               </Button>

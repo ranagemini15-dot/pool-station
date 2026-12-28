@@ -590,10 +590,23 @@ class PoolStationApi {
   Future<String> uploadExpenseReceipt({
     required List<int> bytes,
     required String filename,
+    String? bookingId,
+    String? driverAssignmentId,
+    String? tripCode,
+    String? expenseCategory,
   }) async {
     try {
       final form = FormData.fromMap({
         'file': MultipartFile.fromBytes(bytes, filename: filename),
+        'category': 'receipts',
+        if (bookingId != null && bookingId.trim().isNotEmpty)
+          'booking_id': bookingId.trim(),
+        if (driverAssignmentId != null && driverAssignmentId.trim().isNotEmpty)
+          'driver_assignment_id': driverAssignmentId.trim(),
+        if (tripCode != null && tripCode.trim().isNotEmpty)
+          'trip_code': tripCode.trim(),
+        if (expenseCategory != null && expenseCategory.trim().isNotEmpty)
+          'expense_category': expenseCategory.trim().toUpperCase(),
       });
       final res = await _dio.post<dynamic>(
         '/driver/expenses/upload-receipt',
@@ -615,6 +628,8 @@ class PoolStationApi {
 
   Future<DriverExpenseListResponse> getDriverExpenses({
     String? category,
+    String? bookingId,
+    String? taskCode,
   }) async {
     try {
       final res = await _dio.get<dynamic>(
@@ -622,6 +637,10 @@ class PoolStationApi {
         queryParameters: {
           if (category != null && category.trim().isNotEmpty)
             'category': category.trim().toUpperCase(),
+          if (bookingId != null && bookingId.trim().isNotEmpty)
+            'booking_id': bookingId.trim(),
+          if (taskCode != null && taskCode.trim().isNotEmpty)
+            'task_code': taskCode.trim(),
         },
       );
       return DriverExpenseListResponse.fromJson(_dataMap(res.data));
