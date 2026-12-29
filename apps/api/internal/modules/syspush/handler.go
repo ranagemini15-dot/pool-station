@@ -126,7 +126,7 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		`, meta.TenantID).Scan(&view.ActiveDevicesCount)
 
 		devRows, dErr := tx.Query(r.Context(), `
-			SELECT d.id, d.user_id, COALESCE(u.full_name, ''), COALESCE(u.email, ''), COALESCE(u.role, ''),
+			SELECT d.id, d.user_id, COALESCE(u.full_name, ''), COALESCE(u.email, ''), COALESCE(u.role::text, ''),
 			       d.platform, d.device_name, d.app_version, d.fcm_token, d.last_seen_at
 			FROM sys_push_devices d
 			LEFT JOIN emp_user u ON u.id = d.user_id
@@ -134,18 +134,20 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 			ORDER BY d.last_seen_at DESC
 			LIMIT 50
 		`, meta.TenantID)
-		if dErr == nil {
-			defer devRows.Close()
-			for devRows.Next() {
-				var dev RegisteredDeviceSummary
-				var tok string
-				if sErr := devRows.Scan(&dev.ID, &dev.UserID, &dev.FullName, &dev.Email, &dev.Role,
-					&dev.Platform, &dev.DeviceName, &dev.AppVersion, &tok, &dev.LastSeenAt); sErr == nil {
-					dev.TokenMask = maskToken(tok)
-					view.RegisteredDevices = append(view.RegisteredDevices, dev)
-				}
+		if dErr != nil {
+			return dErr
+		}
+		defer devRows.Close()
+		for devRows.Next() {
+			var dev RegisteredDeviceSummary
+			var tok string
+			if sErr := devRows.Scan(&dev.ID, &dev.UserID, &dev.FullName, &dev.Email, &dev.Role,
+				&dev.Platform, &dev.DeviceName, &dev.AppVersion, &tok, &dev.LastSeenAt); sErr == nil {
+				dev.TokenMask = maskToken(tok)
+				view.RegisteredDevices = append(view.RegisteredDevices, dev)
 			}
 		}
+		devRows.Close()
 
 		rows, qErr := tx.Query(r.Context(), `
 			SELECT id, user_id, event_type, title, body, data_json, status, fcm_message_id, error_message, created_at
@@ -154,18 +156,19 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 			ORDER BY created_at DESC
 			LIMIT 25
 		`, meta.TenantID)
-		if qErr == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var it DeliveryLogItem
-				var uid uuid.NullUUID
-				if sErr := rows.Scan(&it.ID, &uid, &it.EventType, &it.Title, &it.Body, &it.DataJSON, &it.Status, &it.FCMMessageID, &it.ErrorMessage, &it.CreatedAt); sErr == nil {
-					if uid.Valid {
-						u := uid.UUID
-						it.UserID = &u
-					}
-					view.DeliveryLogs = append(view.DeliveryLogs, it)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var it DeliveryLogItem
+			var uid uuid.NullUUID
+			if sErr := rows.Scan(&it.ID, &uid, &it.EventType, &it.Title, &it.Body, &it.DataJSON, &it.Status, &it.FCMMessageID, &it.ErrorMessage, &it.CreatedAt); sErr == nil {
+				if uid.Valid {
+					u := uid.UUID
+					it.UserID = &u
 				}
+				view.DeliveryLogs = append(view.DeliveryLogs, it)
 			}
 		}
 		return nil
