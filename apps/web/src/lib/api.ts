@@ -2012,6 +2012,7 @@ export async function updatePushSettings(
 
 export async function testPushSettings(payload?: {
   send_test_push?: boolean;
+  target_user_id?: string;
   title?: string;
   body?: string;
 }): Promise<import("./types").TestPushResult> {

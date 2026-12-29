@@ -1,4 +1,4 @@
-﻿.env
+.env
 *.local
 bin/
 dist/
@@ -17,3 +17,7 @@ _snapshot_*.txt
 *.bak
 .env.*
 !.env.example
+
+# Firebase credentials (local only — never commit)
+apps/mobile/android/app/google-services.json
+*-firebase-adminsdk-*.json

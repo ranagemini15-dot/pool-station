@@ -46,12 +46,28 @@ export function PushNotificationSettingsPanel({
     "FCM_V1"
   );
   const [serviceAccountJson, setServiceAccountJson] = React.useState("");
+  const [targetUserId, setTargetUserId] = React.useState("");
   const [testTitle, setTestTitle] = React.useState(
     "Uji Notifikasi Pool Station"
   );
   const [testBody, setTestBody] = React.useState(
     "Push Notification FCM HTTP v1 terhubung normal ke perangkat Anda."
   );
+
+  const uniqueTargetUsers = React.useMemo(() => {
+    const devs = settings?.registered_devices ?? [];
+    const seen = new Set<string>();
+    const out: { user_id: string; label: string }[] = [];
+    for (const d of devs) {
+      if (!d.user_id || seen.has(d.user_id)) continue;
+      seen.add(d.user_id);
+      const name = d.full_name || d.email || d.user_id;
+      const role = d.role ? ` (${d.role})` : "";
+      const dev = d.device_name ? ` — ${d.device_name}` : "";
+      out.push({ user_id: d.user_id, label: `${name}${role}${dev}` });
+    }
+    return out;
+  }, [settings?.registered_devices]);
 
   const loadSettings = React.useCallback(async () => {
     setLoading(true);
@@ -128,6 +144,7 @@ export function PushNotificationSettingsPanel({
     try {
       const res = await testPushSettings({
         send_test_push: sendPush,
+        target_user_id: sendPush ? targetUserId || undefined : undefined,
         title: testTitle.trim(),
         body: testBody.trim(),
       });
@@ -321,7 +338,31 @@ export function PushNotificationSettingsPanel({
               />
             </div>
 
-            <div className="grid gap-3 rounded-xl border border-border bg-muted/20 p-3 sm:grid-cols-2">
+            <div className="grid gap-3 rounded-xl border border-border bg-muted/20 p-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label htmlFor="fcm-test-target" className="text-[11px]">
+                  Target Penerima Uji Push
+                </Label>
+                <select
+                  id="fcm-test-target"
+                  value={targetUserId}
+                  onChange={(e) => setTargetUserId(e.target.value)}
+                  className="h-8 w-full rounded-md border border-input bg-card px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <option value="">Akun Saya (Login Web Saat Ini)</option>
+                  {(settings?.registered_devices?.length ?? 0) > 0 && (
+                    <option value="ALL">
+                      Semua Perangkat Terdaftar (
+                      {settings?.registered_devices?.length ?? 0})
+                    </option>
+                  )}
+                  {uniqueTargetUsers.map((u) => (
+                    <option key={u.user_id} value={u.user_id}>
+                      {u.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="space-y-1">
                 <Label htmlFor="fcm-test-title" className="text-[11px]">
                   Judul Uji Push
@@ -372,7 +413,7 @@ export function PushNotificationSettingsPanel({
                   onClick={() => handleTest(true)}
                 >
                   <Send className="h-4 w-4" />
-                  Kirim Test Push ke HP Saya
+                  Kirim Test Push
                 </Button>
               </div>
             )}
@@ -430,6 +471,70 @@ export function PushNotificationSettingsPanel({
               terdaftar saat pengguna login.
             </li>
           </ol>
+        </CardContent>
+      </Card>
+
+      {/* Registered Active Devices */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="flex items-center gap-2 text-sm font-bold">
+            <Smartphone className="h-4 w-4 text-primary" />
+            Perangkat Android Terdaftar Aktif (
+            {settings?.registered_devices?.length ?? 0})
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!settings?.registered_devices ||
+          settings.registered_devices.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              Belum ada perangkat Android aktif terdaftar. Buka aplikasi Pool
+              Station di HP lalu login agar token FCM terkirim otomatis ke
+              server.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-[11px] text-muted-foreground">
+                    <th className="py-2 pr-3 font-semibold">Pengguna</th>
+                    <th className="py-2 pr-3 font-semibold">Role</th>
+                    <th className="py-2 pr-3 font-semibold">Perangkat</th>
+                    <th className="py-2 pr-3 font-semibold">Token</th>
+                    <th className="py-2 font-semibold">Terakhir Aktif</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {settings.registered_devices.map((dev) => (
+                    <tr key={dev.id} className="align-top">
+                      <td className="py-2 pr-3">
+                        <p className="font-semibold text-foreground">
+                          {dev.full_name || "-"}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {dev.email || dev.user_id}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-3 font-mono text-[11px] font-semibold text-foreground">
+                        {dev.role || "-"}
+                      </td>
+                      <td className="py-2 pr-3 text-[11px] text-foreground">
+                        {dev.device_name || dev.platform}{" "}
+                        <span className="text-muted-foreground">
+                          ({dev.platform} v{dev.app_version || "-"})
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-3 font-mono text-[11px] text-muted-foreground">
+                        {dev.token_mask}
+                      </td>
+                      <td className="whitespace-nowrap py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {formatDateTimeID(dev.last_seen_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -1563,6 +1563,19 @@ export interface PushDeliveryLogItem {
   created_at: string;
 }
 
+export interface PushRegisteredDevice {
+  id: string;
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: string;
+  platform: string;
+  device_name: string;
+  app_version: string;
+  token_mask: string;
+  last_seen_at: string;
+}
+
 export interface PushSettingsView {
   tenant_id: string;
   provider: "FCM_V1" | "DISABLED";
@@ -1576,6 +1589,7 @@ export interface PushSettingsView {
   last_test_message: string;
   updated_at?: string;
   env_fallback_active: boolean;
+  registered_devices?: PushRegisteredDevice[];
   delivery_logs: PushDeliveryLogItem[];
 }
 

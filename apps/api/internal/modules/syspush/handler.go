@@ -101,6 +101,7 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		TenantID:          meta.TenantID,
 		Provider:          "FCM_V1",
 		EnvFallbackActive: h.svc.loadEnvFallback() != nil,
+		RegisteredDevices: make([]RegisteredDeviceSummary, 0),
 		DeliveryLogs:      make([]DeliveryLogItem, 0),
 	}
 
@@ -123,6 +124,28 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		_ = tx.QueryRow(r.Context(), `
 			SELECT COUNT(*) FROM sys_push_devices WHERE tenant_id = $1 AND is_active = TRUE
 		`, meta.TenantID).Scan(&view.ActiveDevicesCount)
+
+		devRows, dErr := tx.Query(r.Context(), `
+			SELECT d.id, d.user_id, COALESCE(u.full_name, ''), COALESCE(u.email, ''), COALESCE(u.role, ''),
+			       d.platform, d.device_name, d.app_version, d.fcm_token, d.last_seen_at
+			FROM sys_push_devices d
+			LEFT JOIN emp_user u ON u.id = d.user_id
+			WHERE d.tenant_id = $1 AND d.is_active = TRUE
+			ORDER BY d.last_seen_at DESC
+			LIMIT 50
+		`, meta.TenantID)
+		if dErr == nil {
+			defer devRows.Close()
+			for devRows.Next() {
+				var dev RegisteredDeviceSummary
+				var tok string
+				if sErr := devRows.Scan(&dev.ID, &dev.UserID, &dev.FullName, &dev.Email, &dev.Role,
+					&dev.Platform, &dev.DeviceName, &dev.AppVersion, &tok, &dev.LastSeenAt); sErr == nil {
+					dev.TokenMask = maskToken(tok)
+					view.RegisteredDevices = append(view.RegisteredDevices, dev)
+				}
+			}
+		}
 
 		rows, qErr := tx.Query(r.Context(), `
 			SELECT id, user_id, event_type, title, body, data_json, status, fcm_message_id, error_message, created_at
@@ -252,10 +275,47 @@ func (h *Handler) TestSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		SendTestPush bool   `json:"send_test_push"`
+		TargetUserID string `json:"target_user_id,omitempty"`
 		Title        string `json:"title"`
 		Body         string `json:"body"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+
+	var targetUserIDs []uuid.UUID
+	trimmedTarget := strings.TrimSpace(req.TargetUserID)
+	if req.SendTestPush {
+		switch {
+		case trimmedTarget == "":
+			if meta.UserID != nil {
+				targetUserIDs = []uuid.UUID{*meta.UserID}
+			}
+		case strings.EqualFold(trimmedTarget, "ALL"):
+			_ = pkg.WithTenantTx(r.Context(), h.svc.pool, meta.TenantID, func(tx pgx.Tx) error {
+				rows, qErr := tx.Query(r.Context(), `
+					SELECT DISTINCT user_id FROM sys_push_devices
+					WHERE tenant_id = $1 AND is_active = TRUE
+				`, meta.TenantID)
+				if qErr != nil {
+					return qErr
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var uid uuid.UUID
+					if sErr := rows.Scan(&uid); sErr == nil && uid != uuid.Nil {
+						targetUserIDs = append(targetUserIDs, uid)
+					}
+				}
+				return nil
+			})
+		default:
+			parsedUID, parseErr := uuid.Parse(trimmedTarget)
+			if parseErr != nil {
+				pkg.RespondError(w, http.StatusBadRequest, "INVALID_TARGET_USER", "target_user_id harus berupa UUID valid atau ALL")
+				return
+			}
+			targetUserIDs = []uuid.UUID{parsedUID}
+		}
+	}
 
 	cfg, active, err := h.svc.loadTenantFCMConfig(r.Context(), meta.TenantID)
 	statusStr := "FAILED"
@@ -273,23 +333,27 @@ func (h *Handler) TestSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			statusStr = "OK"
 			msg = "Kredensial Firebase Service Account valid & OAuth2 token berhasil diperoleh."
-			if req.SendTestPush && meta.UserID != nil {
-				title := strings.TrimSpace(req.Title)
-				if title == "" {
-					title = "Uji Notifikasi Pool Station"
+			if req.SendTestPush {
+				if len(targetUserIDs) == 0 {
+					msg += " Tidak ada perangkat aktif terdaftar untuk target tersebut."
+				} else {
+					title := strings.TrimSpace(req.Title)
+					if title == "" {
+						title = "Uji Notifikasi Pool Station"
+					}
+					body := strings.TrimSpace(req.Body)
+					if body == "" {
+						body = "Push Notification FCM HTTP v1 terhubung normal (" + time.Now().Format("15:04 WIB") + ")."
+					}
+					sent, failed = h.svc.SendToUsers(r.Context(), meta.TenantID, targetUserIDs, PushPayload{
+						EventType: "system.test_push",
+						Title:     title,
+						Body:      body,
+						Urgent:    true,
+						Route:     "/driver",
+					})
+					msg += " Pengiriman test push: " + jsonInt(sent) + " terkirim, " + jsonInt(failed) + " gagal."
 				}
-				body := strings.TrimSpace(req.Body)
-				if body == "" {
-					body = "Push Notification FCM HTTP v1 terhubung normal (" + time.Now().Format("15:04 WIB") + ")."
-				}
-				sent, failed = h.svc.SendToUsers(r.Context(), meta.TenantID, []uuid.UUID{*meta.UserID}, PushPayload{
-					EventType: "system.test_push",
-					Title:     title,
-					Body:      body,
-					Urgent:    true,
-					Route:     "/driver",
-				})
-				msg += " Pengiriman test push: " + jsonInt(sent) + " terkirim, " + jsonInt(failed) + " gagal."
 			}
 		}
 	}

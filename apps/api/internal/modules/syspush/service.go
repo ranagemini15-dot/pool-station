@@ -56,21 +56,36 @@ type DeliveryLogItem struct {
 	CreatedAt    time.Time       `json:"created_at"`
 }
 
+// RegisteredDeviceSummary is a sanitized active device item shown in admin UI.
+type RegisteredDeviceSummary struct {
+	ID         uuid.UUID `json:"id"`
+	UserID     uuid.UUID `json:"user_id"`
+	FullName   string    `json:"full_name"`
+	Email      string    `json:"email"`
+	Role       string    `json:"role"`
+	Platform   string    `json:"platform"`
+	DeviceName string    `json:"device_name"`
+	AppVersion string    `json:"app_version"`
+	TokenMask  string    `json:"token_mask"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+}
+
 // PushSettingsView is the sanitized API response (never exposes private key).
 type PushSettingsView struct {
-	TenantID           uuid.UUID         `json:"tenant_id"`
-	Provider           string            `json:"provider"`
-	ProjectID          string            `json:"project_id"`
-	ClientEmail        string            `json:"client_email"`
-	HasServiceAccount  bool              `json:"has_service_account"`
-	IsActive           bool              `json:"is_active"`
-	ActiveDevicesCount int               `json:"active_devices_count"`
-	LastTestAt         *time.Time        `json:"last_test_at,omitempty"`
-	LastTestStatus     *string           `json:"last_test_status,omitempty"`
-	LastTestMessage    string            `json:"last_test_message"`
-	UpdatedAt          *time.Time        `json:"updated_at,omitempty"`
-	EnvFallbackActive  bool              `json:"env_fallback_active"`
-	DeliveryLogs       []DeliveryLogItem `json:"delivery_logs"`
+	TenantID           uuid.UUID                 `json:"tenant_id"`
+	Provider           string                    `json:"provider"`
+	ProjectID          string                    `json:"project_id"`
+	ClientEmail        string                    `json:"client_email"`
+	HasServiceAccount  bool                      `json:"has_service_account"`
+	IsActive           bool                      `json:"is_active"`
+	ActiveDevicesCount int                       `json:"active_devices_count"`
+	LastTestAt         *time.Time                `json:"last_test_at,omitempty"`
+	LastTestStatus     *string                   `json:"last_test_status,omitempty"`
+	LastTestMessage    string                    `json:"last_test_message"`
+	UpdatedAt          *time.Time                `json:"updated_at,omitempty"`
+	EnvFallbackActive  bool                      `json:"env_fallback_active"`
+	RegisteredDevices  []RegisteredDeviceSummary `json:"registered_devices"`
+	DeliveryLogs       []DeliveryLogItem         `json:"delivery_logs"`
 }
 
 // RegisterDeviceRequest is the payload for POST /api/v1/push/devices/register.
