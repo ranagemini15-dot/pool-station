@@ -31,17 +31,20 @@
    - Cetak dokumen resmi di `/bookings/[id]/print` (**Surat Jalan A4**, **Gate Pass Thermal 80mm**, **Waiver**).
    - **Break-Glass Emergency Override:** Untuk kebutuhan darurat pimpinan/operasional kritis, gunakan tombol *Emergency Override* — **wajib mengisi alasan** karena tercatat di Audit Log dan dapat membatalkan jadwal yang bentrok secara terkontrol.
 2. **`/approvals` (Approvals, GA Dispatch & Swap Unit):**
-   - Tinjau antrean **Kanban / List**.
+   - Tinjau antrean **Kanban / List** dan panel **Skor Kepatuhan 90 Hari** (rata-rata & lencana per kartu).
    - Untuk tiket yang butuh penentuan akhir, buka **GA Dispatch Drawer** untuk mengecek ketersediaan unit & supir secara *real-time* lalu finalisasi.
    - Gunakan **Swap Unit** apabila kendaraan perlu diganti (misal masuk bengkel atau unit pengganti vendor rental) tanpa membatalkan tiket peminjam.
 3. **`/handover` (Serah Terima QR):**
    - Pantau panel **Verifikasi QR Dokumen** dan **Konsol Pos Security SOP v2.7** (Check-Out, Masuk Gerbang, Terima Kunci).
    - Gunakan form *Check-Out / Check-In* langsung apabila GA membantu serah terima lapangan.
 4. **`/drivers/schedule` (Kalender, Jadwal & Banding Supir):**
-   - Tersedia **5 tab operasional**:
+   - **Indikator Fatigue Guard:** Kartu ringkasan supir & detail drawer otomatis menampilkan peringatan **`Fatigue · X.Xj/24j`** jika akumulasi kerja 24 jam terakhir **`> 10` jam** atau jeda istirahat **`< 8` jam**.
+   - **Pintasan Laporan Pre/Post-Flight:** Klik tombol **`Laporan Pre/Post-Flight`** di dalam drawer detail tugas untuk langsung membuka **Trip Dossier Drawer** lengkap.
+   - Tersedia **6 tab operasional**:
      - **Timeline Supir (`Hari` / `Minggu` / `Bulan`):** klik sel kosong pada baris supir untuk menjadwalkan tugas terisi otomatis supir & tanggal/jam, drag untuk *reschedule* (penugasan non-pool dapat digeser antar baris supir), dan geser tepi kiri/kanan untuk ubah durasi/hari. Pita absensi HRIS (`LEAVE`/`SICK`/`PERMIT`/`OFF`) tampil sebagai latar pengingat.
      - **Kalender Bulanan (7-kolom Senin–Minggu):** arahkan kursor ke tanggal lalu klik **`+`** untuk menambah penugasan supir, drag kartu jadwal antar tanggal (jam otomatis terjaga), dan klik `+N jadwal lainnya` bila padat.
      - **Agenda Tabel:** daftar gabungan booking pool + tugas supir saja beserta badge **`Terjadwal · Terkunci`** untuk tugas yang sudah dikonfirmasi supir.
+     - **Riwayat Pekerjaan:** rekap tugas supir yang sudah selesai/dibatalkan lengkap dengan jarak tempuh & durasi.
      - **Banding Supir (`?tab=appeals`):** antrean banding penolakan dari aplikasi mobile supir lengkap dengan badge jumlah menunggu review. Klik **`Proses Banding`** untuk:
        - **Setujui & Alihkan:** memilih supir pengganti yang bebas bentrok (khusus `POOL_BOOKING`, dapat dilepas dulu ke antrean dispatch) + kirim notifikasi otomatis ke supir lama & pengganti.
        - **Tolak Banding:** wajib mengisi alasan penolakan; sistem mengirim notifikasi balik agar supir kembali mengonfirmasi tugas.
@@ -83,10 +86,18 @@
 
 ---
 
-## 5. BBM & Biaya (`/fuel` & `/expenses`)
+## 5. BBM, Biaya & Laporan Perjalanan Pre/Post-Flight (`/fuel`, `/expenses`, `/reports`)
 
 - **`/fuel` (BBM & E-Toll):** Pantau daftar kartu inventaris BBM/E-Toll, saldo gabungan, dan input transaksi BBM (`FUEL`).
 - **`/expenses` (Biaya & TCO):** Tinjau perbandingan beban unit `OWNED` (penyusutan) vs `RENTED` (biaya sewa) + akumulasi WO, peringkat biaya per unit, dan catat biaya perjalanan (`ETOLL`, `PARKING`, `WASH`, `FINE`, `OTHER`).
+- **`/reports` — Tab `Laporan Perjalanan Pre/Post-Flight` (Exception-First):**
+  - Gunakan tombol filter 1-klik **`Perlu Tinjauan GA`** (`exceptions_only=true`) dan filter status **MEL** (`ALL` / `GO` / `GO_WITH_DEFECT` / `NO_GO`).
+  - Lencana anomali per baris: **`NO_GO`** (kritis), **`GO + Defect`**, **`Low-Battery`** (putus sinyal `<= 10%`), **`Cek <20d`** (*pencil-whipping*), **`Anomali BBM`** (odo mundur / konsumsi tak wajar / bon di luar jam trip), **`Fatigue`**, dan **`Fallback Close`**.
+  - Klik baris untuk membuka **`TripFlightDossierDrawer`**:
+    - **Waktu & Telemetri:** Breakdown *Moving vs Standby Time*, `% Telemetry Coverage`, status baterai terakhir, badge *Fatigue Guard*, dan tombol **`Tutup Darurat (Fallback Close)`** bila HP supir mati total.
+    - **Komparasi 5 Foto & Peta Kerusakan Bodi 2D (`CarDamageMapSvg`):** Pin lama abu-abu vs pin baru merah (klik pin untuk catatan & foto *signed URL*), *Signed Roadworthiness Statement*, *Acknowledged Open Defects*, serta metrik `km/L` & `Rp/km`.
+    - **Technical Logbook (MEL):** Banner **Garansi Aktif (`flt_warranties`)** dan banner **Booking Terdampak 48 Jam** dengan tombol cepat **`Swap Unit`** & **`Buat Work Order`**.
+  - Tab analitik lain: **True TCO per KM**, **Rekomendasi Carpool**, **Skor Kepatuhan Supir 90 Hari**, dan **Anomali BBM**.
 
 ---
 

@@ -52,7 +52,7 @@ Tidak. Mode Kiosk berjalan memakai **Kiosk Device Token** (*read-only*) yang ter
 Saat status `CHECKED_OUT`, GPS HP operasional supir wajib aktif. Jika lokasi mati atau aplikasi berhenti mengirim koordinat selama **≥ 10 menit** tanpa *backfill* rute, sistem mencatat pelanggaran di Log Kepatuhan 90 Hari. Pastikan izin lokasi *Always Allow*, GPS aktif, dan mode hemat daya tidak mematikan aplikasi.
 
 **13. Bagaimana jika GPS hilang karena masuk basement rumah sakit atau daerah pegunungan?**  
-Aplikasi Mobile otomatis menyimpan hingga **300 titik koordinat** di antrean offline dan mengirimkannya (*backfill*) begitu sinyal kembali. Jika pelanggaran tetap tercatat, tekan tombol **`Klarifikasi`** di banner atas tab **`Tugas`** dan tuliskan lokasi/penyebabnya untuk ditinjau Admin GA.
+Aplikasi Mobile memakai **SQLite Offline Queue v2 (`pool_station_offline.db`)** yang menyimpan titik GPS (`offline_gps_buffer` lengkap dengan data baterai & mock location), foto lokal, dan transaksi serah terima. Begitu sinyal pulih, antrean otomatis disinkronkan secara 2-tahap dengan header `Idempotency-Key` (*backfill*). Jika pelanggaran tetap tercatat, tekan **`Klarifikasi`** di banner atas tab **`Tugas`**.
 
 **14. Apakah GPS terus melacak HP saya setelah selesai bertugas atau saat jam pulang?**  
 Tidak. Pelacakan GPS di Mobile **otomatis berhenti** segera setelah petugas Security memindai stiker QR mobil saat kembali ke gerbang (`RETURNED_AT_GATE`) atau saat Anda melakukan logout.
@@ -70,15 +70,15 @@ Jangan abaikan tiket. Tekan **`Banding`** pada kartu tugas baru di Mobile, pilih
 **16c. Apakah timer perjalanan & status tetap berjalan jika aplikasi supir ditutup selama perjalanan berjam-jam atau berhari-hari?**  
 Ya. Sesi & **Timer Perjalanan Persisten** (`HH:MM:SS` atau `X hari HH:MM:SS`) disimpan lokal dan disinkronkan dengan waktu berangkat aktual. Saat aplikasi dibuka kembali, banner **`PERJALANAN SEDANG BERJALAN`** tetap tampil dengan durasi akurat serta GPS aktif, lalu **otomatis berhenti** saat **Check-In masuk pool** / selesai tugas.
 
-**17. Sinyal di parkiran basement hilang saat mengisi Check-Out/In — apa yang harus dilakukan?**  
-Jangan menutup halaman sebelum data terkirim. Bila koneksi terputus, pastikan Anda keluar ke area bersinyal untuk memastikan notifikasi sukses tersimpan; jika darurat, catat manual KM/BBM/foto lalu koordinasikan dengan Pos Security & Admin GA.
+**17. Sinyal di parkiran basement hilang atau HP sempat mati saat mengisi Pre/Post-Flight — apakah data hilang?**  
+Tidak. Seluruh isian formulir, checklist, pin kerusakan, dan foto tersimpan otomatis di **`offline_form_drafts` (Auto-Draft SQLite)**. Saat Anda menekan submit tanpa sinyal, transaksi masuk **`offline_sync_queue`** dengan status *Tersimpan Offline* dan otomatis diunggah saat koneksi pulih. Jika muncul status **`CONFLICT` (HTTP 409)**, tinjau pesan server di bottom sheet antrean offline sebelum mencoba ulang atau membuang item.
 
 ---
 
-## D. Foto, Biaya & Laporan
+## D. Foto, Watermark, MEL & Laporan
 
-**18. Mengapa gagal mengunggah foto 4 sisi di Pre-Check-Out / Post-Check-In?**  
-Pastikan izin **Kamera** aktif pada pengaturan HP dan tersedia ruang penyimpanan. Pada jalur `/book` web, sistem otomatis mengompres ukuran foto sebelum dikirim; tunggu hingga proses unggah selesai sebelum menekan tombol simpan.
+**18. Mengapa foto inspeksi Pre/Post-Flight tidak bisa dipilih dari galeri HP?**  
+Demi integritas bukti lapangan (**Anti-Galeri**), 5 foto wajib (`FRONT`+Plat, `LEFT`, `BACK`+Plat, `RIGHT`, `ODOMETER_FUEL`) dikunci ke **`ImageSource.camera`** dengan bingkai panduan dan otomatis diberi **burn-in watermark** (plat nomor, sudut, waktu WIB, koordinat GPS). *(Untuk unggah nota biaya di tab `Biaya`, opsi galeri tetap tersedia.)*
 
 **19. Foto nota BBM/E-Toll sudah diunggah tetapi nominal tidak sesuai?**  
 Pastikan Anda memilih kategori yang benar (`FUEL`, `ETOLL`, `PARKING`, `WASH`, `TIRE_REPAIR`, `MEAL`, `FINE`, `OTHER`) dan hubungkan ke ID Booking / Tugas yang tepat. Gunakan fitur edit nota pada tab **`Biaya`** jika masih bisa diperbarui, atau lapor ke Admin GA.
@@ -102,6 +102,33 @@ Pastikan jam perangkat Anda sinkron (*automatic date & time*). Jika sesi baru sa
 **24. Bagaimana cara melaporkan antrean ERP Outbox atau Webhook yang berstatus `FAILED`?**  
 - Untuk Webhook: periksa log respons di `/settings/webhooks`, pastikan server tujuan aktif, lalu tekan **`Replay`**.
 - Untuk ERP Outbox: periksa tab **ERP Outbox** di `/assets`. Karena `PR -> PO -> Receipt -> AP` tetap dikelola di ERP SYSPRO, eskalasi kegagalan persisten ke tim IT Integrasi beserta ID Outbox & pesan error.
+
+---
+
+## E2. MEL, Baterai, Fatigue Guard & Object Storage (v2.8)
+
+**25. Apa beda status `GO`, `GO_WITH_DEFECT`, dan `NO_GO` saat menutup tugas (Post-Flight)?**  
+- **`GO`:** Unit layak jalan penuh & kembali `AVAILABLE`.
+- **`GO_WITH_DEFECT`:** Unit tetap `AVAILABLE`, tetapi otomatis membuat tiket `ops_issues` (`MEDIUM`/`LOW`) untuk GA.
+- **`NO_GO`:** Otomatis membuat tiket `ops_issues` (`CRITICAL`), **mengunci unit ke `MAINTENANCE`**, menampilkan **Garansi Aktif**, dan menampilkan **Booking Terdampak 48 Jam** agar GA dapat segera melakukan **Swap Unit** atau **Buat Work Order**.
+
+**26. Bagaimana jika HP supir mati total (0% baterai) sebelum menyelesaikan Post-Flight?**  
+Jam berangkat & data telemetri terakhir tetap aman di server (dengan penanda **`Low-Battery`** jika baterai `<= 10%`). Petugas **Pos Security / Admin GA** dapat menutup perjalanan dari **`/reports` → detail dossier → `Tutup Darurat (Fallback Close)`** dengan wajib mengisi alasan.
+
+**27. Apa arti lencana `Cek <20d`, `Low-Battery`, `Fatigue`, dan `Anomali BBM` di `/reports`?**  
+- **`Cek <20d`:** Pre-Flight diselesaikan kurang dari 20 detik (*indikasi pencil-whipping*).
+- **`Low-Battery`:** Sinyal telemetri terputus saat baterai HP supir `<= 10%`.
+- **`Fatigue`:** Akumulasi kerja supir 24 jam terakhir **`> 10` jam** atau jeda istirahat **`< 8` jam**.
+- **`Anomali BBM`:** Odometer mundur tanpa override, konsumsi BBM (`km/L`) tidak wajar, atau bon di luar jam trip aktif.
+
+**28. Bagaimana cara menindaklanjuti Banner Open Defects dan Verifikasi Perbaikan WO di Mobile?**  
+Pada Pre-Flight Langkah 1, bila unit punya temuan terbuka, centang pernyataan *Acknowledge* sebelum lanjut. Bila ada perbaikan Work Order yang baru selesai, periksa kondisi fisik lalu ketuk **`Konfirmasi OK`** agar tercatat ke `ops_issues`.
+
+**29. Bagaimana cara pindah provider penyimpanan gambar (MinIO → RustFS / GCS / S3 / R2)?**  
+Super Admin / IT dapat langsung membuka **`/settings/integrations` → tab `Object Storage`**, memilih provider baru, mengisi endpoint S3 API & bucket, menyimpan kredensial terenkripsi AES-256-GCM, dan menguji koneksi tanpa perlu restart server.
+
+**30. Mengapa muncul error HTTP 422 `LOCAL_MEDIA_PATH_FORBIDDEN`?**  
+Server menolak URL media yang masih berupa path lokal perangkat (`file://`, `content://`, `/data/user/`, `/storage/emulated/`). Pastikan foto sudah selesai diunggah ke Object Storage sebelum transaksi dikirim.
 
 ---
 

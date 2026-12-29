@@ -32,12 +32,12 @@ Di Pool Station, lemari **kunci fisik, STNK asli, dan kartu E-Toll** berada di b
 Pada Web **`/handover`**, gunakan panel **Verifikasi QR Dokumen** (`SecurityQrVerifyPanel`) dan **Konsol Pos Security SOP v2.7** (`SecurityGateSopConsole`). Pada Mobile tab **`Gate QR`**, gunakan kartu **`SecuritySopGateCard`** dan **`SecurityQrVerifyCard`**.
 
 ### Langkah 1 — Keberangkatan (`Keluar + Kunci`)
-1. Minta pengemudi menunjukkan **QR Gate Pass** (di layar HP atau cetak *Thermal 80mm*) atau **Surat Jalan**.
+1. Minta pengemudi menunjukkan **QR Gate Pass** (**`GP-BKG-...`** untuk unit pool atau **`GP-DRV-...`** untuk tugas Direksi/non-pool di layar HP atau cetak *Thermal 80mm*) atau **Surat Jalan**.
 2. Pindai atau masukkan kode QR pada panel **Verifikasi QR Dokumen**.
 3. Pastikan hasil verifikasi berwarna hijau (**`SAH`**) — jika muncul merah (**`DITOLAK`**), tahan kendaraan dan hubungi Admin GA.
 4. **Khusus `EXTERNAL_DRIVER`:** Perhatikan banner peringatan — wajib cocokkan **KTP & SIM asli** pengemudi dengan data yang tertera pada tiket.
-5. Pastikan pengemudi sudah menyelesaikan **Pre-Check-Out** (jika belum, tombol konfirmasi keluar tidak boleh dilanjutkan).
-6. Centang konfirmasi penyerahan **Kunci Utama + STNK + Kartu E-Toll**, lalu klik/ketuk **`Konfirmasi Keluar`** → status berubah menjadi **`CHECKED_OUT`**.
+5. Pastikan pengemudi sudah menyelesaikan **Pre-Flight** (5 foto berwatermark & pernyataan kelayakan jalan).
+6. Centang konfirmasi penyerahan **Kunci Utama + STNK + Kartu E-Toll**, lalu klik/ketuk **`Konfirmasi Keluar`** → jam resmi mobil keluar pool tercatat & status berubah menjadi **`CHECKED_OUT`**.
 
 ### Langkah 2 — Kedatangan Gerbang (`Masuk — QR Mobil`, ~3 Detik)
 1. Begitu kendaraan tiba di gerbang masuk, pilih tab/aksi **`Masuk (QR Mobil)`**.
@@ -66,8 +66,9 @@ Jika Anda memiliki akses **`Opname QR`** (`/opname`):
 
 ---
 
-## 5. Penanganan Situasi Khusus di Gerbang
+## 5. Penanganan Situasi Khusus di Gerbang & Fallback Close
 
+- **HP Supir Mati Total (0% Baterai) Saat Kembali:** Buka Web **`/reports`**, pilih perjalanan terkait untuk membuka **Trip Dossier Drawer**, lalu klik **`Tutup Darurat (Fallback Close)`**. Wajib isi **alasan darurat**, odometer/BBM aktual bila terbaca, catatan, dan status MEL (`GO` / `GO_WITH_DEFECT` / `NO_GO`). Aksi tercatat permanen di Audit Log.
 - **Tiket Belum Disetujui / Sudah `AUTO_RELEASED` / `CANCELLED`:** Jangan serahkan kunci. Arahkan peminjam untuk menghubungi **Admin GA**.
 - **Pengemudi Memaksa Keluar Kondisi Darurat:** Minta persetujuan **Admin GA** untuk membuat tiket *Break-Glass Emergency* di sistem sebelum palang dibuka.
 - **Layar Verifikasi QR Tidak Terhubung / API Offline:** Periksa indikator awan koneksi di kanan atas Web (atau indikator sync Mobile). Catat manual plat nomor, nama pengemudi, jam keluar/masuk, KM, dan foto kunci, lalu segera lapor ke IT/GA untuk rekonsiliasi.

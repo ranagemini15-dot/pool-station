@@ -153,10 +153,10 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
   MobileRoleGuide(
     role: AppRole.driver,
     shortLabel: 'Supir',
-    title: 'Panduan Supir (SOP v2.7)',
-    tabsSummary: 'Tab: Tugas · Jadwal · Biaya · Insiden',
+    title: 'Panduan Supir (SOP v2.8)',
+    tabsSummary: 'Tab: Tugas (+ Riwayat) · Jadwal · Biaya · Insiden',
     summary:
-        'Konfirmasi tugas baru, jalankan 5 tahap perjalanan Pool, patuhi GPS Watchdog 10 menit, dan unggah nota biaya.',
+        'Akun Anda hanya menampilkan jadwal & tugas milik sendiri. Jalankan Pre/Post-Flight 2 langkah (5 foto berwatermark, Peta Kerusakan 2D, MEL), Auto-Draft SQLite, dan catat nota terikat kode trip.',
     guides: [
       MobileSopGuide(
         id: 'm-drv-ack',
@@ -179,27 +179,28 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
       ),
       MobileSopGuide(
         id: 'm-drv-5step',
-        title: '5 Tahap Perjalanan Pool',
-        summary: 'Dari Terjadwalkan, Ceklist & QR, Timer Persisten, hingga Check-In.',
+        title: '5 Tahap Pre/Post-Flight & MEL (Pool & Direksi)',
+        summary: 'Kamera terpandu Anti-Galeri, Peta Kerusakan 2D, Offline Queue & status MEL.',
         steps: [
           MobileSopStep(
             step: 1,
-            title: 'Mulai Tugas di Hari-H (Ceklist Kesiapan)',
+            title: 'Pre-Flight 2 Langkah + Auto-Draft SQLite',
             detail:
-                'Pada tanggal jadwal, ketuk Mulai Tugas. Isi KM awal, saldo E-Toll, BBM, checklist kesiapan kendaraan, dan 4 foto kamera langsung. Setelah selesai, QR Gate Pass langsung terbuka otomatis.',
+                'Pada Hari-H, ketuk Mulai Tugas (timer anti-pencil-whipping berjalan). Bila ada temuan aktif, centang Acknowledge pada Banner Open Defects & ketuk Konfirmasi OK jika ada perbaikan WO. Lengkapi checklist dokumen/unit, 5 foto kamera terpandu (Anti-Galeri) dengan watermark otomatis, Peta Kerusakan Bodi 2D, dan Pernyataan Kelayakan Jalan.',
+            tip: 'Semua isian & foto tersimpan otomatis di draft lokal SQLite agar tidak hilang bila HP sempat mati baterai.',
           ),
           MobileSopStep(
             step: 2,
-            title: 'Pos Keluar (Scan Security)',
+            title: 'Pos Keluar (QR Gate Pass GP-BKG / GP-DRV)',
             detail:
-                'Tunjukkan QR Gate Pass ke Pos Security untuk di-scan & menerima kunci fisik, STNK, serta kartu E-Toll.',
+                'QR Gate Pass langsung terbuka otomatis (dan bisa dibuka ulang dari kartu tugas berjalan). Tunjukkan ke Pos Security untuk mencatat jam keluar pool & serah kunci/STNK/E-Toll.',
           ),
           MobileSopStep(
             step: 3,
-            title: 'Jalan (Timer Persisten & GPS Watchdog)',
+            title: 'Jalan (Timer Persisten, GPS + Baterai & Offline)',
             detail:
-                'Timer perjalanan (HH:MM:SS / X hari HH:MM:SS) & GPS Foreground aktif otomatis. Meski aplikasi ditutup berjam-jam atau berhari-hari, status & timer tetap berjalan saat app dibuka kembali. Offline queue menyimpan hingga 300 titik GPS.',
-            tip: 'GPS mati ≥ 10 menit tanpa backfill tercatat pada kepatuhan 90 hari (ajukan Klarifikasi di banner tab Tugas).',
+                'Timer perjalanan, GPS Foreground, dan telemetri baterai/charging berjalan otomatis walau aplikasi ditutup. Sinyal lemah/basement ditangani SQLite Offline Queue dengan sinkronisasi 2-tahap (Idempotency-Key).',
+            tip: 'Jika HP mati total 0%, Admin GA / Security dapat menutup perjalanan via Tutup Darurat (Fallback Close) di Web /reports.',
           ),
           MobileSopStep(
             step: 4,
@@ -209,27 +210,27 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
           ),
           MobileSopStep(
             step: 5,
-            title: 'Post-Check-In & Kunci < 30 Menit',
+            title: 'Post-Flight (5 Foto, 2D Pin & Status MEL)',
             detail:
-                'Isi KM akhir (≥ KM awal), BBM, E-Toll, foto 4 sisi, lapor Issue bila ada, lalu serahkan kunci ke Pos Security maksimal 30 menit.',
+                'Isi KM akhir (≥ KM awal), BBM, E-Toll, 5 foto akhir berwatermark, Peta Kerusakan Bodi 2D, lalu pilih status MEL: GO, GO_WITH_DEFECT (auto-tiket MEDIUM/LOW), atau NO_GO (auto-tiket CRITICAL & kunci MAINTENANCE) + 6 quick chips teknis. Serahkan kunci < 30 menit.',
           ),
         ],
       ),
       MobileSopGuide(
         id: 'm-drv-exp',
-        title: 'Catat Biaya BBM & E-Toll',
+        title: 'Catat Biaya BBM & E-Toll (Terikat Kode Trip)',
         summary: 'Unggah setiap struk transaksi dari tab Biaya.',
         steps: [
           MobileSopStep(
             step: 1,
             title: 'Pilih Booking / Tugas Terkait',
-            detail: 'Tautkan pengeluaran ke tiket Pool atau Tugas Direksi.',
+            detail: 'Tautkan pengeluaran ke kode perjalanan Pool atau Tugas Direksi agar terhitung di laporan biaya & deteksi anomali BBM.',
           ),
           MobileSopStep(
             step: 2,
             title: 'Pilih Kategori & Foto Nota',
             detail:
-                'Pilih FUEL, ETOLL, TIRE_REPAIR, PARKING, WASH, MEAL, FINE, atau OTHER dan wajib unggah foto struk.',
+                'Pilih FUEL, ETOLL, TIRE_REPAIR, PARKING, WASH, MEAL, FINE, atau OTHER dan wajib lampirkan foto struk jelas (kamera/galeri).',
           ),
         ],
       ),
@@ -250,9 +251,9 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
         steps: [
           MobileSopStep(
             step: 1,
-            title: 'Keluar + Kunci (CHECKED_OUT)',
+            title: 'Keluar + Kunci (GP-BKG / GP-DRV)',
             detail:
-                'Verifikasi QR Gate Pass harus SAH dan Pre-Check-Out selesai. Serahkan Kunci, STNK, dan E-Toll lalu konfirmasi keluar.',
+                'Verifikasi QR Gate Pass (Pool GP-BKG-... maupun Direksi GP-DRV-...) harus SAH dan Pre-Flight selesai. Serahkan Kunci, STNK, dan E-Toll lalu konfirmasi keluar.',
             tip: 'Khusus EXTERNAL_DRIVER, wajib cocokkan KTP & SIM asli di gerbang.',
           ),
           MobileSopStep(
@@ -263,9 +264,9 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
           ),
           MobileSopStep(
             step: 3,
-            title: 'Terima Kunci (< 30 Menit)',
+            title: 'Terima Kunci (< 30 Menit) & Fallback Close',
             detail:
-                'Periksa fisik Kunci Utama, STNK asli, dan kartu E-Toll lalu konfirmasi terima agar status menjadi COMPLETED.',
+                'Periksa fisik Kunci Utama, STNK asli, dan kartu E-Toll lalu konfirmasi terima agar COMPLETED. Jika HP supir mati total 0%, tutup perjalanan via Tutup Darurat (Fallback Close) di Web /reports.',
           ),
         ],
       ),
@@ -304,9 +305,9 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
         steps: [
           MobileSopStep(
             step: 1,
-            title: 'Cek Detail Perjalanan & Risiko',
+            title: 'Cek Detail Perjalanan, Risiko & Skor 90 Hari',
             detail:
-                'Periksa tanggal, durasi, tujuan, mode pengemudi, serta banner EXTERNAL_DRIVER bila ada.',
+                'Periksa tanggal, durasi, tujuan, mode pengemudi, banner EXTERNAL_DRIVER bila ada, serta Skor Kepatuhan 90 Hari di Web /approvals.',
           ),
           MobileSopStep(
             step: 2,
@@ -347,7 +348,7 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
             step: 3,
             title: 'Fitur Lanjutan di Web Command Center',
             detail:
-                'Untuk Pool Board Gantt, Swap Unit, Emergency Override, Issue Triage, Work Order, dan Master Data gunakan aplikasi Web.',
+                'Untuk Pool Board Gantt, Swap Unit, Laporan Pre/Post-Flight (/reports + filter Perlu Tinjauan GA & Fallback Close), Fatigue Guard (/drivers/schedule), Issue Triage, Work Order, dan Master Data gunakan Web.',
           ),
         ],
       ),
@@ -376,7 +377,7 @@ const List<MobileRoleGuide> kMobileRoleGuides = [
             step: 2,
             title: 'Konfigurasi Sistem di Web',
             detail:
-                'Kelola Scope RBAC 3.5D, Kiosk Device Token, HRIS/ERP/WA Connectors, Webhook, dan Audit Log di Web /settings/*.',
+                'Kelola Scope RBAC 3.5D, Kiosk Device Token, HRIS/ERP/WA Connectors, Object Storage Dinamis (MinIO/RustFS/GCS/S3), Webhook, dan Audit Log di Web /settings/*.',
           ),
         ],
       ),
@@ -451,15 +452,61 @@ const List<MobileStatusLegend> kMobileStatusLegends = [
     meaning: 'Slot dilepas otomatis karena melewati batas No-Show.',
     action: 'Buat pengajuan baru jika masih diperlukan.',
   ),
+  MobileStatusLegend(
+    status: 'GO',
+    group: 'MEL Post-Flight',
+    meaning: 'Kendaraan layak jalan penuh setelah perjalanan selesai.',
+    action: 'Unit siap langsung digunakan kembali (AVAILABLE).',
+  ),
+  MobileStatusLegend(
+    status: 'GO_WITH_DEFECT',
+    group: 'MEL Post-Flight',
+    meaning: 'Ada catatan teknis ringan/sedang saat penutupan tugas.',
+    action: 'Unit tetap AVAILABLE; tiket ops_issues dibuat otomatis untuk GA.',
+  ),
+  MobileStatusLegend(
+    status: 'NO_GO',
+    group: 'MEL Post-Flight',
+    meaning: 'Kendaraan tidak layak jalan / berbahaya dikendarai.',
+    action: 'Unit dikunci MAINTENANCE & tiket CRITICAL dibuat otomatis.',
+  ),
 ];
 
 const List<MobileFaqItem> kMobileFaqItems = [
   MobileFaqItem(
     id: 'mf-1',
-    category: 'GPS & Sinyal',
-    question: 'Bagaimana jika sinyal hilang di basement saat bertugas?',
+    category: 'Offline & Baterai',
+    question: 'Bagaimana jika sinyal hilang di basement atau HP sempat mati?',
     answer:
-        'Untuk GPS supir, aplikasi menyimpan otomatis hingga 300 titik koordinat di antrean offline dan mengirimnya saat sinyal pulih. Untuk unggah form serah terima, pastikan indikator koneksi aktif sebelum menutup layar.',
+        'Aplikasi memakai SQLite Offline Queue v2 & Auto-Draft Form. Semua isian checklist, pin kerusakan, foto lokal, dan titik GPS disimpan aman lalu disinkronkan 2-tahap (Idempotency-Key) saat sinyal pulih. Jika muncul status CONFLICT (409), tinjau pesan server di banner antrean offline.',
+  ),
+  MobileFaqItem(
+    id: 'mf-9',
+    category: 'Offline & Baterai',
+    question: 'Bagaimana jika HP supir mati total 0% baterai saat kembali ke pool?',
+    answer:
+        'Jam berangkat & telemetri baterai terakhir tetap tersimpan di server (lencana Low-Battery bila <= 10%). Admin GA atau Pos Security dapat menutup tugas melalui Tutup Darurat (Fallback Close) di Web /reports.',
+  ),
+  MobileFaqItem(
+    id: 'mf-10',
+    category: 'MEL & Inspeksi',
+    question: 'Mengapa 5 foto Pre/Post-Flight tidak bisa diambil dari galeri HP?',
+    answer:
+        'Demi keaslian bukti lapangan (Anti-Galeri), kamera dikunci ke kamera langsung dengan bingkai panduan 5 sudut & burn-in watermark permanen (plat nomor, sudut, waktu WIB, GPS).',
+  ),
+  MobileFaqItem(
+    id: 'mf-11',
+    category: 'MEL & Inspeksi',
+    question: 'Apa beda status MEL GO, GO_WITH_DEFECT, dan NO_GO?',
+    answer:
+        'GO = siap jalan kembali. GO_WITH_DEFECT = unit tetap AVAILABLE + tiket ops_issues otomatis. NO_GO = unit dikunci MAINTENANCE + tiket CRITICAL otomatis & muncul Garansi serta Booking Terdampak 48 Jam di Web /reports.',
+  ),
+  MobileFaqItem(
+    id: 'mf-12',
+    category: 'MEL & Inspeksi',
+    question: 'Apa yang harus dilakukan jika muncul Banner Open Defects / Verifikasi WO?',
+    answer:
+        'Saat Pre-Flight, centang Acknowledge pada Banner Open Defects bila unit punya temuan aktif. Jika ada perbaikan Work Order yang baru selesai, ketuk Konfirmasi OK setelah memeriksa fisik kendaraan.',
   ),
   MobileFaqItem(
     id: 'mf-2',

@@ -207,6 +207,24 @@ StatusVisual statusVisualFor(String status) {
         foreground: AppTokens.outOfService,
         background: AppTokens.outOfServiceSoft,
       );
+    case 'GO':
+      return const StatusVisual(
+        label: 'GO · Layak Jalan',
+        foreground: AppTokens.available,
+        background: AppTokens.availableSoft,
+      );
+    case 'GO_WITH_DEFECT':
+      return const StatusVisual(
+        label: 'GO + Defect',
+        foreground: AppTokens.dueSoon,
+        background: AppTokens.dueSoonSoft,
+      );
+    case 'NO_GO':
+      return const StatusVisual(
+        label: 'NO GO · Terkunci',
+        foreground: AppTokens.overdue,
+        background: AppTokens.overdueSoft,
+      );
     default:
       return StatusVisual(
         label: status,

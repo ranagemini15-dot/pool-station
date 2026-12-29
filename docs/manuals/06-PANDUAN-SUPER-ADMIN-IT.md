@@ -35,14 +35,21 @@ Halaman **`/settings/users`** memiliki 4 tab administrasi utama:
 
 ---
 
-## 2. Integration Hub (`/settings/integrations`)
+## 2. Integration Hub & Object Storage Dinamis (`/settings/integrations`)
 
-Seluruh konektor eksternal (**HRIS Bridge**, **ERP SYSPRO**, **WhatsApp Evolution / Gateway**, **GPS Tracker**) dikelola lewat UI tanpa mengubah `.env` secara manual:
+Seluruh konektor eksternal (**HRIS Bridge**, **ERP SYSPRO**, **WhatsApp Evolution / Gateway**, **GPS Tracker**) serta **Object Storage** dikelola lewat UI tanpa mengubah `.env` secara manual:
 
+### A. Tab `Konektor API`
 1. **Tambah / Edit Konektor:** Isi `base_url`, tipe autentikasi, dan kredensial (otomatis dienkripsi **AES-256-GCM** dan selalu tampil **`[REDACTED]`** pada log & respons API).
 2. **Test Connection:** Pastikan konektivitas API eksternal merespons normal sebelum mengaktifkan sinkronisasi.
 3. **Field Mapping JSON & Dry-Run Preview:** Sesuaikan pemetaan *JSON path* dan uji hasil transformasi tanpa menulis ke database operasional.
 4. **Manual Sync HRIS:** Jalankan sinkronisasi karyawan, hierarki approval, supir, dan jadwal kehadiran (atur rentang tanggal sesuai kebutuhan). Periksa ringkasan jumlah record sukses/dilewati/gagal.
+
+### B. Tab `Object Storage (MinIO / RustFS / GCS / S3)` — Hot-Swap Tanpa Restart
+- Pilih provider aktif langsung dari UI: **MinIO (Self-Hosted)**, **RustFS (Self-Hosted)**, **Google Cloud Storage**, **Amazon AWS S3**, **Cloudflare R2**, atau **Penyimpanan Lokal Server**.
+- Endpoint S3 API wajib memakai port API (mis. `:9000` atau URL HTTPS API), bukan port Web Console (`:9001/browser`).
+- Seluruh akses foto inspeksi & nota biaya menggunakan **HMAC Signed URL** (`/pool/report/image/...?exp=&sig=`); backend menolak tegas path lokal perangkat (`file://`, `content://`, `/data/user/`, `/storage/emulated/`) dengan HTTP `422 LOCAL_MEDIA_PATH_FORBIDDEN`.
+- Media otomatis disimpan dalam struktur folder terikat **kode perjalanan / booking**.
 
 > **Batas Integrasi ERP (SYSPRO):** Pool Station hanya mengirim perintah *Business Object* operasional via `sys_erp_outbox` (`PR_CREATE`, `ASSET_TRANSFER`, `ASSET_RETURN`, `ASSET_RETIRE`). Siklus `PR -> PO -> Receipt -> AP` dan GL tetap dijalankan di ERP SYSPRO.
 

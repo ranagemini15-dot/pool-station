@@ -125,7 +125,7 @@ export default function HelpCenterPage() {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-primary-foreground/15 px-2.5 py-0.5 text-[11px] font-semibold">
               <BookOpen className="h-3.5 w-3.5" />
-              SOP v2.7 & Manual Operasional
+              SOP v2.8 &amp; Manual Operasional
             </div>
             <h1 className="font-heading text-2xl font-bold tracking-tight">
               Pusat Bantuan & Panduan Pemakaian
@@ -157,7 +157,7 @@ export default function HelpCenterPage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari SOP, status, QR Gate Pass, GPS 10 menit, 409 Conflict..."
+            placeholder="Cari SOP, status MEL NO_GO, Fallback Close, Offline, QR Gate Pass, GPS..."
             className="h-10 rounded-lg border-transparent bg-card pl-9 text-sm text-foreground placeholder:text-muted-subtle"
           />
         </div>

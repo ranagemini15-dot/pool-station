@@ -147,6 +147,10 @@ export const STATUS_META: Record<string, StatusMeta> = {
   IN_PROGRESS: { label: "Dikerjakan", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
   WAITING_PARTS: { label: "Tunggu Part", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
 
+  GO: { label: "GO · Layak Jalan", tone: "available", ...TONE_CLASSES.available },
+  GO_WITH_DEFECT: { label: "GO + Defect", tone: "due-soon", ...TONE_CLASSES["due-soon"] },
+  NO_GO: { label: "NO GO · Terkunci", tone: "overdue", ...TONE_CLASSES.overdue },
+
   OWNED: { label: "OWNED", tone: "available", ...TONE_CLASSES.available },
   RENTED: { label: "RENTED", tone: "booked", ...TONE_CLASSES.booked },
 

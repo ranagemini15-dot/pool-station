@@ -180,40 +180,41 @@ export const ROLE_GUIDES: RoleGuide[] = [
       },
       {
         id: "driver-5stage",
-        title: "5 Tahap Perjalanan Pool (SOP v2.7)",
-        summary: "Alur lengkap sejak persiapan hingga pengembalian kunci di Pos Security.",
+        title: "5 Tahap Perjalanan Pool & Direksi (SOP v2.8)",
+        summary: "Alur Pre-Flight 2 Langkah, 5 foto berwatermark, Peta Kerusakan 2D, MEL Post-Flight & Offline Queue.",
         platform: "MOBILE",
         steps: [
           {
             step: 1,
-            title: "Persiapan (Pre-Check-Out)",
+            title: "Pre-Flight 2 Langkah + Auto-Draft SQLite",
             detail:
-              "Terbuka sesuai Grace Time (default 60 menit sebelum berangkat). Isi KM, BBM, E-Toll, checklist dinamis, dan wajib 4 foto kamera langsung.",
+              "Pada Hari-H, ketuk Mulai Tugas (timer durasi anti-pencil-whipping langsung berjalan). Bila ada temuan aktif, centang Acknowledge pada Banner Open Defects & verifikasi perbaikan WO bila tersedia. Lengkapi checklist dokumen/unit, 5 foto kamera terpandu (Anti-Galeri) dengan burn-in watermark, Peta Kerusakan Bodi 2D, dan Pernyataan Kelayakan Jalan.",
+            tip: "Seluruh isian & foto tersimpan otomatis di draft lokal SQLite agar tidak hilang bila HP sempat mati baterai.",
           },
           {
             step: 2,
-            title: "Pos Keluar",
+            title: "Pos Keluar (QR Gate Pass GP-BKG / GP-DRV)",
             detail:
-              "Tunjukkan QR Gate Pass atau Surat Jalan PDF ke Pos Security untuk menerima kunci, STNK, dan kartu E-Toll.",
+              "Tunjukkan QR Gate Pass yang terbit otomatis (dapat dibuka ulang dari kartu tugas berjalan) ke Pos Security untuk mencatat jam keluar pool & menerima kunci/STNK/E-Toll.",
           },
           {
             step: 3,
-            title: "Jalan (GPS Watchdog 10 Menit)",
+            title: "Jalan (GPS + Baterai & Offline Queue v2)",
             detail:
-              "GPS Foreground otomatis aktif saat CHECKED_OUT. Jangan mematikan lokasi; sinyal hilang offline tersimpan hingga 300 titik untuk backfill otomatis.",
-            tip: "GPS mati >= 10 menit tanpa backfill tercatat pada Log Kepatuhan 90 Hari (dapat diklarifikasi dari banner tab Tugas).",
+              "GPS Foreground, telemetri baterai/charging, dan timer persisten otomatis aktif saat CHECKED_OUT. Area blank spot ditangani SQLite Offline Queue dengan sync 2-tahap (Idempotency-Key).",
+            tip: "Jika HP mati total 0%, Admin GA / Security dapat menutup perjalanan melalui Tutup Darurat (Fallback Close) di /reports.",
           },
           {
             step: 4,
             title: "Pos Masuk",
             detail:
-              "Security memindai stiker QR permanen mobil (RETURNED_AT_GATE) sehingga GPS berhenti otomatis demi privasi.",
+              "Security memindai stiker QR permanen mobil (RETURNED_AT_GATE) sehingga timer perjalanan & GPS berhenti otomatis demi privasi.",
           },
           {
             step: 5,
-            title: "Selesai (Post-Check-In & Terima Kunci)",
+            title: "Post-Flight (5 Foto Akhir, 2D Pin & Status MEL)",
             detail:
-              "Isi KM akhir (>= KM awal), BBM, E-Toll, foto kondisi akhir, opsi Lapor Issue, lalu serahkan kunci ke Pos Security maksimal 30 menit.",
+              "Isi KM akhir (>= KM awal), BBM, E-Toll, 5 foto akhir berwatermark, Peta Kerusakan Bodi 2D, lalu pilih status MEL: GO, GO_WITH_DEFECT (auto-tiket MEDIUM/LOW), atau NO_GO (auto-tiket CRITICAL & kunci MAINTENANCE) + 6 quick chips teknis. Serahkan kunci < 30 menit.",
           },
         ],
       },
@@ -262,9 +263,9 @@ export const ROLE_GUIDES: RoleGuide[] = [
         steps: [
           {
             step: 1,
-            title: "Keluar + Serah Kunci (CHECKED_OUT)",
+            title: "Keluar + Serah Kunci (GP-BKG / GP-DRV)",
             detail:
-              "Verifikasi QR Gate Pass atau Surat Jalan harus berstatus SAH. Pastikan Pre-Check-Out selesai, serahkan kunci/STNK/E-Toll, lalu konfirmasi keluar.",
+              "Verifikasi QR Gate Pass (Pool GP-BKG-... maupun Direksi GP-DRV-...) harus berstatus SAH. Pastikan Pre-Flight selesai, serahkan kunci/STNK/E-Toll, lalu konfirmasi keluar.",
             tip: "Untuk EXTERNAL_DRIVER, wajib cocokkan KTP & SIM asli dengan data di tiket.",
           },
           {
@@ -277,7 +278,7 @@ export const ROLE_GUIDES: RoleGuide[] = [
             step: 3,
             title: "Konfirmasi Terima Kunci Fisik (< 30 Menit)",
             detail:
-              "Setelah pengemudi parkir dan Post-Check-In, cek fisik Kunci Utama, STNK, dan kartu E-Toll lalu konfirmasi terima agar status menjadi COMPLETED.",
+              "Setelah pengemudi parkir dan Post-Flight, cek fisik Kunci Utama, STNK, dan kartu E-Toll lalu konfirmasi terima agar status menjadi COMPLETED. Bila HP supir mati total 0%, gunakan Tutup Darurat (Fallback Close) di Web /reports.",
           },
         ],
       },
@@ -335,9 +336,9 @@ export const ROLE_GUIDES: RoleGuide[] = [
           },
           {
             step: 2,
-            title: "Validasi Kebutuhan & Jadwal",
+            title: "Validasi Kebutuhan, Jadwal & Skor Kepatuhan 90 Hari",
             detail:
-              "Periksa tujuan, tanggal/jam, penumpang, serta Cost Center pada kartu Kanban atau daftar List.",
+              "Periksa tujuan, tanggal/jam, penumpang, Cost Center, serta ringkasan Skor Kepatuhan 90 Hari (Sangat Baik / Baik / Perlu Pembinaan) pada header & kartu pengajuan di /approvals.",
           },
           {
             step: 3,
@@ -383,6 +384,7 @@ export const ROLE_GUIDES: RoleGuide[] = [
       { label: "Dashboard", href: "/dashboard", permission: "view:dashboard" },
       { label: "Pool Board", href: "/board", permission: "view:board" },
       { label: "Approvals & Dispatch", href: "/approvals", permission: "view:approvals" },
+      { label: "Laporan Pre/Post-Flight", href: "/reports", permission: "view:expenses" },
       { label: "Asset Register (EAM)", href: "/assets", permission: "view:assets" },
       { label: "Issue Triage", href: "/issues", permission: "view:issues" },
       { label: "Work Orders & PM", href: "/maintenance", permission: "view:maintenance" },
@@ -470,6 +472,35 @@ export const ROLE_GUIDES: RoleGuide[] = [
         ],
       },
       {
+        id: "ga-trip-reports",
+        title: "Laporan Perjalanan Pre/Post-Flight & MEL (v2.8)",
+        summary: "Audit exception-first, Peta Kerusakan 2D, Garansi Aktif, Swap 48 Jam & Fallback Close.",
+        platform: "WEB",
+        route: "/reports",
+        routeLabel: "Buka /reports",
+        permission: "view:expenses",
+        steps: [
+          {
+            step: 1,
+            title: "Filter 1-Klik Perlu Tinjauan GA & Status MEL",
+            detail:
+              "Aktifkan filter Perlu Tinjauan GA (exceptions_only) dan filter GO / GO_WITH_DEFECT / NO_GO untuk fokus pada trip beranomali (Low-Battery, Cek <20d, Anomali BBM, Fatigue, Fallback Close).",
+          },
+          {
+            step: 2,
+            title: "Tinjau Trip Dossier & Peta Kerusakan Bodi 2D",
+            detail:
+              "Klik baris untuk memeriksa Moving vs Standby Time, % Telemetry Coverage, komparasi 5 foto Pre vs Post, Peta Kerusakan 2D (pin abu-abu vs merah), Pernyataan Kelayakan, serta km/L & Rp/km.",
+          },
+          {
+            step: 3,
+            title: "Tindak Lanjut NO_GO, Garansi & Tutup Darurat",
+            detail:
+              "Pada tiket NO_GO, tinjau banner Garansi Aktif dan Booking Terdampak 48 Jam untuk langsung Swap Unit atau Buat Work Order. Gunakan Tutup Darurat (Fallback Close) bila HP supir mati total.",
+          },
+        ],
+      },
+      {
         id: "ga-master",
         title: "Pengelolaan Master Data & Kebijakan",
         summary: "Konfigurasi pool, jadwal supir, template inspeksi QR, dan referensi dinamis.",
@@ -541,8 +572,8 @@ export const ROLE_GUIDES: RoleGuide[] = [
       },
       {
         id: "it-integration",
-        title: "Integration Hub & Webhooks",
-        summary: "Kelola konektor HRIS Bridge, ERP SYSPRO, WA Gateway, serta delivery log webhook.",
+        title: "Integration Hub, Object Storage Dinamis & Webhooks",
+        summary: "Kelola konektor HRIS/ERP/WA/GPS, hot-swap MinIO/RustFS/GCS/S3, serta delivery log webhook.",
         platform: "WEB",
         route: "/settings/integrations",
         routeLabel: "Buka Integrations",
@@ -556,12 +587,18 @@ export const ROLE_GUIDES: RoleGuide[] = [
           },
           {
             step: 2,
+            title: "Object Storage Dinamis (Hot-Swap Tanpa Restart)",
+            detail:
+              "Pada tab Object Storage, atur provider aktif (MinIO, RustFS, GCS, AWS S3, Cloudflare R2, atau Local Disk). Media memakai Signed URL & server menolak path lokal HP (HTTP 422 LOCAL_MEDIA_PATH_FORBIDDEN).",
+          },
+          {
+            step: 3,
             title: "Manual Sync HRIS",
             detail:
               "Jalankan sinkronisasi karyawan, hierarki approval, supir, dan rentang tanggal kehadiran dari HRIS Bridge.",
           },
           {
-            step: 3,
+            step: 4,
             title: "Rotasi Secret & Replay Webhook",
             detail:
               "Di /settings/webhooks, gunakan Rotate Secret (grace window 24 jam) dan Replay pada item DELIVERY/FAILED/DEAD_LETTER.",
@@ -698,6 +735,24 @@ export const STATUS_LEGEND_ENTRIES: StatusLegendEntry[] = [
     meaning: "Konektor eksternal aktif dan lulus uji koneksi.",
     action: "Pantau jadwal sinkronisasi berkala dan log pengiriman.",
   },
+  {
+    status: "GO",
+    group: "Perawatan & Insiden",
+    meaning: "Hasil Post-Flight MEL: kendaraan layak jalan penuh.",
+    action: "Unit siap langsung kembali berstatus AVAILABLE.",
+  },
+  {
+    status: "GO_WITH_DEFECT",
+    group: "Perawatan & Insiden",
+    meaning: "Hasil Post-Flight MEL: ada catatan teknis ringan/sedang.",
+    action: "Unit tetap AVAILABLE; tiket ops_issues otomatis dibuat untuk ditinjau GA.",
+  },
+  {
+    status: "NO_GO",
+    group: "Perawatan & Insiden",
+    meaning: "Hasil Post-Flight MEL: kendaraan tidak layak jalan.",
+    action: "Unit dikunci MAINTENANCE, tiket CRITICAL dibuat, segera cek Garansi & Booking Terdampak 48 Jam.",
+  },
 ];
 
 export const FAQ_ITEMS: FaqItem[] = [
@@ -813,6 +868,38 @@ export const FAQ_ITEMS: FaqItem[] = [
       "Periksa log respons error pada /settings/webhooks atau tab ERP Outbox di /assets. Setelah sistem tujuan pulih, tekan tombol Replay untuk mengirim ulang.",
     roles: ["SUPER_ADMIN", "ADMIN_GA"],
   },
+  {
+    id: "faq-mel",
+    category: "Biaya & Inspeksi",
+    question: "Apa arti status MEL GO, GO_WITH_DEFECT, dan NO_GO pada Post-Flight?",
+    answer:
+      "GO berarti unit siap jalan kembali. GO_WITH_DEFECT menjaga unit AVAILABLE sambil membuat tiket ops_issues (MEDIUM/LOW). NO_GO membuat tiket CRITICAL, mengunci unit ke MAINTENANCE, dan memunculkan Garansi Aktif serta Booking Terdampak 48 Jam.",
+    roles: ["DRIVER", "SECURITY", "ADMIN_GA"],
+  },
+  {
+    id: "faq-fallback",
+    category: "Supir & GPS",
+    question: "Bagaimana jika HP supir mati total 0% baterai sebelum menutup tugas?",
+    answer:
+      "Isian & foto sebelumnya aman di offline_form_drafts SQLite. Setelah kembali di pool, Admin GA atau Security dapat menutup perjalanan melalui tombol Tutup Darurat (Fallback Close) di /reports dengan wajib mengisi alasan.",
+    roles: ["DRIVER", "SECURITY", "ADMIN_GA"],
+  },
+  {
+    id: "faq-anti-gallery",
+    category: "Biaya & Inspeksi",
+    question: "Mengapa 5 foto Pre/Post-Flight tidak bisa diunggah dari galeri HP?",
+    answer:
+      "Demi integritas bukti inspeksi (Anti-Galeri), kamera dikunci ke ImageSource.camera dengan bingkai panduan dan burn-in watermark permanen (plat nomor, sudut, waktu WIB, koordinat GPS).",
+    roles: ["DRIVER", "ADMIN_GA"],
+  },
+  {
+    id: "faq-storage",
+    category: "Admin & IT",
+    question: "Bagaimana cara memindahkan server penyimpanan foto (MinIO / RustFS / GCS / S3)?",
+    answer:
+      "Buka /settings/integrations -> tab Object Storage. Pilih provider baru, isi endpoint S3 API & bucket, simpan kredensial terenkripsi AES-256-GCM, lalu uji koneksi tanpa restart server.",
+    roles: ["SUPER_ADMIN"],
+  },
 ];
 
 export const GLOSSARY_ITEMS: GlossaryItem[] = [
@@ -875,6 +962,31 @@ export const GLOSSARY_ITEMS: GlossaryItem[] = [
     term: "UU PDP & PII_VIEWED",
     definition:
       "Perlindungan data pribadi KTP/SIM EXTERNAL_DRIVER dengan Digital Waiver, enkripsi, dan pencatatan audit setiap kali data asli dibuka.",
+  },
+  {
+    term: "MEL (GO / GO_WITH_DEFECT / NO_GO)",
+    definition:
+      "Status kelaikan kendaraan pasca-trip (Minimum Equipment List). NO_GO otomatis membuat tiket CRITICAL dan mengunci unit ke MAINTENANCE.",
+  },
+  {
+    term: "Anti-Pencil-Whipping",
+    definition:
+      "Timer durasi pengisian Pre-Flight & pernyataan kelayakan jalan. Pengisian kurang dari 20 detik ditandai Cek <20d di /reports.",
+  },
+  {
+    term: "Auto-Draft SQLite & Fallback Close",
+    definition:
+      "Auto-save form Pre/Post-Flight ke SQLite lokal (tahan HP mati) serta penutupan darurat oleh GA/Security bila HP supir mati total 0%.",
+  },
+  {
+    term: "Driver Fatigue Guard",
+    definition:
+      "Peringatan keselamatan bila akumulasi jam kerja supir 24 jam terakhir > 10 jam atau jeda istirahat < 8 jam.",
+  },
+  {
+    term: "Object Storage Dinamis & Signed URL",
+    definition:
+      "Hot-swap provider media (MinIO, RustFS, GCS, S3, R2, Local) tanpa restart dengan akses aman via HMAC Signed URL.",
   },
 ];
 
@@ -959,11 +1071,11 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/approvals": {
     pathPattern: "/approvals",
-    title: "Approvals, Delegasi & GA Dispatch",
+    title: "Approvals, Delegasi, Skor 90 Hari & GA Dispatch",
     summary:
-      "Antrean persetujuan Kanban/List untuk Atasan Langsung (Lapis 1) dan Admin GA (Dispatch & Final).",
+      "Antrean persetujuan Kanban/List, ringkasan Skor Kepatuhan 90 Hari, dan drawer Dispatch/Swap Unit.",
     steps: [
-      "Tinjau jadwal, tujuan, Cost Center, dan penanda EXTERNAL_DRIVER pada kartu.",
+      "Tinjau Skor Kepatuhan 90 Hari (rata-rata & lencana per kartu) bersama catatan GPS pemohon.",
       "Klik Setujui untuk melanjutkan, atau Tolak dengan wajib menulis alasan.",
       "Admin GA dapat membuka drawer Dispatch atau Swap Unit dari kartu terkait.",
     ],
@@ -985,20 +1097,20 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/drivers/schedule": {
     pathPattern: "/drivers/schedule",
-    title: "Kalender, Jadwal & Banding Supir",
+    title: "Kalender, Jadwal, Fatigue Guard & Banding Supir",
     summary:
-      "Timeline Supir, Kalender Bulanan interaktif, Agenda Tabel, antrean Banding Supir, dan Log Jadwal HRIS.",
+      "Timeline Supir, Kalender Bulanan, Agenda, Riwayat Pekerjaan, Banding Supir, dan indikator Fatigue Guard.",
     steps: [
-      "Pada Timeline Supir atau Kalender Bulanan, klik sel tanggal/jam aktif untuk menjadwalkan supir (tanggal lampau otomatis dikunci).",
-      "Drag blok/kartu jadwal untuk memindahkan tanggal/jam atau geser tepi kiri/kanan untuk ubah durasi (jadwal Terkunci tidak dapat digeser).",
-      "Buka tab Banding Supir (?tab=appeals) untuk menyetujui & mengalihkan supir pengganti atau menolak banding dengan alasan.",
-      "Gunakan drawer Tugaskan Supir Saja untuk penugasan Direksi tanpa unit pool.",
+      "Pantau badge Fatigue Guard (> 10 jam kerja/24j atau istirahat < 8 jam) pada kartu supir dan drawer detail.",
+      "Klik sel tanggal/jam aktif untuk menjadwalkan supir, drag untuk reschedule, atau geser tepi untuk ubah durasi.",
+      "Klik Laporan Pre/Post-Flight di drawer detail untuk membuka Trip Dossier Drawer lengkap.",
+      "Buka tab Banding Supir (?tab=appeals) untuk menyetujui & mengalihkan supir pengganti atau menolak dengan alasan.",
     ],
     tips: [
-      "Supir berstatus cuti/sakit/OFF di HRIS otomatis diblokir dari penugasan.",
+      "Supir berstatus cuti/sakit/OFF di HRIS otomatis diblokir; tanggal lampau otomatis dikunci.",
       "Badge Terjadwal · Terkunci muncul begitu supir menekan Konfirmasi Terima di aplikasi mobile.",
     ],
-    relevantStatuses: ["AVAILABLE", "BOOKED", "DUE_SOON"],
+    relevantStatuses: ["AVAILABLE", "BOOKED", "DUE_SOON", "OVERDUE"],
   },
   "/assets": {
     pathPattern: "/assets",
@@ -1192,14 +1304,14 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/settings/integrations": {
     pathPattern: "/settings/integrations",
-    title: "Integration Hub",
-    summary: "Pengaturan konektor HRIS, ERP SYSPRO, WhatsApp Gateway, dan GPS Tracker terenkripsi.",
+    title: "Integration Hub & Object Storage Dinamis",
+    summary: "Konektor HRIS/ERP/WA/GPS terenkripsi serta hot-swap Object Storage (MinIO, RustFS, GCS, S3, R2, Local) tanpa restart.",
     steps: [
-      "Tambahkan/ubah kredensial konektor (disimpan terenkripsi AES-256-GCM).",
-      "Jalankan Test Connection dan Dry-Run Field Mapping sebelum mengaktifkan.",
-      "Gunakan Manual Sync HRIS dengan rentang tanggal kehadiran bila diperlukan.",
+      "Tambahkan/ubah kredensial konektor API (dienkripsi AES-256-GCM & tampil [REDACTED]).",
+      "Gunakan tab Object Storage untuk mengganti provider penyimpanan media & menguji endpoint S3 API.",
+      "Jalankan Test Connection, Dry-Run Field Mapping, dan Manual Sync HRIS bila diperlukan.",
     ],
-    tips: ["Kredensial rahasia selalu tampil [REDACTED] pada API dan Audit Log."],
+    tips: ["Gunakan port S3 API (:9000 / URL API), bukan Web Console (:9001/browser)."],
     relevantStatuses: ["CONNECTED", "FAILED"],
   },
   "/settings/webhooks": {
@@ -1286,15 +1398,15 @@ const CONTEXTUAL_HELP_MAP: Record<string, ContextualPageHelp> = {
   },
   "/reports": {
     pathPattern: "/reports",
-    title: "Laporan & Analitik Eksekutif",
-    summary: "Rekap True TCO per KM, rekomendasi Carpool, Skor Kepatuhan Supir 90 hari, dan Anomali BBM.",
+    title: "Laporan Pre/Post-Flight (MEL) & Analitik Eksekutif",
+    summary: "Dossier perjalanan dengan filter Perlu Tinjauan GA, Peta Kerusakan Bodi 2D, Garansi Aktif, Fallback Close, TCO, Carpool & Skor Supir.",
     steps: [
-      "Pilih periode 3, 6, atau 12 bulan untuk menghitung True TCO.",
-      "Gunakan tab Carpool dan Skor Supir untuk efisiensi rute serta pembinaan keselamatan.",
-      "Unduh CSV atau tekan Cetak untuk laporan manajemen.",
+      "Gunakan tombol 1-klik Perlu Tinjauan GA (exceptions_only) dan filter status MEL (GO / GO_WITH_DEFECT / NO_GO).",
+      "Klik baris trip untuk membuka TripFlightDossierDrawer (Moving vs Standby, % Coverage, Peta Kerusakan 2D, komparasi 5 foto, km/L & Rp/km).",
+      "Pada tiket NO_GO, tinjau Garansi Aktif & Booking Terdampak 48 Jam untuk Swap Unit atau Buat WO; gunakan Tutup Darurat bila HP supir mati total.",
     ],
-    tips: ["Skor supir dihitung dari trip selesai, pelanggaran GPS 10 menit, kunci overdue, insiden, dan tilang."],
-    relevantStatuses: ["AVAILABLE", "DUE_SOON", "OVERDUE", "CRITICAL"],
+    tips: ["Lencana Cek <20d menandai indikasi pencil-whipping; Low-Battery menandai putus sinyal saat baterai <= 10%."],
+    relevantStatuses: ["GO", "GO_WITH_DEFECT", "NO_GO", "OVERDUE"],
   },
   "/settings/automations": {
     pathPattern: "/settings/automations",

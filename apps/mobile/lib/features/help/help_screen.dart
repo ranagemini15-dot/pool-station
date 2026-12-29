@@ -77,7 +77,7 @@ class _HelpScreenState extends ConsumerState<HelpScreen> {
               ),
             ),
             Text(
-              'SOP v2.7 · Arti Status · FAQ Lapangan',
+              'SOP v2.8 · MEL · Offline · FAQ Lapangan',
               style: TextStyle(
                 fontSize: 11,
                 color: AppTokens.surface,
@@ -102,7 +102,7 @@ class _HelpScreenState extends ConsumerState<HelpScreen> {
               onChanged: (v) => setState(() => _query = v),
               style: const TextStyle(fontSize: 13, color: AppTokens.textPrimary),
               decoration: InputDecoration(
-                hintText: 'Cari panduan, status, GPS, QR...',
+                hintText: 'Cari panduan, MEL, offline, QR, GPS...',
                 hintStyle: const TextStyle(
                   fontSize: 13,
                   color: AppTokens.textMuted,
@@ -429,7 +429,7 @@ class _HelpScreenState extends ConsumerState<HelpScreen> {
       const Padding(
         padding: EdgeInsets.only(bottom: AppTokens.s3),
         child: Text(
-          'Warna status seragam di Web & Mobile sesuai DESIGN.md v2.7.',
+          'Warna status seragam di Web & Mobile sesuai DESIGN.md v2.7 & SOP v2.8.',
           style: TextStyle(fontSize: 12, color: AppTokens.textSecondary),
         ),
       ),

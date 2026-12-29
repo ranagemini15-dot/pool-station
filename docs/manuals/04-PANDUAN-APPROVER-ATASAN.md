@@ -22,13 +22,16 @@ Pool Station menerapkan **routing berbasis risiko (SOP v2.7)**:
 ## 2. Memproses Antrean Approval di Web (`/approvals`)
 
 1. Buka menu **Motor Pool & Penugasan → Approvals** (`/approvals`).
-2. Gunakan tombol sakelar tampilan **Kanban** atau **List** sesuai kenyamanan.
-3. Pada setiap kartu tiket berstatus `PENDING_APPROVAL`, periksa:
+2. Periksa panel **Ringkasan Jalur Persetujuan & Audit Kepatuhan GPS**:
+   - Jumlah pengajuan *Jalur Cepat* vs *2 Lapis* dan pemohon dengan catatan GPS 90 hari.
+   - **Skor Kepatuhan 90 Hari** (rata-rata & jumlah *perlu pembinaan*), beserta lencana **`Skor X/100`** (`Sangat Baik` hijau, `Baik` kuning, `Perlu Pembinaan` merah) pada masing-masing kartu pengajuan.
+3. Gunakan tombol sakelar tampilan **Kanban** atau **List** sesuai kenyamanan.
+4. Pada setiap kartu tiket berstatus `PENDING_APPROVAL`, periksa:
    - Tanggal & jam berangkat/kembali serta durasi.
    - Nama peminjam, divisi, tujuan perjalanan, dan *Cost Center*.
    - Mode pengemudi (`SELF`, `INTERNAL_DRIVER`, atau peringatan `EXTERNAL_DRIVER`).
    - Status riwayat/alasan perjalanan.
-4. Klik salah satu tombol aksi:
+5. Klik salah satu tombol aksi:
    - **`Setujui` (Deep Teal):** Tiket diteruskan ke **Admin GA** untuk penetapan akhir/dispatch unit & supir.
    - **`Tolak` (Outline Coral):** Dialog konfirmasi terbuka — **tuliskan alasan penolakan yang jelas** agar peminjam memahami tindakan perbaikan yang diperlukan.
 

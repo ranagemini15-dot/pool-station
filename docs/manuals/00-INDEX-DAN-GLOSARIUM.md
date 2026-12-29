@@ -1,6 +1,6 @@
 # Pusat Dokumentasi & Glosarium Pool Station
 
-**Versi Manual:** v2.7 (Selaras dengan Menu Aktual Web `apps/web`, Mobile `apps/mobile`, `docs/DESIGN.md` v2.7 & `docs/SOP_FINAL_v2.7.md`)
+**Versi Manual:** v2.8 (Selaras dengan Menu Aktual Web `apps/web`, Mobile `apps/mobile`, `docs/DESIGN.md` v2.7, `docs/SOP_FINAL_v2.7.md` & **[RELEASE_NOTES_v2.8.md](../RELEASE_NOTES_v2.8.md)**)
 
 Selamat datang di panduan operasional resmi **Pool Station** — sistem manajemen peminjaman kendaraan (*Motor Pool*), penjadwalan supir, serah terima QR, perawatan armada, dan aset operasional (*Operational EAM*).
 
@@ -31,11 +31,11 @@ Sidebar memiliki 2 mode (**Ciut 72px** dan **Terbuka 252px**) dengan 7 grup navi
 
 1. **Command Center:** `/dashboard` (Dashboard), `/board` (Pool Board + `/board?kiosk=true`), `/map` (Live Fleet Map)
 2. **Motor Pool & Penugasan:** `/bookings` (Bookings), `/approvals` (Approvals), `/handover` (Serah Terima QR), `/drivers/schedule` (Jadwal Supir)
-3. **Armada & Aset:** `/assets` (Asset Register EAM & Opname QR), `/fleet` (Armada & Dokumen), `/vendors` (Vendor & Bengkel)
-4. **Perawatan & Insiden:** `/issues` (Issue Triage), `/maintenance` (Work Orders & PM), `/incidents` (Insiden & E-TLE)
-5. **BBM, Biaya & Analitik:** `/fuel` (BBM & E-Toll), `/expenses` (Biaya & TCO)
+3. **Armada & Aset:** `/assets` (Asset Register EAM & Opname QR), `/fleet` (Armada & Dokumen), `/tires` (Ban, Garansi & Lifecycle), `/vendors` (Vendor & Bengkel)
+4. **Perawatan & Insiden:** `/issues` (Issue Triage), `/maintenance` (Work Orders & PM), `/parts` (Suku Cadang & PO ERP), `/incidents` (Insiden & E-TLE)
+5. **BBM, Biaya & Analitik:** `/fuel` (BBM & E-Toll), `/expenses` (Biaya & TCO), `/smart-uploads` (AI OCR), `/reports` (Laporan Pre/Post-Flight & Analitik Eksekutif)
 6. **Master Data:** `/master/pools`, `/master/employees`, `/master/policies`, `/master/inspection-templates`, `/master/references`
-7. **Sistem & Integrasi:** `/settings/users`, `/settings/integrations`, `/settings/webhooks`, `/settings/custom-fields`, `/audit`
+7. **Sistem & Integrasi:** `/settings/users`, `/settings/automations` (Workflow Automations), `/settings/integrations` (Konektor API & Object Storage Dinamis), `/settings/webhooks`, `/settings/custom-fields`, `/audit`
 
 *Halaman tambahan & publik:* `/book` (Portal booking mandiri tanpa sidebar admin), `/m/pre-checkout/[token]` & `/m/post-checkin/[token]` (magic link pengalihan ke `/book`), `/master/fleet` (diakses dari `/fleet`), `/settings/rbac` (diakses dari `/settings/users`), `/bookings/[id]/print` (halaman cetak PDF), dan **`/help`** (Pusat Bantuan untuk semua role login).
 
@@ -83,6 +83,9 @@ Tab ditampilkan otomatis mengikuti role dan izin efektif dari server (`/auth/me`
 | **Oranye (Maintenance)** | `#F97316` | `MAINTENANCE`, `OPEN`, `AUTO_RELEASED`, `HIGH`, `BREAKDOWN` | Unit diblokir bengkel / Issue prioritas tinggi / tiket rilis otomatis. |
 | **Merah (Overdue / Alert)** | `#DC2626` | `OVERDUE`, `CRITICAL`, `REJECTED`, `EXIT_ZONE`, `AFTER_HOURS`, `FAILED`, `UNPAID` | Kondisi kritis: terlambat kembali, pelanggaran geofence, gagal kirim, atau ditolak. |
 | **Abu Slate (Out of Service)** | `#64748B` | `OUT_OF_SERVICE`, `DRAFT`, `CANCELLED`, `CLOSED`, `OFF`, `RESIGNED` | Nonaktif sementara/permanen, dibatalkan, atau kontrak sewa berakhir. |
+| **MEL `GO` (Hijau)** | `#16A34A` | `GO` | Hasil Post-Flight: unit layak jalan penuh & siap dipakai kembali (`AVAILABLE`). |
+| **MEL `GO_WITH_DEFECT` (Amber)** | `#F59E0B` | `GO_WITH_DEFECT` | Unit tetap `AVAILABLE` namun otomatis menerbitkan tiket `ops_issues` (`MEDIUM`/`LOW`). |
+| **MEL `NO_GO` (Merah)** | `#DC2626` | `NO_GO` | Unit **dikunci `MAINTENANCE`**, auto-tiket `CRITICAL`, tampil Garansi & Booking Terdampak 48 Jam. |
 
 ---
 
@@ -94,14 +97,17 @@ Pengajuan (/book atau Mobile)
         ├─ Jalur Cepat (1 Lapis): Langsung ke GA
         └─ Jalur Ketat (2 Lapis): Atasan Langsung → GA
   └─> APPROVED (QR Gate Pass disiapkan)
-  └─> Pre-Check-Out oleh Pengemudi Aktual (Odometer, BBM, E-Toll, Checklist, Foto)
-  └─> Pos Security Keluar (Verifikasi QR + Serah Kunci/STNK/E-Toll)
-        └─> CHECKED_OUT (GPS Supir aktif untuk INTERNAL_DRIVER)
+  └─> Pre-Flight oleh Pengemudi (Open Defects Ack, Verifikasi WO, Checklist,
+        5 Foto Kamera Terpandu + Watermark, Peta Kerusakan 2D, Pernyataan Kelayakan)
+  └─> Pos Security Keluar (Verifikasi QR GP-BKG / GP-DRV + Serah Kunci/STNK/E-Toll)
+        └─> CHECKED_OUT (GPS + Baterai/Mock Awareness aktif; SQLite Offline Queue siap)
   └─> Pos Security Masuk (Scan Stiker QR Kaca Mobil 3 detik)
         └─> RETURNED_AT_GATE (GPS Supir berhenti otomatis)
-  └─> Post-Check-In oleh Pengemudi (KM akhir, BBM, E-Toll, Foto akhir, Lapor Issue)
+  └─> Post-Flight oleh Pengemudi (KM akhir, BBM, E-Toll, 5 Foto Berwatermark,
+        Peta Kerusakan 2D, Status MEL: GO / GO_WITH_DEFECT / NO_GO + Quick Chips)
+        *Bila HP mati total 0%: Admin GA / Security menjalankan Fallback Close di /reports*
   └─> Pos Security Terima Kunci (Batas 30 menit)
-        └─> COMPLETED (Unit kembali AVAILABLE)
+        └─> COMPLETED (Unit AVAILABLE, atau MAINTENANCE bila NO_GO)
 ```
 
 ---
@@ -109,6 +115,15 @@ Pengajuan (/book atau Mobile)
 ## 7. Glosarium Istilah
 
 - **Anti-Bentrok 3 Arah:** Validasi otomatis sistem agar tidak terjadi tumpang tindih jadwal pada (1) unit kendaraan + *buffer time*, (2) jadwal servis/*Work Order*, dan (3) *shift*/cuti supir HRIS.
+- **Anti-Pencil-Whipping:** Pengukuran durasi pengisian Pre-Flight (`preflight_duration_sec`) beserta pernyataan kelayakan jalan. Pengisian kurang dari **20 detik** otomatis ditandai `Cek <20d` di `/reports`.
+- **Auto-Draft SQLite & Offline Queue:** Penyimpanan lokal otomatis (`pool_station_offline.db` v2) di Mobile yang mengamankan isian wizard, foto lokal, serta antrean sinkronisasi 2-tahap (`Idempotency-Key`) saat *blank spot* sinyal atau HP mendadak mati baterai.
+- **Battery Resilience & Fallback Close:** Pemantauan level baterai & status charging pada telemetri perjalanan (flag *Low-Battery* bila sinyal putus di `<= 10%`), ditambah mekanisme **Tutup Darurat (`Fallback Close`)** oleh Admin GA / Security jika HP supir mati total 0%.
+- **Driver Fatigue Guard:** Indikator keselamatan yang menandai supir bila akumulasi jam tugas 24 jam terakhir **`> 10` jam** atau jeda istirahat **`< 8` jam**.
+- **Guided Camera (Anti-Galeri) & Watermark:** Kamera inspeksi khusus Pre/Post-Flight yang dikunci ke `ImageSource.camera` dengan bingkai panduan 5 sudut dan *burn-in watermark* (plat nomor, sudut, waktu WIB, koordinat GPS).
+- **MEL (*Minimum Equipment List*):** Penetapan kelaikan pasca-perjalanan (`GO`, `GO_WITH_DEFECT`, `NO_GO`) yang otomatis membuat tiket `ops_issues` dan mengunci unit ke `MAINTENANCE` bila `NO_GO`.
+- **Object Storage Dinamis & Signed Media URL:** Pengaturan penyimpanan media *hot-swap* tanpa restart di `/settings/integrations` (MinIO, RustFS, GCS, AWS S3, Cloudflare R2, Local Disk) dengan akses berbatas waktu melalui HMAC Signed URL.
+- **Odometer & Fuel Anomaly Guard:** Deteksi otomatis odometer mundur (`ODOMETER_ROLLBACK`), konsumsi BBM tidak wajar (`UNREALISTIC_CONSUMPTION`), serta bon di luar jam trip aktif (`RECEIPT_OUTSIDE_TRIP_WINDOW`).
+- **Peta Kerusakan Bodi 2D:** Siluet kendaraan interaktif (`CarDamagePinPad` di Mobile & `CarDamageMapSvg` di Web) yang menampilkan pin lama abu-abu dan pin temuan baru merah.
 - **Break-Glass / Override Darurat:** Hak khusus `ADMIN_GA` / `SUPER_ADMIN` untuk menerbitkan booking darurat atau mengganti unit dengan wajib mengisi alasan yang tercatat permanen di Audit Log.
 - **Buffer Time:** Jeda waktu pengaman sebelum/sesudah peminjaman (diatur di `/master/policies`, tampil sebagai area arsir diagonal di `/board`).
 - **EAM (Enterprise Asset Management):** Pencatatan aset operasional perusahaan (`ast_assets`) termasuk kendaraan, mesin, IT device, dan perlengkapan serta Stock Opname QR.
