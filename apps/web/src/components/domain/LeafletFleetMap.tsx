@@ -18,18 +18,29 @@ export interface LeafletFleetMapProps {
   onPickCoordinate?: (lat: number, lng: number) => void;
 }
 
-type TileMode = "light" | "osm";
+type TileMode = "osm" | "clean" | "satellite";
 
-const TILE_URLS: Record<TileMode, { url: string; attr: string; label: string }> = {
-  light: {
-    url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    attr: "&copy; OpenStreetMap contributors &copy; CARTO",
-    label: "Clean Light",
-  },
+const TILE_URLS: Record<
+  TileMode,
+  { url: string; attr: string; label: string; maxZoom: number }
+> = {
   osm: {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attr: "&copy; OpenStreetMap contributors",
-    label: "OSM Standard",
+    label: "OSM",
+    maxZoom: 19,
+  },
+  clean: {
+    url: "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
+    attr: "&copy; OpenStreetMap contributors, Tiles style by Humanitarian OpenStreetMap Team",
+    label: "Bersih",
+    maxZoom: 19,
+  },
+  satellite: {
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    attr: "Tiles &copy; Esri",
+    label: "Satelit",
+    maxZoom: 18,
   },
 };
 
@@ -90,7 +101,7 @@ export function LeafletFleetMap({
   const overlayRef = React.useRef<L.LayerGroup | null>(null);
   const pickCbRef = React.useRef(onPickCoordinate);
   const pickModeRef = React.useRef(pickMode);
-  const [tileMode, setTileMode] = React.useState<TileMode>("light");
+  const [tileMode, setTileMode] = React.useState<TileMode>("osm");
 
   React.useEffect(() => {
     pickCbRef.current = onPickCoordinate;
@@ -108,9 +119,9 @@ export function LeafletFleetMap({
       zoom: 12,
       zoomControl: true,
     });
-    const layer = L.tileLayer(TILE_URLS.light.url, {
-      attribution: TILE_URLS.light.attr,
-      maxZoom: 19,
+    const layer = L.tileLayer(TILE_URLS.osm.url, {
+      attribution: TILE_URLS.osm.attr,
+      maxZoom: TILE_URLS.osm.maxZoom,
     }).addTo(map);
     const group = L.layerGroup().addTo(map);
 
@@ -145,7 +156,7 @@ export function LeafletFleetMap({
     const cfg = TILE_URLS[tileMode];
     tileRef.current = L.tileLayer(cfg.url, {
       attribution: cfg.attr,
-      maxZoom: 19,
+      maxZoom: cfg.maxZoom,
     }).addTo(map);
     tileRef.current.bringToBack();
   }, [tileMode]);
@@ -333,15 +344,32 @@ export function LeafletFleetMap({
               Klik peta untuk pilih koordinat
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setTileMode((m) => (m === "light" ? "osm" : "light"))}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
-            title="Ganti gaya peta OpenStreetMap"
+          <div
+            className="inline-flex items-center rounded-md border border-border bg-card p-0.5"
+            role="group"
+            aria-label="Pilih gaya peta"
           >
-            <Layers className="h-3.5 w-3.5 text-primary" />
-            {TILE_URLS[tileMode].label}
-          </button>
+            <Layers className="mx-1.5 h-3.5 w-3.5 text-primary" />
+            {(["osm", "clean", "satellite"] as const).map((mode) => {
+              const active = tileMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setTileMode(mode)}
+                  aria-pressed={active}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-[11px] font-semibold transition-colors",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  )}
+                >
+                  {TILE_URLS[mode].label}
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             onClick={fitAllPoints}
