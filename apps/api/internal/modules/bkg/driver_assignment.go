@@ -1068,12 +1068,13 @@ func (s *Service) UpdateDriverAssignmentStatus(ctx context.Context, id uuid.UUID
 	}
 	if updated != nil {
 		s.emitEvent(meta.TenantID, "driver_assignment.status_updated", map[string]any{
-			"assignment_id":   updated.ID,
-			"assignment_code": updated.AssignmentCode,
-			"driver_id":       updated.DriverID,
-			"driver_user_id":  updated.DriverUserID,
-			"requester_id":    updated.RequesterID,
-			"status":          updated.Status,
+			"assignment_id":           updated.ID,
+			"assignment_code":         updated.AssignmentCode,
+			"driver_id":               updated.DriverID,
+			"driver_user_id":          updated.DriverUserID,
+			"requester_id":            updated.RequesterID,
+			"status":                  updated.Status,
+			"driver_clearance_status": strings.ToUpper(strings.TrimSpace(req.DriverClearanceStatus)),
 		})
 	}
 	return updated, nil

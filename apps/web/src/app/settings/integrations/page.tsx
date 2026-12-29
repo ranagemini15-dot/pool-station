@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
+  Bell,
   CheckCircle2,
   HardDrive,
   Pencil,
@@ -36,6 +37,7 @@ import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { ObjectStorageSettingsPanel } from "@/components/domain/ObjectStorageSettingsPanel";
+import { PushNotificationSettingsPanel } from "@/components/domain/PushNotificationSettingsPanel";
 import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 
 const HEADER_NAME_REGEX = /^[A-Za-z0-9-]+$/;
@@ -100,8 +102,13 @@ function IntegrationsContent() {
   const { can } = useRole();
   const searchParams = useSearchParams();
   const canManage = can("action:manage_integrations");
-  const [pageTab, setPageTab] = React.useState<"connectors" | "storage">(
-    searchParams.get("tab") === "storage" ? "storage" : "connectors"
+  const initialTabParam = searchParams.get("tab");
+  const [pageTab, setPageTab] = React.useState<"connectors" | "storage" | "push">(
+    initialTabParam === "storage"
+      ? "storage"
+      : initialTabParam === "push"
+        ? "push"
+        : "connectors"
   );
 
   const [connectors, setConnectors] = React.useState<IntegrationConnector[]>([]);
@@ -587,10 +594,24 @@ function IntegrationsContent() {
           <HardDrive className="h-3.5 w-3.5" />
           Object Storage (MinIO / RustFS / GCS / S3)
         </button>
+        <button
+          type="button"
+          onClick={() => setPageTab("push")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+            pageTab === "push"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Bell className="h-3.5 w-3.5" />
+          Push Notification (FCM)
+        </button>
       </div>
 
       {pageTab === "storage" ? (
         <ObjectStorageSettingsPanel canManage={canManage} />
+      ) : pageTab === "push" ? (
+        <PushNotificationSettingsPanel canManage={canManage} />
       ) : (
         <>
       {connectors.length > 0 && (

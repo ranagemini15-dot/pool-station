@@ -17,6 +17,7 @@ import '../../features/opname/opname_screen.dart';
 import '../network/api_error.dart';
 import '../network/pool_station_api.dart';
 import '../services/driver_gps_tracker_service.dart';
+import '../services/push_notification_service.dart';
 import '../state/session_provider.dart';
 import '../theme/app_tokens.dart';
 import '../../shared/widgets/offline_sync_banner.dart';
@@ -598,6 +599,9 @@ class _RoleShellScaffoldState extends ConsumerState<RoleShellScaffold> {
       await ref
           .read(driverGpsTrackerProvider.notifier)
           .stopTracking(reason: 'Logout — GPS berhenti');
+    } catch (_) {}
+    try {
+      await ref.read(pushNotificationProvider.notifier).unregisterOnLogout();
     } catch (_) {}
     await ref.read(poolStationApiProvider).logout();
     await ref.read(sessionProvider.notifier).logout();

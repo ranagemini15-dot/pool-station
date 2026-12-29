@@ -32,6 +32,7 @@ import (
 	"pool-station/api/internal/modules/rbac"
 	"pool-station/api/internal/modules/sopflow"
 	"pool-station/api/internal/modules/sys"
+	"pool-station/api/internal/modules/syspush"
 	"pool-station/api/internal/modules/sysstorage"
 	"pool-station/api/internal/pkg"
 	"pool-station/api/internal/pkg/storage"
@@ -41,17 +42,44 @@ type compositeEventBus struct {
 	webhooks  *integration.Dispatcher
 	workflows *fleetio.Service
 	realtime  *pkg.RealtimeHub
+	push      *syspush.Service
 }
 
 func (b *compositeEventBus) DispatchEvent(ctx context.Context, tenantID uuid.UUID, eventName string, payload map[string]any) {
 	if b.realtime != nil {
 		b.realtime.Publish(tenantID, eventName, payload)
 	}
+	if b.push != nil {
+		b.push.HandleEvent(ctx, tenantID, eventName, payload)
+	}
 	if b.webhooks != nil {
 		b.webhooks.DispatchEvent(ctx, tenantID, eventName, payload)
 	}
 	if b.workflows != nil {
 		b.workflows.EvaluateWorkflowsForEvent(ctx, tenantID, eventName, payload)
+	}
+}
+
+type compositeAlertNotifier struct {
+	comm *comm.Handler
+	push *syspush.Service
+}
+
+func (n *compositeAlertNotifier) NotifyGPSWatchdogAlert(ctx context.Context, tenantID uuid.UUID, bookingCode, subjectPhone, subjectName, plateNumber string, silenceMins int) {
+	if n.comm != nil {
+		n.comm.NotifyGPSWatchdogAlert(ctx, tenantID, bookingCode, subjectPhone, subjectName, plateNumber, silenceMins)
+	}
+	if n.push != nil {
+		n.push.NotifyGPSWatchdogAlert(ctx, tenantID, bookingCode, subjectPhone, subjectName, plateNumber, silenceMins)
+	}
+}
+
+func (n *compositeAlertNotifier) NotifyKeyOverdueAlert(ctx context.Context, tenantID uuid.UUID, bookingCode, subjectPhone, subjectName, plateNumber string, overdueMins int) {
+	if n.comm != nil {
+		n.comm.NotifyKeyOverdueAlert(ctx, tenantID, bookingCode, subjectPhone, subjectName, plateNumber, overdueMins)
+	}
+	if n.push != nil {
+		n.push.NotifyKeyOverdueAlert(ctx, tenantID, bookingCode, subjectPhone, subjectName, plateNumber, overdueMins)
 	}
 }
 
@@ -140,12 +168,17 @@ func main() {
 	sopHandler.SetMediaAuth(cfg.JWTSecret, mediaSignKey)
 
 	realtimeHub := pkg.NewRealtimeHub()
+	pushService := syspush.NewService(pool, encKeyBytes)
+	pushHandler := syspush.NewHandler(pushService)
 	fleetioService.SetEventDispatcher(webhookDispatcher)
-	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService, realtime: realtimeHub}
+	eventBus := &compositeEventBus{webhooks: webhookDispatcher, workflows: fleetioService, realtime: realtimeHub, push: pushService}
 
 	commHandler := comm.NewHandler(pool, encKeyBytes)
-	sopHandler.SetNotifier(commHandler)
-	sopHandler.SetEventPublisher(realtimeHub.Publish)
+	sopHandler.SetNotifier(&compositeAlertNotifier{comm: commHandler, push: pushService})
+	sopHandler.SetEventPublisher(func(tenantID uuid.UUID, eventName string, payload map[string]any) {
+		realtimeHub.Publish(tenantID, eventName, payload)
+		pushService.HandleEvent(context.Background(), tenantID, eventName, payload)
+	})
 	bkgService.SetEventDispatcher(eventBus)
 	opsService.SetEventDispatcher(eventBus)
 
@@ -276,6 +309,7 @@ func main() {
 			protected.Get("/pools", sysHandler.ListPools)
 			protected.With(appmw.RequirePermission("master:manage")).Post("/pools", sysHandler.CreatePool)
 			protected.With(appmw.RequirePermission("master:manage")).Patch("/pools/{id}", sysHandler.UpdatePool)
+			pushHandler.RegisterProtectedRoutes(protected)
 
 			// 2. rbac: Permissions Catalog, Custom Roles, 3.5D Scopes, Delegations, Sessions & Kiosk Tokens
 			protected.With(appmw.RequireAnyPermission("rbac:manage", "users:view")).Get("/permissions", rbacHandler.ListPermissions)

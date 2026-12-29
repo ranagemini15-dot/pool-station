@@ -2476,6 +2476,64 @@ paths:
         "200":
           description: Ringkasan kelelahan supir berhasil dimuat
 
+  /push/devices/register:
+    post:
+      tags: [Push Notifications]
+      summary: Daftarkan / perbarui token perangkat FCM pengguna
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Perangkat terdaftar
+
+  /push/devices/unregister:
+    post:
+      tags: [Push Notifications]
+      summary: Nonaktifkan token perangkat FCM saat logout
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Perangkat dinonaktifkan
+
+  /push/devices/me:
+    get:
+      tags: [Push Notifications]
+      summary: Daftar perangkat FCM aktif milik pengguna login
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Daftar perangkat aktif
+
+  /settings/push:
+    get:
+      tags: [Push Notifications]
+      summary: Ambil konfigurasi FCM HTTP v1 tenant (secret selalu terenkripsi/tidak ditampilkan) & 25 log terakhir
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Konfigurasi push notification dimuat
+    put:
+      tags: [Push Notifications]
+      summary: Simpan Firebase Service Account JSON (dienkripsi AES-256-GCM) & status aktif FCM
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Konfigurasi push notification diperbarui
+
+  /settings/push/test:
+    post:
+      tags: [Push Notifications]
+      summary: Uji kredensial Google OAuth2 Service Account & opsional kirim test push ke perangkat sendiri
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: Hasil pengujian koneksi FCM
+
 # =============================================================================
 # COMPONENTS
 # =============================================================================

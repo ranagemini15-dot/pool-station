@@ -1987,3 +1987,40 @@ export async function testStorageSettings(
   );
   return res.data;
 }
+
+export async function getPushSettings(): Promise<
+  import("./types").PushSettingsView
+> {
+  const res = await apiFetch<import("./types").PushSettingsView>(
+    "/settings/push"
+  );
+  return res.data;
+}
+
+export async function updatePushSettings(
+  payload: import("./types").UpdatePushSettingsPayload
+): Promise<import("./types").PushSettingsView> {
+  const res = await apiFetch<import("./types").PushSettingsView>(
+    "/settings/push",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function testPushSettings(payload?: {
+  send_test_push?: boolean;
+  title?: string;
+  body?: string;
+}): Promise<import("./types").TestPushResult> {
+  const res = await apiFetch<import("./types").TestPushResult>(
+    "/settings/push/test",
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }
+  );
+  return res.data;
+}

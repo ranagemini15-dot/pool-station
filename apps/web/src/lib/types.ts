@@ -1549,3 +1549,45 @@ export interface TripFlightDossier extends TripFlightReportItem {
   impacted_bookings: ImpactedBookingSummary[];
   active_warranties: VehicleWarrantyInfo[];
 }
+
+export interface PushDeliveryLogItem {
+  id: string;
+  user_id?: string;
+  event_type: string;
+  title: string;
+  body: string;
+  data_json?: Record<string, unknown>;
+  status: "SENT" | "SKIPPED" | "FAILED";
+  fcm_message_id?: string;
+  error_message?: string;
+  created_at: string;
+}
+
+export interface PushSettingsView {
+  tenant_id: string;
+  provider: "FCM_V1" | "DISABLED";
+  project_id: string;
+  client_email: string;
+  has_service_account: boolean;
+  is_active: boolean;
+  active_devices_count: number;
+  last_test_at?: string;
+  last_test_status?: "OK" | "FAILED";
+  last_test_message: string;
+  updated_at?: string;
+  env_fallback_active: boolean;
+  delivery_logs: PushDeliveryLogItem[];
+}
+
+export interface UpdatePushSettingsPayload {
+  provider: "FCM_V1" | "DISABLED";
+  service_account_json?: string;
+  is_active: boolean;
+}
+
+export interface TestPushResult {
+  status: "OK" | "FAILED";
+  message: string;
+  sent: number;
+  failed: number;
+}

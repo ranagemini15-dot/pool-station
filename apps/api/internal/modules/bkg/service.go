@@ -605,14 +605,16 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 	}
 
 	s.emitEvent(meta.TenantID, "booking.created", map[string]any{
-		"booking_id":   created.ID,
-		"booking_code": created.BookingCode,
-		"vehicle_id":   created.VehicleID,
-		"requester_id": created.RequesterID,
-		"status":       created.Status,
-		"start_time":   created.StartTime,
-		"end_time":     created.EndTime,
-		"destination":  created.Destination,
+		"booking_id":         created.ID,
+		"booking_code":       created.BookingCode,
+		"vehicle_id":         created.VehicleID,
+		"requester_id":       created.RequesterID,
+		"internal_driver_id": created.InternalDriverID,
+		"is_emergency":       created.IsEmergency,
+		"status":             created.Status,
+		"start_time":         created.StartTime,
+		"end_time":           created.EndTime,
+		"destination":        created.Destination,
 	})
 	return created, nil
 }
@@ -990,14 +992,19 @@ func (s *Service) ApproveBooking(ctx context.Context, bookingID uuid.UUID, req A
 			eventName = "booking.approved"
 		case "REJECTED":
 			eventName = "booking.rejected"
+		case "PENDING_APPROVAL":
+			eventName = "booking.approval_step_passed"
 		}
 		if eventName != "" {
 			s.emitEvent(meta.TenantID, eventName, map[string]any{
-				"booking_id":   resp.Booking.ID,
-				"booking_code": resp.Booking.BookingCode,
-				"vehicle_id":   resp.Booking.VehicleID,
-				"requester_id": resp.Booking.RequesterID,
-				"status":       resp.Booking.Status,
+				"booking_id":         resp.Booking.ID,
+				"booking_code":       resp.Booking.BookingCode,
+				"vehicle_id":         resp.Booking.VehicleID,
+				"requester_id":       resp.Booking.RequesterID,
+				"internal_driver_id": resp.Booking.InternalDriverID,
+				"destination":        resp.Booking.Destination,
+				"is_emergency":       resp.Booking.IsEmergency,
+				"status":             resp.Booking.Status,
 			})
 		}
 	}
@@ -1336,6 +1343,18 @@ func (s *Service) DispatchBooking(ctx context.Context, bookingID uuid.UUID, req 
 		return nil, err
 	}
 
+	if resp != nil && resp.Booking != nil {
+		s.emitEvent(meta.TenantID, "booking.dispatched", map[string]any{
+			"booking_id":         resp.Booking.ID,
+			"booking_code":       resp.Booking.BookingCode,
+			"vehicle_id":         resp.Booking.VehicleID,
+			"requester_id":       resp.Booking.RequesterID,
+			"internal_driver_id": resp.Booking.InternalDriverID,
+			"destination":        resp.Booking.Destination,
+			"is_emergency":       resp.Booking.IsEmergency,
+			"status":             resp.Booking.Status,
+		})
+	}
 	return resp, nil
 }
 

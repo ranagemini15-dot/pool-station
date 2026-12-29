@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/sop_workflow_models.dart';
 import '../network/pool_station_api.dart';
 import '../state/session_provider.dart';
+import 'push_notification_service.dart';
 
 class DriverNotificationState {
   const DriverNotificationState({
@@ -87,6 +88,12 @@ class DriverNotificationNotifier extends Notifier<DriverNotificationState> {
 
       if (freshAck != null) {
         await HapticFeedback.heavyImpact();
+        await ref.read(pushNotificationProvider.notifier).showLocalNotification(
+              title: freshAck.title,
+              body: freshAck.body,
+              urgent: freshAck.isEmergency,
+              route: '/driver',
+            );
       }
 
       state = state.copyWith(

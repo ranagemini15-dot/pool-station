@@ -2320,9 +2320,10 @@ updated_at = NOW()
 	}
 
 	h.publishEvent(tenantID, "handover.post_checkin", map[string]any{
-		"booking_id":   result.BookingID,
-		"booking_code": result.BookingCode,
-		"plate_number": result.PlateNumber,
+		"booking_id":              result.BookingID,
+		"booking_code":            result.BookingCode,
+		"plate_number":            result.PlateNumber,
+		"driver_clearance_status": result.DriverClearanceStatus,
 	})
 	writeOK(w, http.StatusOK, "Inspeksi akhir di parkiran tersimpan. Silakan serahkan Kunci, STNK & Kartu E-Toll ke Pos Security.", result)
 }

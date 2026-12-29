@@ -1160,6 +1160,38 @@ class PoolStationApi {
       throw _unwrapError(e);
     }
   }
+
+  Future<void> registerPushDevice({
+    required String fcmToken,
+    String platform = 'ANDROID',
+    String deviceName = 'Pool Station Android',
+    String appVersion = '1.0.0',
+  }) async {
+    try {
+      await _dio.post<dynamic>(
+        '/push/devices/register',
+        data: <String, dynamic>{
+          'fcm_token': fcmToken.trim(),
+          'platform': platform.trim().toUpperCase(),
+          'device_name': deviceName.trim(),
+          'app_version': appVersion.trim(),
+        },
+      );
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<void> unregisterPushDevice(String fcmToken) async {
+    try {
+      await _dio.post<dynamic>(
+        '/push/devices/unregister',
+        data: <String, dynamic>{'fcm_token': fcmToken.trim()},
+      );
+    } catch (_) {
+      // best effort saat logout
+    }
+  }
 }
 final poolStationApiProvider = Provider<PoolStationApi>((ref) {
   return PoolStationApi(ref.watch(dioProvider));
