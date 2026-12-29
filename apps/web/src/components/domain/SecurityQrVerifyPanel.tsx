@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -15,6 +16,7 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
+import { QrCameraScannerModal } from "@/components/domain/QrCameraScannerModal";
 import {
   verifyBookingDocumentQR,
   type DocumentVerifyResult,
@@ -92,6 +94,7 @@ export function SecurityQrVerifyPanel({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<DocumentVerifyResult | null>(null);
   const [copied, setCopied] = React.useState(false);
+  const [cameraOpen, setCameraOpen] = React.useState(false);
   const [history, setHistory] = React.useState<ScanHistoryItem[]>([]);
 
   const inputRef = React.useRef<HTMLInputElement | null>(null);
@@ -223,10 +226,21 @@ export function SecurityQrVerifyPanel({
             autoComplete="off"
           />
         </div>
-        <Button type="submit" disabled={loading} className="shrink-0">
-          <ScanLine className="h-4 w-4" />
-          {loading ? "Memverifikasi..." : "Verifikasi Gerbang"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="accent"
+            onClick={() => setCameraOpen(true)}
+            className="min-h-[40px] flex-1 sm:flex-none"
+          >
+            <Camera className="h-4 w-4" />
+            Scan Kamera
+          </Button>
+          <Button type="submit" disabled={loading} className="min-h-[40px] flex-1 sm:flex-none">
+            <ScanLine className="h-4 w-4" />
+            {loading ? "Memverifikasi..." : "Verifikasi Gerbang"}
+          </Button>
+        </div>
       </form>
 
       {errorMsg && (
@@ -416,6 +430,17 @@ export function SecurityQrVerifyPanel({
           </div>
         </div>
       )}
+      <QrCameraScannerModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onScanSuccess={(code) => {
+          setCameraOpen(false);
+          setTokenInput(code);
+          void handleVerify(undefined, code);
+        }}
+        title="Scan QR Gate Pass / Surat Jalan"
+        subtitle="Arahkan kamera belakang HP ke QR atau barcode pada dokumen/HP pengemudi."
+      />
     </Card>
   );
 }

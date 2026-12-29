@@ -1,7 +1,8 @@
 "use client";
 import { SecurityGateSopConsole } from "@/components/domain/SecurityGateSopConsole";
 import * as React from "react";
-import { AlertCircle, CheckCircle2, MapPin, QrCode, RefreshCw, Upload } from "lucide-react";
+import { AlertCircle, Camera, CheckCircle2, MapPin, QrCode, RefreshCw, Upload } from "lucide-react";
+import { QrCameraScannerModal } from "@/components/domain/QrCameraScannerModal";
 import {
   ApiClientError,
   checkInBooking,
@@ -56,6 +57,7 @@ function HandoverContent() {
   const [photoUrl, setPhotoUrl] = React.useState("");
   const [uploadingPhoto, setUploadingPhoto] = React.useState(false);
   const [uploadingSlot, setUploadingSlot] = React.useState<string | null>(null);
+  const [drawerScannerOpen, setDrawerScannerOpen] = React.useState(false);
 
   const DOC_ITEMS = [
     { key: "DOC_STNK", label: "STNK asli & pajak kendaraan masih aktif" },
@@ -282,11 +284,11 @@ function HandoverContent() {
 
   return (
     <div className="space-y-5">
+      <SecurityGateSopConsole />
       <SecurityQrVerifyPanel
         onVerifiedBooking={handleVerifiedBooking}
         onProceedHandover={handleProceedHandover}
       />
-      <SecurityGateSopConsole />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -455,7 +457,20 @@ function HandoverContent() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor="ho-qr">QR Code Unit</Label>
-              <Input id="ho-qr" value={qrCode} onChange={(e) => setQrCode(e.target.value)} required className="font-mono" />
+              <div className="flex items-center gap-1.5">
+                <Input id="ho-qr" value={qrCode} onChange={(e) => setQrCode(e.target.value)} required className="font-mono flex-1" />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setDrawerScannerOpen(true)}
+                  title="Scan QR / Barcode unit dengan kamera HP"
+                  aria-label="Scan QR Code Unit"
+                  className="shrink-0"
+                >
+                  <Camera className="h-4 w-4 text-primary" />
+                </Button>
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="ho-odo">Odometer (km) *</Label>
@@ -773,6 +788,17 @@ function HandoverContent() {
           )}
         </form>
       </DrawerModal>
+
+      <QrCameraScannerModal
+        open={drawerScannerOpen}
+        onClose={() => setDrawerScannerOpen(false)}
+        onScanSuccess={(code) => {
+          setQrCode(code);
+          setDrawerScannerOpen(false);
+        }}
+        title="Scan QR / Barcode Unit"
+        subtitle="Pindai stiker QR atau barcode pada kaca depan mobil / kunci."
+      />
     </div>
   );
 }

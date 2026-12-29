@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   Clock,
   KeyRound,
@@ -13,6 +14,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useRole } from "./RoleContext";
+import { QrCameraScannerModal } from "./QrCameraScannerModal";
 import {
   confirmKeyReturn,
   extractPersonaRole,
@@ -24,6 +26,17 @@ import {
 } from "@/lib/sopBookingApi";
 
 type GateTab = "CHECKOUT" | "RETURN" | "KEY_CUSTODY";
+type ScannerMode = null | "CHECKOUT" | "RETURN" | "KEY_FIND";
+
+interface RecentScanItem {
+  id: string;
+  time: string;
+  action: "OUT" | "IN";
+  code: string;
+  plate?: string;
+  ok: boolean;
+  detail: string;
+}
 
 function fmtTime(iso?: string): string {
   if (!iso) return "-";
@@ -75,6 +88,11 @@ export function SecurityGateSopConsole() {
   const [keyErr, setKeyErr] = React.useState<string | null>(null);
   const [keySuccess, setKeySuccess] = React.useState<string | null>(null);
 
+  // Mobile Web Camera Scanner
+  const [scannerMode, setScannerMode] = React.useState<ScannerMode>(null);
+  const [autoSubmitOnScan, setAutoSubmitOnScan] = React.useState(true);
+  const [recentScans, setRecentScans] = React.useState<RecentScanItem[]>([]);
+
   const auth = React.useMemo(
     () => ({ tenantId, persona }),
     [tenantId, persona]
@@ -114,48 +132,157 @@ export function SecurityGateSopConsole() {
     loadKeyQueue();
   };
 
-  const handleConfirmCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!outToken.trim()) return;
+  const pushRecentScan = (entry: Omit<RecentScanItem, "id" | "time">) => {
+    setRecentScans((prev) =>
+      [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          time: new Date().toLocaleTimeString("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+          ...entry,
+        },
+        ...prev,
+      ].slice(0, 6)
+    );
+  };
+
+  const handleConfirmCheckout = async (
+    e?: React.FormEvent,
+    overrideToken?: string
+  ) => {
+    if (e) e.preventDefault();
+    const token = (overrideToken ?? outToken).trim();
+    if (!token) return;
     setOutBusy(true);
     setOutErr(null);
     setOutResult(null);
     try {
       const data = await gateConfirmCheckout(auth, {
-        qr_token: outToken.trim(),
+        qr_token: token,
         keys_handed_over: keysHandedOver,
         notes: outNotes.trim() || undefined,
       });
       setOutResult(data);
       setOutToken("");
       setOutNotes("");
+      pushRecentScan({
+        action: "OUT",
+        code: data.booking_code || token,
+        plate: data.plate_number,
+        ok: true,
+        detail: "Sah keluar pool",
+      });
       notifyRefresh();
     } catch (err) {
-      setOutErr(err instanceof Error ? err.message : "Gagal konfirmasi keluar gerbang.");
+      const msg =
+        err instanceof Error ? err.message : "Gagal konfirmasi keluar gerbang.";
+      setOutErr(msg);
+      pushRecentScan({
+        action: "OUT",
+        code: token,
+        ok: false,
+        detail: msg,
+      });
     } finally {
       setOutBusy(false);
     }
   };
 
-  const handleScanReturn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inVehicleQr.trim()) return;
+  const handleScanReturn = async (
+    e?: React.FormEvent,
+    overrideVehicleQr?: string
+  ) => {
+    if (e) e.preventDefault();
+    const code = (overrideVehicleQr ?? inVehicleQr).trim();
+    if (!code) return;
     setInBusy(true);
     setInErr(null);
     setInResult(null);
     try {
       const data = await gateScanReturn(auth, {
-        vehicle_qr_code: inVehicleQr.trim(),
+        vehicle_qr_code: code,
         notes: inNotes.trim() || undefined,
       });
       setInResult(data);
       setInVehicleQr("");
       setInNotes("");
+      pushRecentScan({
+        action: "IN",
+        code: data.booking_code || code,
+        plate: data.plate_number,
+        ok: true,
+        detail: "Masuk gerbang tercatat",
+      });
       notifyRefresh();
     } catch (err) {
-      setInErr(err instanceof Error ? err.message : "Gagal mencatat mobil masuk gerbang.");
+      const msg =
+        err instanceof Error ? err.message : "Gagal mencatat mobil masuk gerbang.";
+      setInErr(msg);
+      pushRecentScan({
+        action: "IN",
+        code,
+        ok: false,
+        detail: msg,
+      });
     } finally {
       setInBusy(false);
+    }
+  };
+
+  const handleCameraScanned = (normalizedCode: string) => {
+    const mode = scannerMode;
+    setScannerMode(null);
+    if (!mode) return;
+
+    if (mode === "CHECKOUT") {
+      setTab("CHECKOUT");
+      setOutToken(normalizedCode);
+      if (autoSubmitOnScan) {
+        void handleConfirmCheckout(undefined, normalizedCode);
+      }
+      return;
+    }
+
+    if (mode === "RETURN") {
+      setTab("RETURN");
+      setInVehicleQr(normalizedCode);
+      if (autoSubmitOnScan) {
+        void handleScanReturn(undefined, normalizedCode);
+      }
+      return;
+    }
+
+    if (mode === "KEY_FIND") {
+      const norm = normalizedCode.trim().toUpperCase();
+      const normPlate = norm.replace(/\s+/g, "");
+      const found = keyQueue.find((item) => {
+        const vehQr = (item.vehicle_qr_code ?? "").toUpperCase();
+        const plate = (item.plate_number ?? "").toUpperCase();
+        const bkg = (item.booking_code ?? "").toUpperCase();
+        const gateQr = (item.gate_pass_qr ?? "").toUpperCase();
+        return (
+          vehQr === norm ||
+          bkg === norm ||
+          gateQr === norm ||
+          plate === norm ||
+          plate.replace(/\s+/g, "") === normPlate
+        );
+      });
+      if (found) {
+        setKeyErr(null);
+        setConfirmTarget(found);
+        setChkKeys(true);
+        setChkStnk(true);
+        setChkEtoll(true);
+      } else {
+        setKeySuccess(null);
+        setKeyErr(
+          `Unit dengan kode "${normalizedCode}" tidak ditemukan dalam antrean aktif (CHECKED_OUT).`
+        );
+      }
     }
   };
 
@@ -260,7 +387,26 @@ export function SecurityGateSopConsole() {
 
       {/* TAB 1: KONFIRMASI KELUAR GERBANG + SERAH KUNCI */}
       {tab === "CHECKOUT" && (
-        <form onSubmit={handleConfirmCheckout} className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+        <form onSubmit={(e) => handleConfirmCheckout(e)} className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <button
+              type="button"
+              onClick={() => setScannerMode("CHECKOUT")}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground shadow-xs transition hover:bg-primary/90 sm:w-auto"
+            >
+              <Camera className="h-5 w-5 shrink-0" />
+              Scan QR / Barcode Kamera HP (Keluar Pool)
+            </button>
+            <label className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={autoSubmitOnScan}
+                onChange={(e) => setAutoSubmitOnScan(e.target.checked)}
+              />
+              <span>Langsung proses setelah scan</span>
+            </label>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-semibold text-muted-foreground">
@@ -342,6 +488,16 @@ export function SecurityGateSopConsole() {
                     ? "Status GPS Tracking HP Supir & Watchdog 10 Menit otomatis AKTIF."
                     : "Mode Lepas Kunci (Watchdog GPS non-aktif sesuai kebijakan sementara)."}
               </p>
+              <div className="pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => setScannerMode("CHECKOUT")}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-primary/30 bg-card px-3 py-1.5 text-xs font-bold text-primary hover:bg-accent"
+                >
+                  <Camera className="h-4 w-4" />
+                  Scan Mobil Berikutnya
+                </button>
+              </div>
             </div>
           )}
         </form>
@@ -349,7 +505,25 @@ export function SecurityGateSopConsole() {
 
       {/* TAB 2: SCAN STIKER QR PERMANEN MOBIL MASUK GERBANG (3 DETIK) */}
       {tab === "RETURN" && (
-        <form onSubmit={handleScanReturn} className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+        <form onSubmit={(e) => handleScanReturn(e)} className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <button
+              type="button"
+              onClick={() => setScannerMode("RETURN")}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground shadow-xs transition hover:bg-primary/90 sm:w-auto"
+            >
+              <Camera className="h-5 w-5 shrink-0" />
+              Scan Stiker QR / Barcode Mobil (Masuk Pool)
+            </button>
+            <label className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={autoSubmitOnScan}
+                onChange={(e) => setAutoSubmitOnScan(e.target.checked)}
+              />
+              <span>Langsung proses setelah scan</span>
+            </label>
+          </div>
           <p className="text-xs text-muted-foreground">
             Pindai <strong>Stiker QR Permanen</strong> di pojok kaca depan sisi dalam mobil atau gantungan kunci (tanpa perlu HP peminjam) agar portal cepat dibuka dan GPS Supir langsung berhenti.
           </p>
@@ -405,6 +579,16 @@ export function SecurityGateSopConsole() {
               <p>
                 GPS Supir otomatis berhenti. Arahkan pengemudi parkir, isi inspeksi akhir (KM/BBM/foto), lalu serahkan Kunci + STNK + E-Toll ke Pos Security (Tab 3).
               </p>
+              <div className="pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => setScannerMode("RETURN")}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-primary/30 bg-card px-3 py-1.5 text-xs font-bold text-primary hover:bg-accent"
+                >
+                  <Camera className="h-4 w-4" />
+                  Scan Mobil Berikutnya
+                </button>
+              </div>
             </div>
           )}
         </form>
@@ -413,6 +597,19 @@ export function SecurityGateSopConsole() {
       {/* TAB 3: KONFIRMASI TERIMA KUNCI, STNK & E-TOLL -> COMPLETED */}
       {tab === "KEY_CUSTODY" && (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 p-3">
+            <p className="text-xs text-muted-foreground">
+              Pindai stiker QR/barcode mobil atau gantungan kunci untuk langsung membuka form terima kunci unit terkait.
+            </p>
+            <button
+              type="button"
+              onClick={() => setScannerMode("KEY_FIND")}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-primary-foreground transition hover:bg-primary/90 sm:w-auto"
+            >
+              <Camera className="h-4 w-4" />
+              Scan QR / Barcode Cari Unit
+            </button>
+          </div>
           {keySuccess && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
               {keySuccess}
@@ -587,6 +784,57 @@ export function SecurityGateSopConsole() {
           </div>
         </div>
       )}
+
+      {/* Riwayat Scan Pos Sesi Ini */}
+      {recentScans.length > 0 && (
+        <div className="border-t border-border pt-3">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Riwayat Scan Pos Sesi Ini
+          </p>
+          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+            {recentScans.map((s) => (
+              <div
+                key={s.id}
+                className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                  s.ok
+                    ? "border-status-available/30 bg-status-available-soft/50 text-foreground"
+                    : "border-status-overdue/30 bg-status-overdue-soft/50 text-status-overdue"
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-mono font-bold tabular-nums">
+                    {s.action === "OUT" ? "KELUAR" : "MASUK"} · {s.plate || s.code}
+                  </p>
+                  <p className="truncate text-[10px] opacity-85">{s.detail}</p>
+                </div>
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                  {s.time}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <QrCameraScannerModal
+        open={scannerMode !== null}
+        onClose={() => setScannerMode(null)}
+        onScanSuccess={handleCameraScanned}
+        title={
+          scannerMode === "RETURN"
+            ? "Scan Stiker QR / Barcode Mobil (Masuk)"
+            : scannerMode === "KEY_FIND"
+              ? "Scan QR / Barcode Cari Unit"
+              : "Scan QR Gate Pass / Barcode (Keluar)"
+        }
+        subtitle={
+          scannerMode === "RETURN"
+            ? "Arahkan kamera ke stiker QR di kaca depan mobil atau gantungan kunci."
+            : scannerMode === "KEY_FIND"
+              ? "Pindai QR mobil/gantungan kunci untuk langsung membuka form terima kunci."
+              : "Arahkan kamera belakang HP ke QR Gate Pass supir atau barcode Surat Jalan."
+        }
+      />
     </section>
   );
 }
