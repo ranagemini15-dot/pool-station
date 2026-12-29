@@ -378,7 +378,7 @@ export const ROLE_GUIDES: RoleGuide[] = [
     shortLabel: "Admin GA",
     title: "Panduan Admin / GA (Pool Manager)",
     summary:
-      "Kendali penuh operasional 7 grup menu: Command Center, Dispatch & Override, Aset/EAM & Opname, Issue/Work Order, BBM/TCO, serta Master Data.",
+      "Kendali penuh operasional 6 grup alur proses: Pantau Harian, Pemesanan & Perjalanan, Biaya & Laporan, Perawatan & Insiden, Armada & Master Data, serta Pengaturan Sistem.",
     primaryPlatform: "Web Command Center & Mobile Admin",
     quickLinks: [
       { label: "Dashboard", href: "/dashboard", permission: "view:dashboard" },
@@ -531,7 +531,7 @@ export const ROLE_GUIDES: RoleGuide[] = [
     title: "Panduan Super Admin / IT",
     summary:
       "Administrasi RBAC 3.5D, penerbitan Kiosk Device Token, Integration Hub (HRIS/ERP/WA/GPS), Webhooks, Custom Fields, dan Audit Log immutable.",
-    primaryPlatform: "Web — Grup Sistem & Integrasi",
+    primaryPlatform: "Web — Grup Pengaturan Sistem",
     quickLinks: [
       { label: "User, Scopes & Kiosk", href: "/settings/users", permission: "view:settings_users" },
       { label: "Matriks RBAC", href: "/settings/rbac", permission: "view:settings_users" },
@@ -1445,7 +1445,7 @@ export function getContextualHelpForPath(pathname: string): ContextualPageHelp {
     summary:
       "Gunakan panduan kontekstual ini untuk navigasi cepat, aturan status warna, dan tautan ke manual lengkap.",
     steps: [
-      "Gunakan sidebar 7 grup atau Ctrl+K untuk berpindah antar modul.",
+      "Gunakan sidebar 6 grup alur proses atau Ctrl+K (pencarian berbasis intent) untuk berpindah antar modul.",
       "Klik Pusat Bantuan Lengkap (/help) untuk membaca SOP sesuai role Anda.",
     ],
     tips: ["Ikon ? di header selalu menampilkan panduan sesuai halaman yang sedang dibuka."],

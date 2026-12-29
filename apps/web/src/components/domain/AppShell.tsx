@@ -4,50 +4,23 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
   Bell,
   BookOpen,
-  Boxes,
-  Building2,
-  CalendarClock,
   CalendarRange,
-  CarFront,
   Check,
-  CheckSquare,
   ChevronDown,
   ChevronRight,
-  CircleDot,
-  ClipboardCheck,
   Cloud,
   CloudOff,
-  CreditCard,
   Database,
-  FileScan,
-  Fuel,
   HelpCircle,
-  Home,
-  LayoutDashboard,
-  ListChecks,
   LogOut,
-  Mail,
   MapPin,
   Menu,
-  PieChart,
-  PlugZap,
   Plus,
-  QrCode,
-  ReceiptText,
   Search,
   Settings2,
-  Shield,
-  ShieldCheck,
-  SlidersHorizontal,
-  UserCog,
-  Users,
-  Webhook as WebhookIcon,
-  Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import { getAlertsSummary, getHealth } from "@/lib/api";
 import {
@@ -57,6 +30,18 @@ import {
 } from "@/lib/realtime";
 import { isAllowedDriverWebPath } from "@/lib/auth";
 import { changeOwnPassword, RbacApiError } from "@/lib/rbac-api";
+import {
+  EXTRA_COMMAND_ITEMS,
+  findGroupIdForPath,
+  getBreadcrumbForPath,
+  getInitialClosedGroups,
+  NAV_GROUPS,
+  NAV_ZONE_LABELS,
+  type NavGroup,
+  type NavItem,
+  type SearchableNavItem,
+  searchNavItems,
+} from "@/lib/nav-config";
 import type { Permission } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -67,227 +52,31 @@ import { BookingCreateDialog } from "./BookingCreateDialog";
 import { ContextualHelpDrawer } from "./ContextualHelpDrawer";
 import { RoleProvider, useRole } from "./RoleContext";
 
-interface NavItem {
-  href: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  permission: Permission;
-}
-
-interface RailSlot {
-  id: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  items: NavItem[];
-}
-
-// 7 Full Sidebar Groups (Expanded Mode)
-const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
-  {
-    title: "Command Center",
-    items: [
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, permission: "view:dashboard" },
-      { href: "/board", label: "Pool Board", icon: CalendarClock, permission: "view:board" },
-      { href: "/map", label: "Live Fleet Map", icon: MapPin, permission: "view:map" },
-    ],
-  },
-  {
-    title: "Motor Pool & Penugasan",
-    items: [
-      { href: "/bookings", label: "Bookings", icon: CalendarRange, permission: "view:bookings" },
-      { href: "/approvals", label: "Approvals", icon: CheckSquare, permission: "view:approvals" },
-      { href: "/handover", label: "Serah Terima QR", icon: QrCode, permission: "view:handover" },
-      { href: "/drivers/schedule", label: "Jadwal Supir", icon: Users, permission: "view:drivers" },
-    ],
-  },
-  {
-    title: "Armada & Aset",
-    items: [
-      { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
-      { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
-      { href: "/tires", label: "Ban, Garansi & Lifecycle", icon: CircleDot, permission: "view:fleet" },
-      { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
-    ],
-  },
-  {
-    title: "Perawatan & Insiden",
-    items: [
-      { href: "/issues", label: "Issue Triage", icon: AlertTriangle, permission: "view:issues" },
-      { href: "/maintenance", label: "Work Orders & PM", icon: Wrench, permission: "view:maintenance" },
-      { href: "/parts", label: "Suku Cadang & PO", icon: Boxes, permission: "view:maintenance" },
-      { href: "/incidents", label: "Insiden & E-TLE", icon: Shield, permission: "view:incidents" },
-    ],
-  },
-  {
-    title: "BBM, Biaya & Analitik",
-    items: [
-      { href: "/fuel", label: "BBM & E-Toll", icon: Fuel, permission: "view:fuel" },
-      { href: "/expenses", label: "Biaya & TCO", icon: ReceiptText, permission: "view:expenses" },
-      { href: "/smart-uploads", label: "Smart Uploads (OCR)", icon: FileScan, permission: "view:expenses" },
-      { href: "/reports", label: "Laporan & Analitik", icon: PieChart, permission: "view:expenses" },
-    ],
-  },
-  {
-    title: "Master Data",
-    items: [
-      { href: "/master/pools", label: "Lokasi Pools", icon: MapPin, permission: "view:master" },
-      { href: "/master/employees", label: "Karyawan & SIM", icon: Users, permission: "view:master" },
-      { href: "/master/policies", label: "Kebijakan Tenant", icon: Settings2, permission: "view:master" },
-      { href: "/master/inspection-templates", label: "Checklist QR", icon: ClipboardCheck, permission: "view:master" },
-      { href: "/master/references", label: "Referensi Dinamis", icon: ListChecks, permission: "view:master" },
-    ],
-  },
-  {
-    title: "Sistem & Integrasi",
-    items: [
-      { href: "/settings/users", label: "User, Scopes & Kiosk", icon: UserCog, permission: "view:settings_users" },
-      { href: "/settings/automations", label: "Workflow Automations", icon: Zap, permission: "view:settings_integrations" },
-      { href: "/settings/integrations", label: "Integration Hub", icon: PlugZap, permission: "view:settings_integrations" },
-      { href: "/settings/webhooks", label: "Webhooks", icon: WebhookIcon, permission: "view:settings_webhooks" },
-      { href: "/settings/custom-fields", label: "Custom Fields", icon: SlidersHorizontal, permission: "view:settings_custom_fields" },
-      { href: "/audit", label: "Audit Log", icon: ShieldCheck, permission: "view:audit" },
-    ],
-  },
-];
-
-// 10-Icon MedServ Collapsed Rail Mapping (exact rhythm matching reference)
-const RAIL_SLOTS: RailSlot[] = [
-  {
-    id: "dashboard",
-    label: "Dashboard",
-    icon: Home,
-    items: [
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, permission: "view:dashboard" },
-    ],
-  },
-  {
-    id: "approvals",
-    label: "Approvals & Antrean",
-    icon: Mail,
-    items: [
-      { href: "/approvals", label: "Approvals & Delegasi", icon: CheckSquare, permission: "view:approvals" },
-    ],
-  },
-  {
-    id: "fleet",
-    label: "Armada & Pool",
-    icon: Building2,
-    items: [
-      { href: "/assets", label: "Asset Register (EAM)", icon: Boxes, permission: "view:assets" },
-      { href: "/fleet", label: "Armada & Dokumen", icon: CarFront, permission: "view:fleet" },
-      { href: "/tires", label: "Ban, Garansi & Lifecycle", icon: CircleDot, permission: "view:fleet" },
-      { href: "/vendors", label: "Vendor & Bengkel", icon: Building2, permission: "view:vendors" },
-      { href: "/map", label: "Live Fleet Map", icon: MapPin, permission: "view:map" },
-    ],
-  },
-  {
-    id: "drivers",
-    label: "Supir & Karyawan",
-    icon: Users,
-    items: [
-      { href: "/drivers/schedule", label: "Jadwal Supir", icon: Users, permission: "view:drivers" },
-      { href: "/master/employees", label: "Karyawan & SIM", icon: Users, permission: "view:master" },
-    ],
-  },
-  {
-    id: "board",
-    label: "Pool Board & Jadwal",
-    icon: CalendarRange,
-    items: [
-      { href: "/board", label: "Pool Station Board", icon: CalendarClock, permission: "view:board" },
-      { href: "/bookings", label: "Bookings", icon: CalendarRange, permission: "view:bookings" },
-      { href: "/handover", label: "Serah Terima QR", icon: QrCode, permission: "view:handover" },
-    ],
-  },
-  {
-    id: "maintenance",
-    label: "Perawatan & Insiden",
-    icon: ClipboardCheck,
-    items: [
-      { href: "/issues", label: "Issue Triage", icon: AlertTriangle, permission: "view:issues" },
-      { href: "/maintenance", label: "Work Orders & PM", icon: Wrench, permission: "view:maintenance" },
-      { href: "/parts", label: "Suku Cadang & PO", icon: Boxes, permission: "view:maintenance" },
-      { href: "/incidents", label: "Insiden & E-TLE", icon: Shield, permission: "view:incidents" },
-    ],
-  },
-  {
-    id: "finance",
-    label: "BBM & Biaya TCO",
-    icon: CreditCard,
-    items: [
-      { href: "/fuel", label: "BBM & E-Toll", icon: Fuel, permission: "view:fuel" },
-      { href: "/expenses", label: "Biaya & TCO", icon: ReceiptText, permission: "view:expenses" },
-      { href: "/smart-uploads", label: "Smart Uploads (OCR)", icon: FileScan, permission: "view:expenses" },
-      { href: "/reports", label: "Laporan & Analitik", icon: PieChart, permission: "view:expenses" },
-    ],
-  },
-  {
-    id: "master",
-    label: "Master Data",
-    icon: ListChecks,
-    items: [
-      { href: "/master/pools", label: "Lokasi Pools", icon: MapPin, permission: "view:master" },
-      { href: "/master/policies", label: "Kebijakan Tenant", icon: Settings2, permission: "view:master" },
-      { href: "/master/inspection-templates", label: "Checklist QR", icon: ClipboardCheck, permission: "view:master" },
-      { href: "/master/references", label: "Referensi Dinamis", icon: ListChecks, permission: "view:master" },
-    ],
-  },
-  {
-    id: "audit",
-    label: "Audit & Analitik",
-    icon: PieChart,
-    items: [
-      { href: "/audit", label: "Security & Audit Log", icon: ShieldCheck, permission: "view:audit" },
-    ],
-  },
-  {
-    id: "settings",
-    label: "Sistem & Integrasi",
-    icon: SlidersHorizontal,
-    items: [
-      { href: "/settings/users", label: "User, Scopes & Kiosk", icon: UserCog, permission: "view:settings_users" },
-      { href: "/settings/automations", label: "Workflow Automations", icon: Zap, permission: "view:settings_integrations" },
-      { href: "/settings/integrations", label: "Integration Hub", icon: PlugZap, permission: "view:settings_integrations" },
-      { href: "/settings/webhooks", label: "Webhooks", icon: WebhookIcon, permission: "view:settings_webhooks" },
-      { href: "/settings/custom-fields", label: "Custom Fields", icon: SlidersHorizontal, permission: "view:settings_custom_fields" },
-    ],
-  },
-];
-
-const BREADCRUMB_MAP: Record<string, string[]> = {
-  "/dashboard": ["Command Center", "Dashboard"],
-  "/board": ["Command Center", "Pool Station Board"],
-  "/map": ["Command Center", "Live Fleet Map & Geofence"],
-  "/bookings": ["Motor Pool", "Bookings"],
-  "/approvals": ["Motor Pool", "Approvals & Delegasi"],
-  "/handover": ["Motor Pool", "Serah Terima QR"],
-  "/drivers/schedule": ["Motor Pool", "Jadwal Supir HRIS"],
-  "/assets": ["Armada & Aset", "Asset Register (EAM) & Opname"],
-  "/fleet": ["Armada & Aset", "Kendaraan, Dokumen & Kartu"],
-  "/tires": ["Armada & Aset", "Ban, Garansi & Lifecycle"],
-  "/master/fleet": ["Armada & Aset", "Master Armada & Rental"],
-  "/vendors": ["Armada & Aset", "Vendor Rental & Bengkel"],
-  "/issues": ["Perawatan & Insiden", "Issue Triage"],
-  "/maintenance": ["Perawatan & Insiden", "Work Orders & PM"],
-  "/parts": ["Perawatan & Insiden", "Suku Cadang & PO"],
-  "/incidents": ["Perawatan & Insiden", "Insiden & E-TLE"],
-  "/fuel": ["BBM & Biaya", "Log BBM & Kartu E-Toll"],
-  "/expenses": ["BBM & Biaya", "Biaya & TCO"],
-  "/smart-uploads": ["BBM & Biaya", "Smart Uploads (AI OCR)"],
-  "/reports": ["BBM & Biaya", "Laporan & Analitik Eksekutif"],
-  "/master/pools": ["Master Data", "Lokasi Pools"],
-  "/master/employees": ["Master Data", "Karyawan & SIM"],
-  "/master/policies": ["Master Data", "Kebijakan Tenant"],
-  "/master/inspection-templates": ["Master Data", "Checklist Dinamis"],
-  "/master/references": ["Master Data", "Referensi Dinamis"],
-  "/settings/users": ["Sistem & Integrasi", "User, Scopes, Plt & Kiosk"],
-  "/settings/automations": ["Sistem & Integrasi", "Workflow Automations"],
-  "/settings/integrations": ["Sistem & Integrasi", "Integration Hub"],
-  "/settings/webhooks": ["Sistem & Integrasi", "Webhooks & Delivery Logs"],
-  "/settings/custom-fields": ["Sistem & Integrasi", "Custom Field Builder"],
-  "/settings/rbac": ["Sistem & Integrasi", "Matriks RBAC"],
-  "/audit": ["Sistem & Integrasi", "Security & Audit Log"],
-  "/help": ["Bantuan", "Pusat Bantuan & Panduan"],
+const DRIVER_ONLY_GROUP: NavGroup = {
+  id: "driver-portal",
+  title: "Portal Supir",
+  shortLabel: "Portal Supir",
+  zone: "OPERATIONAL",
+  icon: CalendarRange,
+  defaultOpen: true,
+  items: [
+    {
+      href: "/drivers/schedule",
+      label: "Jadwal & Tugas Saya",
+      icon: CalendarRange,
+      permission: "view:drivers",
+      description: "Lihat jadwal tugas, konfirmasi, dan riwayat perjalanan.",
+      keywords: ["jadwal", "tugas", "supir", "driver", "trip"],
+    },
+    {
+      href: "/help",
+      label: "Pusat Bantuan",
+      icon: BookOpen,
+      permission: "view:drivers",
+      description: "Panduan penggunaan aplikasi dan FAQ operasional.",
+      keywords: ["bantuan", "help", "panduan", "manual", "faq"],
+    },
+  ],
 };
 
 interface AlertItem {
@@ -396,12 +185,14 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const [pwErr, setPwErr] = React.useState<string | null>(null);
   const [pwOk, setPwOk] = React.useState<string | null>(null);
 
-  // Default collapsed icon rail matching image_fdbebc.png
-  const [collapsed, setCollapsed] = React.useState(true);
+  // Default terbuka di desktop agar alur 6 grup & label menu langsung terbaca
+  const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [bookingOpen, setBookingOpen] = React.useState(false);
   const [apiOnline, setApiOnline] = React.useState<boolean | null>(null);
-  const [closedGroups, setClosedGroups] = React.useState<Record<string, boolean>>({});
+  const [closedGroups, setClosedGroups] = React.useState<Record<string, boolean>>(() =>
+    getInitialClosedGroups()
+  );
   const [hoveredSlotId, setHoveredSlotId] = React.useState<string | null>(null);
   const [openMenu, setOpenMenu] = React.useState<"pool" | "alert" | "profile" | null>(null);
   const [commandOpen, setCommandOpen] = React.useState(false);
@@ -428,18 +219,28 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     try {
-      const saved = window.localStorage.getItem("pool_station_sidebar_collapsed");
-      if (saved === "false") setCollapsed(false);
+      const saved = window.localStorage.getItem("pool_station_sidebar_collapsed_v2");
+      if (saved === "true") setCollapsed(true);
+      else if (saved === "false") setCollapsed(false);
     } catch {
       // ignore storage errors
     }
   }, []);
 
+  // Smart Accordion: otomatis buka grup tempat halaman aktif berada
+  React.useEffect(() => {
+    const activeGroupId = findGroupIdForPath(pathname);
+    if (!activeGroupId) return;
+    setClosedGroups((prev) =>
+      prev[activeGroupId] ? { ...prev, [activeGroupId]: false } : prev
+    );
+  }, [pathname]);
+
   const toggleCollapsed = (next: boolean) => {
     setCollapsed(next);
     setHoveredSlotId(null);
     try {
-      window.localStorage.setItem("pool_station_sidebar_collapsed", String(next));
+      window.localStorage.setItem("pool_station_sidebar_collapsed_v2", String(next));
     } catch {
       // ignore storage errors
     }
@@ -650,79 +451,42 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const breadcrumbs =
-    isDriverOnly && pathname === "/drivers/schedule"
-      ? ["Portal Supir", "Jadwal & Tugas Saya"]
-      : BREADCRUMB_MAP[pathname] ?? ["Pool Station"];
-  const driverOnlyGroupItems: NavItem[] = [
-    {
-      href: "/drivers/schedule",
-      label: "Jadwal & Tugas Saya",
-      icon: CalendarRange,
-      permission: "view:drivers",
-    },
-    {
-      href: "/help",
-      label: "Pusat Bantuan",
-      icon: BookOpen,
-      permission: "view:drivers",
-    },
-  ];
-  const visibleGroups = isDriverOnly
-    ? [{ title: "Portal Supir", items: driverOnlyGroupItems }]
+  const breadcrumbs = getBreadcrumbForPath(pathname, isDriverOnly);
+  const visibleGroups: NavGroup[] = isDriverOnly
+    ? [DRIVER_ONLY_GROUP]
     : NAV_GROUPS.map((g) => ({
         ...g,
         items: g.items.filter((i) => can(i.permission)),
       })).filter((g) => g.items.length > 0);
 
-  const visibleRailSlots: RailSlot[] = isDriverOnly
-    ? [
-        {
-          id: "driver-portal",
-          label: "Jadwal & Tugas Saya",
-          icon: CalendarRange,
-          items: [driverOnlyGroupItems[0]],
-        },
-        {
-          id: "help",
-          label: "Pusat Bantuan",
-          icon: BookOpen,
-          items: [driverOnlyGroupItems[1]],
-        },
-      ]
-    : RAIL_SLOTS.map((slot) => ({
-        ...slot,
-        items: slot.items.filter((i) => can(i.permission)),
-      })).filter((slot) => slot.items.length > 0);
+  const operationalGroups = visibleGroups.filter((g) => g.zone === "OPERATIONAL");
+  const adminGroups = visibleGroups.filter((g) => g.zone === "ADMIN");
 
-  const flatNavItems = isDriverOnly
-    ? driverOnlyGroupItems.map((item) => ({ ...item, group: "Portal Supir" }))
+  const flatNavItems: SearchableNavItem[] = isDriverOnly
+    ? DRIVER_ONLY_GROUP.items.map((item) => ({
+        ...item,
+        group: DRIVER_ONLY_GROUP.title,
+      }))
     : [
         ...visibleGroups.flatMap((g) =>
           g.items.map((item) => ({ ...item, group: g.title }))
         ),
+        ...EXTRA_COMMAND_ITEMS.filter((item) => can(item.permission)),
         {
           href: "/help",
           label: "Pusat Bantuan & Panduan",
           icon: BookOpen,
           permission: "view:dashboard" as Permission,
           group: "Bantuan",
+          description: "SOP per role, arti status warna, dan FAQ operasional.",
+          keywords: ["bantuan", "help", "panduan", "manual", "sop", "faq"],
         },
       ];
-  const filteredNavItems = commandQuery.trim()
-    ? flatNavItems.filter((item) => {
-        const q = commandQuery.toLowerCase();
-        return (
-          item.label.toLowerCase().includes(q) ||
-          item.group.toLowerCase().includes(q) ||
-          item.href.toLowerCase().includes(q)
-        );
-      })
-    : flatNavItems;
+  const filteredNavItems = searchNavItems(flatNavItems, commandQuery);
 
   const activePool = pools.find((p) => p.id === activePoolId);
-  const toggleGroup = (title: string) => {
-    setClosedGroups((prev) => ({ ...prev, [title]: !prev[title] }));
+  const toggleGroup = (groupId: string) => {
+    setClosedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   };
 
   const getItemBadgeCount = (href: string): number => {
@@ -732,8 +496,119 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     return 0;
   };
 
-  const getSlotBadgeCount = (slot: RailSlot): number =>
-    slot.items.reduce((acc, item) => acc + getItemBadgeCount(item.href), 0);
+  const getGroupBadgeCount = (group: NavGroup): number =>
+    group.items.reduce((acc, item) => acc + getItemBadgeCount(item.href), 0);
+
+  const renderGroupSection = (
+    groups: NavGroup[],
+    zoneLabel: string | null,
+    options: { collapsible: boolean; onNavigate?: () => void }
+  ) => (
+    <div className="space-y-3">
+      {zoneLabel && (
+        <p className="px-2.5 pt-1 text-[10px] font-bold uppercase tracking-widest text-muted-subtle">
+          {zoneLabel}
+        </p>
+      )}
+      {groups.map((group) => {
+        const isClosed = options.collapsible && Boolean(closedGroups[group.id]);
+        const groupBadge = getGroupBadgeCount(group);
+        return (
+          <div key={group.id} className="space-y-0.5">
+            {options.collapsible ? (
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.id)}
+                className="flex w-full items-center justify-between rounded-md px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle transition-colors hover:bg-secondary/60 hover:text-foreground"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <span className="truncate">{group.title}</span>
+                  {isClosed && groupBadge > 0 && (
+                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-status-overdue-soft px-1 text-[9px] font-bold text-status-overdue tabular-nums">
+                      {groupBadge}
+                    </span>
+                  )}
+                </span>
+                {isClosed ? (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                )}
+              </button>
+            ) : (
+              <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                {group.title}
+              </p>
+            )}
+            {!isClosed &&
+              group.items.map((item: NavItem) => {
+                const Icon = item.icon;
+                const active =
+                  pathname === item.href ||
+                  (item.href !== "/dashboard" &&
+                    pathname.startsWith(`${item.href}/`));
+                const badgeCount = getItemBadgeCount(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={options.onNavigate}
+                    className={cn(
+                      "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors",
+                      active
+                        ? "bg-accent font-semibold text-primary"
+                        : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {item.stepNumber !== undefined ? (
+                        <span
+                          className={cn(
+                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold tabular-nums",
+                            active
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-muted text-muted-foreground group-hover:bg-card group-hover:text-foreground"
+                          )}
+                        >
+                          {item.stepNumber}
+                        </span>
+                      ) : (
+                        <span className="relative shrink-0">
+                          <Icon
+                            className={cn(
+                              "h-4 w-4 transition-colors",
+                              active
+                                ? "text-primary"
+                                : "text-muted-foreground group-hover:text-foreground"
+                            )}
+                          />
+                          {badgeCount > 0 && (
+                            <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand-decline" />
+                          )}
+                        </span>
+                      )}
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={cn(
+                          "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                          active
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-status-overdue-soft text-status-overdue"
+                        )}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
@@ -829,11 +704,17 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               setHelpDrawerOpen(false);
               setOpenMenu(null);
             }}
-            title="Pencarian cepat modul (Ctrl+K)"
+            title="Pencarian cepat menu atau tugas (Ctrl+K)"
             aria-label="Pencarian cepat modul"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="flex h-9 items-center gap-2 rounded-lg border border-transparent px-2 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:border-border md:bg-muted/40 md:px-2.5"
           >
-            <Search className="h-[19px] w-[19px]" />
+            <Search className="h-[17px] w-[17px] shrink-0" />
+            <span className="hidden text-xs font-medium text-muted-foreground md:inline lg:min-w-[132px] lg:text-left">
+              Cari menu / tugas...
+            </span>
+            <kbd className="hidden rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-subtle md:inline">
+              Ctrl K
+            </kbd>
           </button>
 
           {/* Contextual Help Drawer Trigger (?) */}
@@ -1204,160 +1085,144 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
           {/* Navigation Content */}
           {collapsed ? (
-            /* EXACT 10-ICON RAIL (image_fdbebc.png) */
+            /* 6-ICON RAIL SINKRON 1-KE-1 DENGAN 6 GRUP SIDEBAR TERBUKA */
             <nav className="flex-1 flex flex-col items-center gap-2 py-2 px-2">
-              {visibleRailSlots.map((slot) => {
-                const Icon = slot.icon;
-                const isActive = slot.items.some((item) => item.href === pathname);
-                const badgeCount = getSlotBadgeCount(slot);
+              {visibleGroups.map((group, groupIdx) => {
+                const Icon = group.icon;
+                const isActive = group.items.some(
+                  (item) =>
+                    pathname === item.href ||
+                    (item.href !== "/dashboard" &&
+                      pathname.startsWith(`${item.href}/`))
+                );
+                const badgeCount = getGroupBadgeCount(group);
                 const primaryHref =
-                  slot.items[0]?.href ??
+                  group.items[0]?.href ??
                   (isDriverOnly ? "/drivers/schedule" : "/dashboard");
-                const isHovered = hoveredSlotId === slot.id;
+                const isHovered = hoveredSlotId === group.id;
+                const prevZone =
+                  groupIdx > 0 ? visibleGroups[groupIdx - 1]?.zone : null;
+                const showZoneDivider =
+                  prevZone === "OPERATIONAL" && group.zone === "ADMIN";
 
                 return (
-                  <div
-                    key={slot.id}
-                    className="relative flex w-full justify-center"
-                    onMouseEnter={() => setHoveredSlotId(slot.id)}
-                    onMouseLeave={() => setHoveredSlotId(null)}
-                  >
-                    <Link
-                      href={primaryHref}
-                      aria-label={slot.label}
-                      className={cn(
-                        "relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors",
-                        isActive
-                          ? "bg-accent text-primary"
-                          : "text-muted-foreground hover:bg-secondary hover:text-primary"
-                      )}
-                    >
-                      <Icon
-                        className={cn(
-                          "h-[21px] w-[21px] transition-colors",
-                          isActive
-                            ? "stroke-[2.1] fill-primary/20 text-primary"
-                            : "stroke-[1.65]"
-                        )}
+                  <React.Fragment key={group.id}>
+                    {showZoneDivider && (
+                      <div
+                        className="my-1 w-7 border-t border-border"
+                        aria-hidden="true"
                       />
-                      {badgeCount > 0 && (
-                        <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-brand-decline ring-2 ring-card" />
-                      )}
-                    </Link>
+                    )}
+                    <div
+                      className="relative flex w-full justify-center"
+                      onMouseEnter={() => setHoveredSlotId(group.id)}
+                      onMouseLeave={() => setHoveredSlotId(null)}
+                    >
+                      <Link
+                        href={primaryHref}
+                        aria-label={group.title}
+                        className={cn(
+                          "relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors",
+                          isActive
+                            ? "bg-accent text-primary"
+                            : "text-muted-foreground hover:bg-secondary hover:text-primary"
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            "h-[21px] w-[21px] transition-colors",
+                            isActive
+                              ? "stroke-[2.1] text-primary"
+                              : "stroke-[1.65]"
+                          )}
+                        />
+                        {badgeCount > 0 && (
+                          <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-brand-decline ring-2 ring-card" />
+                        )}
+                      </Link>
 
-                    {/* Floating Flyout Menu / Tooltip beside Icon Rail */}
-                    {isHovered && (
-                      <div className="absolute left-full top-0 z-50 pl-2">
-                        <div className="min-w-[204px] rounded-xl border border-border bg-card p-1.5 shadow-card-overlap">
-                          <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
-                            {slot.label}
-                          </p>
-                          <div className="space-y-0.5">
-                            {slot.items.map((item) => {
-                              const SubIcon = item.icon;
-                              const subActive = pathname === item.href;
-                              const subCount = getItemBadgeCount(item.href);
-                              return (
-                                <Link
-                                  key={item.href}
-                                  href={item.href}
-                                  onClick={() => setHoveredSlotId(null)}
-                                  className={cn(
-                                    "flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors",
-                                    subActive
-                                      ? "bg-accent font-semibold text-primary"
-                                      : "font-medium text-foreground hover:bg-secondary hover:text-primary"
-                                  )}
-                                >
-                                  <span className="flex items-center gap-2 min-w-0">
-                                    <SubIcon className="h-3.5 w-3.5 shrink-0" />
-                                    <span className="truncate">{item.label}</span>
-                                  </span>
-                                  {subCount > 0 && (
-                                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-decline px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
-                                      {subCount}
+                      {/* Floating Flyout Menu identik dengan Expanded Sidebar */}
+                      {isHovered && (
+                        <div className="absolute left-full top-0 z-50 pl-2">
+                          <div className="min-w-[244px] rounded-xl border border-border bg-card p-1.5 shadow-card-overlap">
+                            <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
+                              {group.title}
+                            </p>
+                            <div className="space-y-0.5">
+                              {group.items.map((item) => {
+                                const SubIcon = item.icon;
+                                const subActive =
+                                  pathname === item.href ||
+                                  (item.href !== "/dashboard" &&
+                                    pathname.startsWith(`${item.href}/`));
+                                const subCount = getItemBadgeCount(item.href);
+                                return (
+                                  <Link
+                                    key={item.href}
+                                    href={item.href}
+                                    onClick={() => setHoveredSlotId(null)}
+                                    className={cn(
+                                      "flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors",
+                                      subActive
+                                        ? "bg-accent font-semibold text-primary"
+                                        : "font-medium text-foreground hover:bg-secondary hover:text-primary"
+                                    )}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      {item.stepNumber !== undefined ? (
+                                        <span
+                                          className={cn(
+                                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold tabular-nums",
+                                            subActive
+                                              ? "bg-primary text-primary-foreground"
+                                              : "bg-muted text-muted-foreground"
+                                          )}
+                                        >
+                                          {item.stepNumber}
+                                        </span>
+                                      ) : (
+                                        <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                                      )}
+                                      <span className="truncate">{item.label}</span>
                                     </span>
-                                  )}
-                                </Link>
-                              );
-                            })}
+                                    {subCount > 0 && (
+                                      <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-brand-decline px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
+                                        {subCount}
+                                      </span>
+                                    )}
+                                  </Link>
+                                );
+                              })}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  </React.Fragment>
                 );
               })}
             </nav>
           ) : (
-            /* EXPANDED 7-GROUP SIDEBAR */
-            <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-3">
-              {visibleGroups.map((group) => {
-                const isClosed = Boolean(closedGroups[group.title]);
-                return (
-                  <div key={group.title} className="space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleGroup(group.title)}
-                      className="flex w-full items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle transition-colors hover:text-foreground"
-                    >
-                      <span className="truncate">{group.title}</span>
-                      {isClosed ? (
-                        <ChevronRight className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <ChevronDown className="h-3 w-3 shrink-0" />
-                      )}
-                    </button>
-                    {!isClosed &&
-                      group.items.map((item) => {
-                        const Icon = item.icon;
-                        const active = pathname === item.href;
-                        const badgeCount = getItemBadgeCount(item.href);
-                        return (
-                          <Link
-                            key={item.href}
-                            href={item.href}
-                            className={cn(
-                              "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors",
-                              active
-                                ? "bg-accent font-semibold text-primary"
-                                : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
-                            )}
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <span className="relative shrink-0">
-                                <Icon
-                                  className={cn(
-                                    "h-4 w-4 transition-colors",
-                                    active
-                                      ? "text-primary"
-                                      : "text-muted-foreground group-hover:text-foreground"
-                                  )}
-                                />
-                                {badgeCount > 0 && (
-                                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand-decline" />
-                                )}
-                              </span>
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            {badgeCount > 0 && (
-                              <span
-                                className={cn(
-                                  "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
-                                  active
-                                    ? "bg-primary text-primary-foreground"
-                                    : "bg-status-overdue-soft text-status-overdue"
-                                )}
-                              >
-                                {badgeCount}
-                              </span>
-                            )}
-                          </Link>
-                        );
-                      })}
-                  </div>
-                );
-              })}
+            /* EXPANDED 6-GROUP WORKFLOW SIDEBAR (SMART ACCORDION) */
+            <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-4">
+              {operationalGroups.length > 0 &&
+                renderGroupSection(
+                  operationalGroups,
+                  adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
+                  { collapsible: true }
+                )}
+              {adminGroups.length > 0 && (
+                <div
+                  className={cn(
+                    operationalGroups.length > 0 &&
+                      "border-t border-border pt-3"
+                  )}
+                >
+                  {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
+                    collapsible: true,
+                  })}
+                </div>
+              )}
             </nav>
           )}
 
@@ -1424,42 +1289,29 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <nav className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
-                {visibleGroups.map((group) => (
-                  <div key={group.title} className="space-y-0.5">
-                    <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-subtle">
-                      {group.title}
-                    </p>
-                    {group.items.map((item) => {
-                      const Icon = item.icon;
-                      const active = pathname === item.href;
-                      const badgeCount = getItemBadgeCount(item.href);
-                      return (
-                        <Link
-                          key={item.href}
-                          href={item.href}
-                          onClick={() => setMobileOpen(false)}
-                          className={cn(
-                            "flex items-center justify-between rounded-lg px-2.5 py-2 text-sm transition-colors",
-                            active
-                              ? "bg-accent font-semibold text-primary"
-                              : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
-                          )}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <Icon className="h-4 w-4 shrink-0" />
-                            <span>{item.label}</span>
-                          </span>
-                          {badgeCount > 0 && (
-                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-status-overdue-soft px-1.5 text-[10px] font-semibold text-status-overdue tabular-nums">
-                              {badgeCount}
-                            </span>
-                          )}
-                        </Link>
-                      );
+              <nav className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
+                {operationalGroups.length > 0 &&
+                  renderGroupSection(
+                    operationalGroups,
+                    adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
+                    {
+                      collapsible: false,
+                      onNavigate: () => setMobileOpen(false),
+                    }
+                  )}
+                {adminGroups.length > 0 && (
+                  <div
+                    className={cn(
+                      operationalGroups.length > 0 &&
+                        "border-t border-border pt-3"
+                    )}
+                  >
+                    {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
+                      collapsible: false,
+                      onNavigate: () => setMobileOpen(false),
                     })}
                   </div>
-                ))}
+                )}
               </nav>
               <div className="shrink-0 border-t border-border p-3">
                 <Link
@@ -1500,7 +1352,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 type="text"
                 value={commandQuery}
                 onChange={(e) => setCommandQuery(e.target.value)}
-                placeholder="Ketik nama modul (contoh: Approvals, Armada, Audit)..."
+                placeholder="Cari menu atau tugas (contoh: gps, tangki, bon, banding, tco, minio)..."
                 className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-subtle focus:outline-none"
               />
               <button
@@ -1511,10 +1363,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="max-h-72 overflow-y-auto p-2 space-y-0.5">
+            <div className="max-h-80 overflow-y-auto p-2 space-y-0.5">
               {filteredNavItems.length === 0 ? (
                 <p className="py-6 text-center text-xs text-muted-foreground">
-                  Modul tidak ditemukan.
+                  Menu atau tugas tidak ditemukan. Coba kata kunci seperti &ldquo;gps&rdquo;, &ldquo;bon&rdquo;, &ldquo;stnk&rdquo;, atau &ldquo;tco&rdquo;.
                 </p>
               ) : (
                 filteredNavItems.map((item) => {
@@ -1528,13 +1380,20 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                         setCommandQuery("");
                         router.push(item.href);
                       }}
-                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent hover:text-primary"
+                      className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-foreground transition-colors hover:bg-accent hover:text-primary"
                     >
-                      <span className="flex items-center gap-2.5">
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="font-medium">{item.label}</span>
+                      <span className="flex min-w-0 items-start gap-2.5">
+                        <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">
+                            {item.label}
+                          </span>
+                          <span className="block truncate text-[11px] text-muted-foreground">
+                            {item.description}
+                          </span>
+                        </span>
                       </span>
-                      <span className="text-[11px] text-muted-subtle">
+                      <span className="shrink-0 text-[11px] text-muted-subtle">
                         {item.group}
                       </span>
                     </button>
