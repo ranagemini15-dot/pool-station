@@ -1,7 +1,18 @@
 "use client";
 import { SecurityGateSopConsole } from "@/components/domain/SecurityGateSopConsole";
 import * as React from "react";
-import { AlertCircle, Camera, CheckCircle2, MapPin, QrCode, RefreshCw, Upload } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  MapPin,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  Upload,
+} from "lucide-react";
 import { QrCameraScannerModal } from "@/components/domain/QrCameraScannerModal";
 import {
   ApiClientError,
@@ -25,10 +36,17 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
-import { RouteGuard } from "@/components/domain/RoleContext";
+import { RouteGuard, useRole } from "@/components/domain/RoleContext";
 import { SecurityQrVerifyPanel } from "@/components/domain/SecurityQrVerifyPanel";
 
 function HandoverContent() {
+  const { persona, roles } = useRole();
+  const isSecurityOnly =
+    persona.role === "SECURITY" &&
+    !roles.includes("ADMIN_GA") &&
+    !roles.includes("SUPER_ADMIN");
+  const [showManualFallback, setShowManualFallback] = React.useState(false);
+
   const [bookings, setBookings] = React.useState<Booking[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
   const [cards, setCards] = React.useState<FleetCard[]>([]);
@@ -282,9 +300,8 @@ function HandoverContent() {
     }
   };
 
-  return (
+  const manualAndVerifySection = (
     <div className="space-y-5">
-      <SecurityGateSopConsole />
       <SecurityQrVerifyPanel
         onVerifiedBooking={handleVerifiedBooking}
         onProceedHandover={handleProceedHandover}
@@ -379,6 +396,55 @@ function HandoverContent() {
             );
           })}
         </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <SecurityGateSopConsole />
+
+      {isSecurityOnly ? (
+        <section className="overflow-hidden rounded-2xl border border-border bg-card">
+          <button
+            type="button"
+            onClick={() => setShowManualFallback((prev) => !prev)}
+            aria-expanded={showManualFallback}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/40 sm:px-5"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                <ShieldAlert className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-heading text-sm font-semibold text-foreground">
+                    Verifikasi Surat Jalan &amp; Mode Manual / Darurat (Tanpa QR)
+                  </span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-secondary px-1.5 font-mono text-[11px] font-semibold text-muted-foreground tabular-nums">
+                    {sortedBookings.length}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Pre-Flight &amp; Post-Flight sudah diisi supir sebelum QR terbit. Buka bagian ini hanya jika kendaraan keluar/masuk tanpa QR atau HP pengemudi mati.
+                </p>
+              </div>
+            </div>
+            {showManualFallback ? (
+              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            )}
+          </button>
+
+          {showManualFallback && (
+            <div className="border-t border-border bg-muted/15 p-4 sm:p-5">
+              {manualAndVerifySection}
+            </div>
+          )}
+        </section>
+      ) : (
+        manualAndVerifySection
       )}
 
       <DrawerModal
