@@ -32,6 +32,7 @@ import { isAllowedDriverWebPath } from "@/lib/auth";
 import { changeOwnPassword, RbacApiError } from "@/lib/rbac-api";
 import {
   EXTRA_COMMAND_ITEMS,
+  filterNavGroupsByQuery,
   findGroupIdForPath,
   getBreadcrumbForPath,
   getInitialClosedGroups,
@@ -197,6 +198,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const [openMenu, setOpenMenu] = React.useState<"pool" | "alert" | "profile" | null>(null);
   const [commandOpen, setCommandOpen] = React.useState(false);
   const [commandQuery, setCommandQuery] = React.useState("");
+  const [sidebarQuery, setSidebarQuery] = React.useState("");
   const [helpDrawerOpen, setHelpDrawerOpen] = React.useState(false);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
@@ -459,8 +461,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         items: g.items.filter((i) => can(i.permission)),
       })).filter((g) => g.items.length > 0);
 
-  const operationalGroups = visibleGroups.filter((g) => g.zone === "OPERATIONAL");
-  const adminGroups = visibleGroups.filter((g) => g.zone === "ADMIN");
+  const isSidebarSearching = sidebarQuery.trim().length > 0;
+  const displayedGroups = isSidebarSearching
+    ? filterNavGroupsByQuery(visibleGroups, sidebarQuery)
+    : visibleGroups;
+  const operationalGroups = displayedGroups.filter((g) => g.zone === "OPERATIONAL");
+  const adminGroups = displayedGroups.filter((g) => g.zone === "ADMIN");
 
   const flatNavItems: SearchableNavItem[] = isDriverOnly
     ? DRIVER_ONLY_GROUP.items.map((item) => ({
@@ -511,7 +517,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         </p>
       )}
       {groups.map((group) => {
-        const isClosed = options.collapsible && Boolean(closedGroups[group.id]);
+        const isClosed =
+          !isSidebarSearching &&
+          options.collapsible &&
+          Boolean(closedGroups[group.id]);
         const groupBadge = getGroupBadgeCount(group);
         return (
           <div key={group.id} className="space-y-0.5">
@@ -560,33 +569,20 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                         : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
                     )}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      {item.stepNumber !== undefined ? (
-                        <span
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="relative shrink-0">
+                        <Icon
                           className={cn(
-                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold tabular-nums",
+                            "h-4 w-4 transition-colors",
                             active
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-muted text-muted-foreground group-hover:bg-card group-hover:text-foreground"
+                              ? "text-primary"
+                              : "text-muted-foreground group-hover:text-foreground"
                           )}
-                        >
-                          {item.stepNumber}
-                        </span>
-                      ) : (
-                        <span className="relative shrink-0">
-                          <Icon
-                            className={cn(
-                              "h-4 w-4 transition-colors",
-                              active
-                                ? "text-primary"
-                                : "text-muted-foreground group-hover:text-foreground"
-                            )}
-                          />
-                          {badgeCount > 0 && (
-                            <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand-decline" />
-                          )}
-                        </span>
-                      )}
+                        />
+                        {badgeCount > 0 && (
+                          <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand-decline" />
+                        )}
+                      </span>
                       <span className="truncate">{item.label}</span>
                     </span>
                     {badgeCount > 0 && (
@@ -706,15 +702,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             }}
             title="Pencarian cepat menu atau tugas (Ctrl+K)"
             aria-label="Pencarian cepat modul"
-            className="flex h-9 items-center gap-2 rounded-lg border border-transparent px-2 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:border-border md:bg-muted/40 md:px-2.5"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
-            <Search className="h-[17px] w-[17px] shrink-0" />
-            <span className="hidden text-xs font-medium text-muted-foreground md:inline lg:min-w-[132px] lg:text-left">
-              Cari menu / tugas...
-            </span>
-            <kbd className="hidden rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-subtle md:inline">
-              Ctrl K
-            </kbd>
+            <Search className="h-[19px] w-[19px]" />
           </button>
 
           {/* Contextual Help Drawer Trigger (?) */}
@@ -1059,8 +1049,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             collapsed ? "w-[72px]" : "w-[252px]"
           )}
         >
-          {/* Toggle Button matching image_fdbebc.png */}
-          <div className={cn("shrink-0 pt-3.5 pb-2", collapsed ? "px-3" : "px-3.5")}>
+          {/* Inline Menu Search (Expanded) / Expand Button (Collapsed) */}
+          <div className={cn("shrink-0 pt-3.5 pb-2", collapsed ? "px-3" : "px-3")}>
             {collapsed ? (
               <button
                 type="button"
@@ -1072,14 +1062,38 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <SidebarToggleGlyph direction="right" />
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => toggleCollapsed(true)}
-                className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-border bg-card px-3 text-xs font-medium text-muted-foreground shadow-rail-btn transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-primary"
-              >
-                <SidebarToggleGlyph direction="left" />
-                <span>Sembunyikan sidebar</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-subtle" />
+                  <input
+                    type="text"
+                    value={sidebarQuery}
+                    onChange={(e) => setSidebarQuery(e.target.value)}
+                    placeholder="Cari menu..."
+                    aria-label="Cari menu navigasi"
+                    className="h-9 w-full rounded-lg border border-border bg-muted/40 pl-8 pr-7 text-xs text-foreground placeholder:text-muted-subtle transition-colors focus:border-primary focus:bg-card focus:outline-none"
+                  />
+                  {sidebarQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSidebarQuery("")}
+                      aria-label="Hapus pencarian menu"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-subtle hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleCollapsed(true)}
+                  title="Ciutkan sidebar"
+                  aria-label="Ciutkan sidebar"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-primary"
+                >
+                  <SidebarToggleGlyph direction="left" />
+                </button>
+              </div>
             )}
           </div>
 
@@ -1169,20 +1183,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                                     )}
                                   >
                                     <span className="flex min-w-0 items-center gap-2">
-                                      {item.stepNumber !== undefined ? (
-                                        <span
-                                          className={cn(
-                                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold tabular-nums",
-                                            subActive
-                                              ? "bg-primary text-primary-foreground"
-                                              : "bg-muted text-muted-foreground"
-                                          )}
-                                        >
-                                          {item.stepNumber}
-                                        </span>
-                                      ) : (
-                                        <SubIcon className="h-3.5 w-3.5 shrink-0" />
-                                      )}
+                                      <SubIcon className="h-3.5 w-3.5 shrink-0" />
                                       <span className="truncate">{item.label}</span>
                                     </span>
                                     {subCount > 0 && (
@@ -1205,23 +1206,40 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           ) : (
             /* EXPANDED 6-GROUP WORKFLOW SIDEBAR (SMART ACCORDION) */
             <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-4">
-              {operationalGroups.length > 0 &&
-                renderGroupSection(
-                  operationalGroups,
-                  adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
-                  { collapsible: true }
-                )}
-              {adminGroups.length > 0 && (
-                <div
-                  className={cn(
-                    operationalGroups.length > 0 &&
-                      "border-t border-border pt-3"
-                  )}
-                >
-                  {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
-                    collapsible: true,
-                  })}
+              {displayedGroups.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border bg-muted/30 px-3 py-6 text-center">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Menu tidak ditemukan
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarQuery("")}
+                    className="mt-2 text-xs font-semibold text-primary hover:underline"
+                  >
+                    Reset
+                  </button>
                 </div>
+              ) : (
+                <>
+                  {operationalGroups.length > 0 &&
+                    renderGroupSection(
+                      operationalGroups,
+                      adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
+                      { collapsible: true }
+                    )}
+                  {adminGroups.length > 0 && (
+                    <div
+                      className={cn(
+                        operationalGroups.length > 0 &&
+                          "border-t border-border pt-3"
+                      )}
+                    >
+                      {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
+                        collapsible: true,
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </nav>
           )}
@@ -1289,28 +1307,68 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <nav className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
-                {operationalGroups.length > 0 &&
-                  renderGroupSection(
-                    operationalGroups,
-                    adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
-                    {
-                      collapsible: false,
-                      onNavigate: () => setMobileOpen(false),
-                    }
+              <div className="shrink-0 border-b border-border px-3 py-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-subtle" />
+                  <input
+                    type="text"
+                    value={sidebarQuery}
+                    onChange={(e) => setSidebarQuery(e.target.value)}
+                    placeholder="Cari menu..."
+                    aria-label="Cari menu navigasi"
+                    className="h-9 w-full rounded-lg border border-border bg-muted/40 pl-8 pr-7 text-xs text-foreground placeholder:text-muted-subtle transition-colors focus:border-primary focus:bg-card focus:outline-none"
+                  />
+                  {sidebarQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSidebarQuery("")}
+                      aria-label="Hapus pencarian menu"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-subtle hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   )}
-                {adminGroups.length > 0 && (
-                  <div
-                    className={cn(
-                      operationalGroups.length > 0 &&
-                        "border-t border-border pt-3"
-                    )}
-                  >
-                    {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
-                      collapsible: false,
-                      onNavigate: () => setMobileOpen(false),
-                    })}
+                </div>
+              </div>
+              <nav className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
+                {displayedGroups.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-border bg-muted/30 px-3 py-6 text-center">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      Menu tidak ditemukan
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarQuery("")}
+                      className="mt-2 text-xs font-semibold text-primary hover:underline"
+                    >
+                      Reset
+                    </button>
                   </div>
+                ) : (
+                  <>
+                    {operationalGroups.length > 0 &&
+                      renderGroupSection(
+                        operationalGroups,
+                        adminGroups.length > 0 ? NAV_ZONE_LABELS.OPERATIONAL : null,
+                        {
+                          collapsible: false,
+                          onNavigate: () => setMobileOpen(false),
+                        }
+                      )}
+                    {adminGroups.length > 0 && (
+                      <div
+                        className={cn(
+                          operationalGroups.length > 0 &&
+                            "border-t border-border pt-3"
+                        )}
+                      >
+                        {renderGroupSection(adminGroups, NAV_ZONE_LABELS.ADMIN, {
+                          collapsible: false,
+                          onNavigate: () => setMobileOpen(false),
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </nav>
               <div className="shrink-0 border-t border-border p-3">

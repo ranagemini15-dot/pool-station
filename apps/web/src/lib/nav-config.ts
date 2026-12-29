@@ -38,7 +38,6 @@ export interface NavItem {
   label: string;
   icon: LucideIcon;
   permission: Permission;
-  stepNumber?: number;
   description: string;
   keywords: string[];
 }
@@ -70,7 +69,7 @@ export const NAV_ZONE_LABELS: Record<NavZone, string> = {
 export const NAV_GROUPS: NavGroup[] = [
   {
     id: "monitor",
-    title: "1. Pantau Harian",
+    title: "Pantau Harian",
     shortLabel: "Pantau Harian",
     zone: "OPERATIONAL",
     icon: LayoutDashboard,
@@ -132,7 +131,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: "dispatch",
-    title: "2. Pemesanan & Perjalanan",
+    title: "Pemesanan & Perjalanan",
     shortLabel: "Pemesanan & Trip",
     zone: "OPERATIONAL",
     icon: CalendarRange,
@@ -143,7 +142,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Daftar Booking",
         icon: CalendarRange,
         permission: "view:bookings",
-        stepNumber: 1,
         description: "Semua pengajuan peminjaman kendaraan & surat jalan.",
         keywords: [
           "booking",
@@ -161,7 +159,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Persetujuan (Approval)",
         icon: CheckSquare,
         permission: "view:approvals",
-        stepNumber: 2,
         description: "Setujui, tolak, override darurat, dan delegasi Plt.",
         keywords: [
           "approval",
@@ -179,7 +176,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Penugasan & Jadwal Supir",
         icon: Users,
         permission: "view:drivers",
-        stepNumber: 3,
         description: "Kalender supir, banding tugas, dan pantau fatigue.",
         keywords: [
           "supir",
@@ -197,7 +193,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Pos Gate & Serah Terima QR",
         icon: QrCode,
         permission: "view:handover",
-        stepNumber: 4,
         description: "Check-out/in QR security, kunci, dan verifikasi foto.",
         keywords: [
           "handover",
@@ -217,7 +212,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: "finance",
-    title: "3. Biaya & Laporan",
+    title: "Biaya & Laporan",
     shortLabel: "Biaya & Laporan",
     zone: "OPERATIONAL",
     icon: PieChart,
@@ -302,7 +297,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: "maintenance",
-    title: "4. Perawatan & Insiden",
+    title: "Perawatan & Insiden",
     shortLabel: "Perawatan & Insiden",
     zone: "OPERATIONAL",
     icon: Wrench,
@@ -313,7 +308,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Temuan & Masalah (Issue)",
         icon: AlertTriangle,
         permission: "view:issues",
-        stepNumber: 1,
         description: "Triage keluhan supir, defect ringan, dan status NO_GO.",
         keywords: [
           "issue",
@@ -333,7 +327,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Work Order & Servis Berkala",
         icon: Wrench,
         permission: "view:maintenance",
-        stepNumber: 2,
         description: "Jadwal servis PM, surat perintah bengkel, dan biaya WO.",
         keywords: [
           "work order",
@@ -352,7 +345,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Suku Cadang & PO",
         icon: Boxes,
         permission: "view:maintenance",
-        stepNumber: 3,
         description: "Stok sparepart, pemakaian WO, dan Purchase Order.",
         keywords: [
           "parts",
@@ -369,7 +361,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Insiden, Asuransi & E-TLE",
         icon: Shield,
         permission: "view:incidents",
-        stepNumber: 4,
         description: "Laporan kecelakaan, klaim asuransi, dan tilang E-TLE.",
         keywords: [
           "insiden",
@@ -386,7 +377,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: "master",
-    title: "5. Armada & Master Data",
+    title: "Armada & Master Data",
     shortLabel: "Armada & Master",
     zone: "ADMIN",
     icon: CarFront,
@@ -544,7 +535,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: "system",
-    title: "6. Pengaturan Sistem",
+    title: "Pengaturan Sistem",
     shortLabel: "Pengaturan Sistem",
     zone: "ADMIN",
     icon: Settings2,
@@ -668,7 +659,7 @@ export const EXTRA_COMMAND_ITEMS: SearchableNavItem[] = [
     label: "Matriks RBAC",
     icon: ShieldCheck,
     permission: "view:settings_users",
-    group: "6. Pengaturan Sistem",
+    group: "Pengaturan Sistem",
     description: "Perbandingan izin per role dan custom permission.",
     keywords: ["rbac", "matriks", "matrix", "izin", "permission", "role"],
   },
@@ -718,7 +709,7 @@ export function getBreadcrumbForPath(
     return ["Bantuan", "Pusat Bantuan & Panduan"];
   }
   if (pathname === "/settings/rbac") {
-    return ["6. Pengaturan Sistem", "Matriks RBAC"];
+    return ["Pengaturan Sistem", "Matriks RBAC"];
   }
 
   // Exact match
@@ -746,6 +737,36 @@ export function getBreadcrumbForPath(
     return [bestGroup.title, bestItem.label];
   }
   return ["Pool Station"];
+}
+
+export function filterNavGroupsByQuery(
+  groups: NavGroup[],
+  query: string
+): NavGroup[] {
+  const tokens = query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return groups;
+
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        const haystack = [
+          item.label,
+          item.description,
+          group.title,
+          item.href,
+          ...item.keywords,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
 }
 
 export function searchNavItems(

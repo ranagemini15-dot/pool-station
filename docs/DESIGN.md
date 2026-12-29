@@ -59,12 +59,12 @@ Dokumen ini menjadi satu-satunya acuan visual resmi Pool Station dengan pendekat
 ## 3. Arsitektur Shell & Navigasi 6 Grup Berbasis Alur Proses (`nav-config.ts` + `AppShell.tsx`)
 
 * **Satu Sumber Kebenaran Navigasi (`apps/web/src/lib/nav-config.ts`):**
-  * Memuat 6 grup yang dibagi menjadi **Zona Operasional Harian** *(1. Pantau Harian, 2. Pemesanan & Perjalanan, 3. Biaya & Laporan, 4. Perawatan & Insiden)* dan **Zona Data Master & Pengaturan** *(5. Armada & Master Data, 6. Pengaturan Sistem)*.
-  * Grup berurutan (Grup 2 & Grup 4) menampilkan penanda nomor langkah (`1`–`4`, `tabular-nums`) langsung di sidebar agar urutan proses jelas tanpa menambah *step bar* di kanvas halaman.
+  * Memuat 6 grup tanpa nomor yang dibagi menjadi **Zona Operasional Harian** *(Pantau Harian, Pemesanan & Perjalanan, Biaya & Laporan, Perawatan & Insiden)* dan **Zona Data Master & Pengaturan** *(Armada & Master Data, Pengaturan Sistem)*.
+  * Seluruh item menu menggunakan ikon Lucide bersih (tanpa nomor urut).
 * **Sidebar Dual-Mode (`sticky top-14 h-[calc(100vh-3.5rem)]`):**
-  * Mode terbuka (`252px`, **default desktop**): tombol `Sembunyikan sidebar` ber-border tipis, **Smart Accordion** (grup Operasional terbuka otomatis, grup Administrasi terlipat otomatis dan auto-open saat halaman di dalamnya aktif), menu aktif berlatar **Ice Teal (`#E8F5F7`)** teks `#0E7C86`, badge counter halus untuk Approvals, Banding Supir, & Issues.
+  * Mode terbuka (`252px`, **default desktop**): bagian atas berisi input **Pencarian Menu live** (`Cari menu...`) + tombol ikon kompak untuk menciutkan sidebar; **Smart Accordion** (grup Operasional terbuka otomatis, grup Administrasi terlipat otomatis dan auto-open saat halaman di dalamnya aktif), menu aktif berlatar **Ice Teal (`#E8F5F7`)** teks `#0E7C86`, badge counter halus untuk Approvals, Banding Supir, & Issues.
   * Mode ciut (`72px`): **6 ikon sinkron 1-ke-1** dengan 6 grup mode terbuka, pemisah garis tipis antara Zona Operasional dan Administrasi, serta flyout hover dengan urutan item dan badge yang identik.
-* **Top Bar (`h-14`):** Breadcrumb otomatis di kiri; kanan berisi ikon cloud status API, pill **Pencarian Cepat berbasis Intent (`Ctrl+K`)** yang mencocokkan nama menu, deskripsi, dan kata kunci tugas (`gps`, `tangki`, `bon`, `banding`, `minio`, `tco`), bantuan kontekstual (`?`), Pool Scope Popover, Alert Center, User Profile Popover, dan 1 tombol CTA utama (`+ Booking`).
+* **Top Bar (`h-14`):** Breadcrumb otomatis di kiri; kanan berisi ikon cloud status API, ikon pencarian cepat berbasis intent (`Ctrl+K`), bantuan kontekstual (`?`), Pool Scope Popover, Alert Center, User Profile Popover, dan 1 tombol CTA utama (`+ Booking`).
 
 ---
 
