@@ -28,10 +28,11 @@ import { MetricStatCard } from "@/components/ui/MetricStatCard";
 import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { RouteGuard } from "@/components/domain/RoleContext";
+import { FleetEfficiencyTab } from "@/components/domain/FleetEfficiencyTab";
 import { TripFlightReportTab } from "@/components/domain/TripFlightReportTab";
 import { cn } from "@/lib/utils";
 
-type ReportTab = "trips" | "tco" | "carpool" | "drivers" | "fuel";
+type ReportTab = "trips" | "efficiency" | "tco" | "carpool" | "drivers" | "fuel";
 
 function downloadCSV(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const esc = (v: string | number) => `"${String(v).replaceAll('"', '""')}"`;
@@ -173,7 +174,8 @@ function ReportsContent() {
       <div className="no-print flex flex-wrap gap-2 border-b border-border pb-2">
         {[
           { key: "trips" as ReportTab, label: "Laporan Perjalanan (Pre/Post-Flight)" },
-          { key: "tco" as ReportTab, label: "True TCO Armada" },
+          { key: "efficiency" as ReportTab, label: "Efisiensi Armada & True TCO" },
+          { key: "tco" as ReportTab, label: "True TCO Armada (Legacy)" },
           { key: "carpool" as ReportTab, label: `Peluang Carpool (${carpools.length})` },
           { key: "drivers" as ReportTab, label: `Skor Supir (${scores.length})` },
           { key: "fuel" as ReportTab, label: `Anomali BBM (${fuel?.anomaly_count ?? 0})` },
@@ -195,6 +197,8 @@ function ReportsContent() {
       </div>
 
       {tab === "trips" && <TripFlightReportTab />}
+
+      {tab === "efficiency" && <FleetEfficiencyTab />}
 
       {tab === "tco" && (
         <Card>

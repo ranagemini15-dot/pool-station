@@ -82,30 +82,36 @@ type HandoverRequest struct {
 
 // TripExpense represents a row in ops_trip_expenses.
 type TripExpense struct {
-	ID             uuid.UUID  `json:"id"`
-	TenantID       uuid.UUID  `json:"tenant_id"`
-	BookingID      uuid.UUID  `json:"booking_id"`
-	VehicleID      uuid.UUID  `json:"vehicle_id"`
-	FleetCardID    *uuid.UUID `json:"fleet_card_id,omitempty"`
-	ExpenseType    string     `json:"expense_type"`
-	Amount         float64    `json:"amount"`
-	Liters         *float64   `json:"liters,omitempty"`
-	CostCenterCode *string    `json:"cost_center_code,omitempty"`
-	ReceiptURL     *string    `json:"receipt_url,omitempty"`
-	BilledTo       string     `json:"billed_to"`
-	SubmittedBy    uuid.UUID  `json:"submitted_by"`
-	CreatedAt      time.Time  `json:"created_at"`
+	ID                uuid.UUID  `json:"id"`
+	TenantID          uuid.UUID  `json:"tenant_id"`
+	BookingID         uuid.UUID  `json:"booking_id"`
+	VehicleID         uuid.UUID  `json:"vehicle_id"`
+	FleetCardID       *uuid.UUID `json:"fleet_card_id,omitempty"`
+	ExpenseType       string     `json:"expense_type"`
+	Amount            float64    `json:"amount"`
+	Liters            *float64   `json:"liters,omitempty"`
+	FuelTypeCode      *string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter *float64   `json:"unit_price_per_liter,omitempty"`
+	IsFullTank        bool       `json:"is_full_tank"`
+	CostCenterCode    *string    `json:"cost_center_code,omitempty"`
+	ReceiptURL        *string    `json:"receipt_url,omitempty"`
+	BilledTo          string     `json:"billed_to"`
+	SubmittedBy       uuid.UUID  `json:"submitted_by"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 // CreateExpenseRequest is the payload for POST /api/v1/bookings/{id}/expenses.
 type CreateExpenseRequest struct {
-	ExpenseType    string     `json:"expense_type"`
-	Amount         float64    `json:"amount"`
-	Liters         *float64   `json:"liters,omitempty"`
-	FleetCardID    *uuid.UUID `json:"fleet_card_id,omitempty"`
-	CostCenterCode *string    `json:"cost_center_code,omitempty"`
-	BilledTo       string     `json:"billed_to"`
-	ReceiptURL     *string    `json:"receipt_url,omitempty"`
+	ExpenseType       string     `json:"expense_type"`
+	Amount            float64    `json:"amount"`
+	Liters            *float64   `json:"liters,omitempty"`
+	FuelTypeCode      *string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter *float64   `json:"unit_price_per_liter,omitempty"`
+	IsFullTank        bool       `json:"is_full_tank"`
+	FleetCardID       *uuid.UUID `json:"fleet_card_id,omitempty"`
+	CostCenterCode    *string    `json:"cost_center_code,omitempty"`
+	BilledTo          string     `json:"billed_to"`
+	ReceiptURL        *string    `json:"receipt_url,omitempty"`
 }
 
 // WorkOrder represents a row in ops_work_orders.

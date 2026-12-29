@@ -656,6 +656,9 @@ class PoolStationApi {
     required String expenseCategory,
     required double amount,
     double? liters,
+    String? fuelTypeCode,
+    double? unitPricePerLiter,
+    bool isFullTank = false,
     String? merchantName,
     String? description,
     required String receiptImageUrl,
@@ -673,6 +676,11 @@ class PoolStationApi {
           'expense_category': expenseCategory.trim().toUpperCase(),
           'amount': amount,
           if (liters != null && liters > 0) 'liters': liters,
+          if (fuelTypeCode != null && fuelTypeCode.trim().isNotEmpty)
+            'fuel_type_code': fuelTypeCode.trim().toUpperCase(),
+          if (unitPricePerLiter != null && unitPricePerLiter > 0)
+            'unit_price_per_liter': unitPricePerLiter,
+          'is_full_tank': isFullTank,
           if (merchantName != null && merchantName.trim().isNotEmpty)
             'merchant_name': merchantName.trim(),
           if (description != null && description.trim().isNotEmpty)
@@ -692,6 +700,9 @@ class PoolStationApi {
     String? expenseCategory,
     double? amount,
     double? liters,
+    String? fuelTypeCode,
+    double? unitPricePerLiter,
+    bool? isFullTank,
     String? merchantName,
     String? description,
     String? receiptImageUrl,
@@ -705,6 +716,11 @@ class PoolStationApi {
             'expense_category': expenseCategory.trim().toUpperCase(),
           if (amount != null) 'amount': amount,
           if (liters != null) 'liters': liters,
+          if (fuelTypeCode != null)
+            'fuel_type_code': fuelTypeCode.trim().toUpperCase(),
+          if (unitPricePerLiter != null)
+            'unit_price_per_liter': unitPricePerLiter,
+          if (isFullTank != null) 'is_full_tank': isFullTank,
           if (merchantName != null) 'merchant_name': merchantName.trim(),
           if (description != null) 'description': description.trim(),
           if (receiptImageUrl != null && receiptImageUrl.trim().isNotEmpty)
@@ -713,6 +729,44 @@ class PoolStationApi {
         },
       );
       return DriverExpenseReportModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<TrackingConfigModel> getTrackingConfig({
+    String? vehicleId,
+    String? driverMode,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/geo/tracking-config',
+        queryParameters: <String, dynamic>{
+          if (vehicleId != null && vehicleId.trim().isNotEmpty)
+            'vehicle_id': vehicleId.trim(),
+          if (driverMode != null && driverMode.trim().isNotEmpty)
+            'driver_mode': driverMode.trim().toUpperCase(),
+        },
+      );
+      return TrackingConfigModel.fromJson(_dataMap(res.data));
+    } on DioException catch (e) {
+      throw _unwrapError(e);
+    }
+  }
+
+  Future<List<FuelTypeRefModel>> getFuelTypeReferences() async {
+    try {
+      final res = await _dio.get<dynamic>(
+        '/references',
+        queryParameters: <String, dynamic>{
+          'category': 'FUEL_TYPE',
+          'is_active': true,
+        },
+      );
+      return _dataList(res.data)
+          .map(FuelTypeRefModel.fromJson)
+          .where((f) => f.code.isNotEmpty)
+          .toList();
     } on DioException catch (e) {
       throw _unwrapError(e);
     }

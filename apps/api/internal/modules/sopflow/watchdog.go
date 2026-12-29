@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"pool-station/api/internal/modules/geo"
 )
 
 // StartWatchdogWorkers runs GPS 10-minute silence & 30-minute key-return watchdogs every 60s.
@@ -84,9 +86,16 @@ func (h *Handler) checkGPSSilenceTenant(ctx context.Context, tx pgx.Tx, tenantID
 		silenceMin = 10
 	}
 
+	trackingPol, _ := geo.LoadTrackingPolicy(ctx, tx, tenantID)
+	if !trackingPol.LiveTrackingEnabled || trackingPol.GPSWatchdogMode == "OFF" {
+		return nil
+	}
+
 	rows, err := tx.Query(ctx, `
 SELECT w.booking_id, b.booking_code, b.vehicle_id, b.requester_id, d.user_id,
-       COALESCE(v.plate_number, ''), COALESCE(u.full_name, ''), COALESCE(u.phone, ''),
+       COALESCE(v.plate_number, ''), COALESCE(v.tracking_override, 'DEFAULT'),
+       COALESCE(b.driver_mode::text, 'INTERNAL_DRIVER'),
+       COALESCE(u.full_name, ''), COALESCE(u.phone, ''),
        EXTRACT(EPOCH FROM (NOW() - COALESCE(w.last_telemetry_at, w.gate_checkout_at, w.updated_at))) / 60.0 AS silent_mins
 FROM bkg_sop_workflows w
 JOIN bkg_bookings b ON b.id = w.booking_id AND b.tenant_id = w.tenant_id
@@ -113,14 +122,19 @@ WHERE w.tenant_id = $1
 		subjectName  string
 		subjectPhone string
 		silentMins   int
+		watchdogMode string
 	}
 	targets := make([]alertTarget, 0)
 	for rows.Next() {
 		var bkgID, vehID, reqID uuid.UUID
 		var drvUID uuid.NullUUID
-		var bkgCode, plate, name, phone string
+		var bkgCode, plate, vehOverride, driverMode, name, phone string
 		var mins float64
-		if err := rows.Scan(&bkgID, &bkgCode, &vehID, &reqID, &drvUID, &plate, &name, &phone, &mins); err == nil {
+		if err := rows.Scan(&bkgID, &bkgCode, &vehID, &reqID, &drvUID, &plate, &vehOverride, &driverMode, &name, &phone, &mins); err == nil {
+			eff := geo.ResolveTrackingConfig(trackingPol, vehOverride, driverMode)
+			if !eff.TrackingActive || eff.WatchdogMode == "OFF" {
+				continue
+			}
 			subj := reqID
 			if drvUID.Valid {
 				subj = drvUID.UUID
@@ -134,6 +148,7 @@ WHERE w.tenant_id = $1
 				subjectName:  name,
 				subjectPhone: phone,
 				silentMins:   int(mins),
+				watchdogMode: eff.WatchdogMode,
 			})
 		}
 	}
@@ -141,6 +156,24 @@ WHERE w.tenant_id = $1
 
 	notifications := make([]watchdogNotification, 0, len(targets))
 	for _, t := range targets {
+		if t.watchdogMode == "SHADOW_LOG_ONLY" {
+			// Mode uji coba: catat observasi audit log saja TANPA penalti skor kepatuhan / notifikasi.
+			_, _ = tx.Exec(ctx, `
+UPDATE bkg_sop_workflows
+SET gps_alert_last_sent_at = NOW(),
+    updated_at = NOW()
+WHERE tenant_id = $1 AND booking_id = $2
+`, tenantID, t.bookingID)
+
+			writeAuditLog(ctx, tx, tenantID, "SYSTEM", nil, "SYSTEM", "GEOFENCE", "GPS_WATCHDOG_SHADOW_LOG", "bkg_bookings", t.bookingID.String(), map[string]any{
+				"booking_code":    t.bookingCode,
+				"subject_user_id": t.subjectUID,
+				"silence_minutes": t.silentMins,
+				"watchdog_mode":   "SHADOW_LOG_ONLY",
+			}, fmt.Sprintf("[SHADOW] Sinyal GPS tidak terdeteksi selama %d menit (tanpa penalti)", t.silentMins), "API")
+			continue
+		}
+
 		_, _ = tx.Exec(ctx, `
 INSERT INTO aud_user_compliance_logs (
 tenant_id, user_id, booking_id, vehicle_id,
@@ -160,6 +193,7 @@ WHERE tenant_id = $1 AND booking_id = $2
 			"booking_code":    t.bookingCode,
 			"subject_user_id": t.subjectUID,
 			"silence_minutes": t.silentMins,
+			"watchdog_mode":   "STRICT_ALERT",
 		}, fmt.Sprintf("Sinyal GPS tidak terdeteksi selama %d menit saat perjalanan aktif", t.silentMins), "API")
 
 		notifications = append(notifications, watchdogNotification{

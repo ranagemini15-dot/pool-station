@@ -86,6 +86,13 @@ export interface TenantPolicy {
   telemetry_retention_days: number;
   allow_personal_trip_global: boolean;
   allow_external_driver_global: boolean;
+  live_tracking_enabled: boolean;
+  gps_watchdog_mode: "OFF" | "SHADOW_LOG_ONLY" | "STRICT_ALERT";
+  tracking_internal_driver: boolean;
+  tracking_self_drive: boolean;
+  tracking_external_driver: boolean;
+  gps_ping_moving_sec: number;
+  gps_ping_idle_sec: number;
   updated_at?: string;
 }
 
@@ -156,6 +163,11 @@ export interface Vehicle {
   allow_personal_trip: boolean;
   allow_external_driver: boolean;
   includes_vendor_driver: boolean;
+  tracking_override?: "DEFAULT" | "FORCE_ON" | "FORCE_OFF" | "HARDWARE_GPS";
+  tank_capacity_liters?: number;
+  baseline_km_per_liter?: number;
+  default_fuel_type_code?: string;
+  annual_fixed_cost_idr?: number;
   is_replacement_unit: boolean;
   replaces_vehicle_id?: string;
   is_active: boolean;
@@ -1022,6 +1034,9 @@ export interface CreateExpensePayload {
   expense_type: "FUEL" | "ETOLL" | "PARKING" | "WASH" | "FINE" | "OTHER";
   amount: number;
   liters?: number;
+  fuel_type_code?: string;
+  unit_price_per_liter?: number;
+  is_full_tank?: boolean;
   fleet_card_id?: string;
   cost_center_code?: string;
   billed_to: "COMPANY" | "PERSONAL";
@@ -1255,6 +1270,9 @@ export interface DriverExpenseReport {
   expense_category: DriverExpenseCategory;
   amount: number;
   liters?: number;
+  fuel_type_code?: string;
+  unit_price_per_liter?: number;
+  is_full_tank?: boolean;
   merchant_name?: string;
   description?: string;
   receipt_image_url: string;
@@ -1280,6 +1298,9 @@ export interface CreateDriverExpensePayload {
   expense_category: DriverExpenseCategory;
   amount: number;
   liters?: number;
+  fuel_type_code?: string;
+  unit_price_per_liter?: number;
+  is_full_tank?: boolean;
   merchant_name?: string;
   description?: string;
   receipt_image_url: string;
@@ -1290,6 +1311,9 @@ export interface UpdateDriverExpensePayload {
   expense_category?: DriverExpenseCategory;
   amount?: number;
   liters?: number;
+  fuel_type_code?: string;
+  unit_price_per_liter?: number;
+  is_full_tank?: boolean;
   merchant_name?: string;
   description?: string;
   receipt_image_url?: string;
@@ -1422,12 +1446,41 @@ export interface TripFlightExpense {
   expense_category: string;
   amount: number;
   liters?: number;
+  fuel_type_code?: string;
+  unit_price_per_liter?: number;
+  is_full_tank?: boolean;
   merchant_name?: string;
   description?: string;
   receipt_image_url: string;
   billed_to: "COMPANY" | "PERSONAL";
   status: string;
   expense_date: string;
+}
+
+export interface FuelEfficiencyAnalytics {
+  odometer_delta_km?: number;
+  gps_distance_km?: number;
+  gps_point_count: number;
+  distance_variance_pct?: number;
+  tank_capacity_liters?: number;
+  baseline_km_per_liter?: number;
+  start_fuel_pct?: number;
+  end_fuel_pct?: number;
+  total_fuel_cost_idr: number;
+  total_fuel_liters: number;
+  total_trip_cost_idr: number;
+  cash_out_fuel_cost_per_km?: number;
+  cash_out_total_cost_per_km?: number;
+  raw_km_per_liter?: number;
+  estimated_liters_used?: number;
+  tank_adjusted_km_per_liter?: number;
+  tank_adjusted_cost_per_km?: number;
+  tank_adjusted_status: "OK" | "INSUFFICIENT_DATA";
+  tank_remaining_note?: string;
+  full_to_full_km_per_liter?: number;
+  full_to_full_cost_per_km?: number;
+  full_to_full_status: "OK" | "INSUFFICIENT_DATA";
+  fuel_anomaly_flags: string[];
 }
 
 export interface TripFlightLinkedIssue {
@@ -1548,6 +1601,101 @@ export interface TripFlightDossier extends TripFlightReportItem {
   linked_issues: TripFlightLinkedIssue[];
   impacted_bookings: ImpactedBookingSummary[];
   active_warranties: VehicleWarrantyInfo[];
+  fuel_efficiency_analytics?: FuelEfficiencyAnalytics;
+}
+
+export interface EffectiveTrackingConfig {
+  tracking_active: boolean;
+  watchdog_mode: "OFF" | "SHADOW_LOG_ONLY" | "STRICT_ALERT";
+  ping_moving_sec: number;
+  ping_idle_sec: number;
+  vehicle_override: "DEFAULT" | "FORCE_ON" | "FORCE_OFF" | "HARDWARE_GPS";
+  driver_mode: string;
+  reason_label: string;
+}
+
+export interface VehicleEfficiencyItem {
+  rank: number;
+  vehicle_id: string;
+  plate_number: string;
+  brand_model: string;
+  category: string;
+  ownership_type: "OWNED" | "RENTED";
+  pool_id?: string;
+  pool_name?: string;
+  tracking_override: string;
+  tank_capacity_liters?: number;
+  default_fuel_type_code?: string;
+  total_trips: number;
+  total_km: number;
+  active_hours: number;
+  total_fuel_liters: number;
+  total_fuel_cost_idr: number;
+  total_toll_parking_idr: number;
+  total_maintenance_cost_idr: number;
+  fixed_cost_prorated_idr: number;
+  over_quota_penalty_idr: number;
+  km_quota_limit?: number;
+  avg_km_per_liter?: number;
+  baseline_km_per_liter?: number;
+  variance_vs_baseline_pct?: number;
+  fuel_cost_per_km?: number;
+  maintenance_cost_per_km?: number;
+  running_cost_per_km?: number;
+  true_tco_total_idr: number;
+  true_tco_per_km?: number;
+  utilization_pct: number;
+  low_utilization_flag: boolean;
+  efficiency_grade:
+    | "EFISIEN"
+    | "PERLU_TUNE_UP"
+    | "BOROS_EVALUASI"
+    | "BELUM_ADA_DATA";
+}
+
+export interface FleetEfficiencySummary {
+  total_vehicles: number;
+  evaluated_vehicles: number;
+  fleet_total_km: number;
+  fleet_total_tco_idr: number;
+  fleet_avg_km_per_liter?: number;
+  fleet_avg_tco_per_km?: number;
+  most_efficient_vehicle?: VehicleEfficiencyItem;
+  least_efficient_vehicle?: VehicleEfficiencyItem;
+}
+
+export interface OwnershipComparisonItem {
+  category: string;
+  ownership_type: "OWNED" | "RENTED";
+  vehicle_count: number;
+  total_km: number;
+  avg_km_per_liter?: number;
+  avg_running_cost_per_km?: number;
+  avg_tco_per_km?: number;
+  total_tco_idr: number;
+}
+
+export interface FleetEfficiencyResponse {
+  period_from: string;
+  period_to: string;
+  period_days: number;
+  sort_by: string;
+  summary: FleetEfficiencySummary;
+  ownership_comparison: OwnershipComparisonItem[];
+  vehicles: VehicleEfficiencyItem[];
+}
+
+export interface DriverEfficiencyItem {
+  driver_id: string;
+  driver_name: string;
+  driver_type: string;
+  trip_count: number;
+  total_km: number;
+  total_liters: number;
+  total_fuel_cost_idr: number;
+  avg_km_per_liter?: number;
+  fuel_cost_per_km?: number;
+  anomaly_count: number;
 }
 
 export interface PushDeliveryLogItem {

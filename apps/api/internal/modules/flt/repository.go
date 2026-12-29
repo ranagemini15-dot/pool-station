@@ -53,6 +53,11 @@ const vehicleSelectColumns = `
 	allow_personal_trip,
 	allow_external_driver,
 	includes_vendor_driver,
+	tracking_override,
+	tank_capacity_liters::double precision,
+	baseline_km_per_liter::double precision,
+	default_fuel_type_code,
+	COALESCE(annual_fixed_cost_idr, 0)::double precision,
 	is_replacement_unit,
 	replaces_vehicle_id,
 	is_active,
@@ -97,6 +102,11 @@ func scanVehicle(row pgx.Row) (*Vehicle, error) {
 		&v.AllowPersonalTrip,
 		&v.AllowExternalDriver,
 		&v.IncludesVendorDriver,
+		&v.TrackingOverride,
+		&v.TankCapacityLiters,
+		&v.BaselineKMPerLiter,
+		&v.DefaultFuelTypeCode,
+		&v.AnnualFixedCostIDR,
 		&v.IsReplacementUnit,
 		&v.ReplacesVehicleID,
 		&v.IsActive,
@@ -231,7 +241,12 @@ func (r *Repository) CreateVehicle(ctx context.Context, tx pgx.Tx, tenantID uuid
 			km_quota_limit,
 			allow_personal_trip,
 			allow_external_driver,
-			includes_vendor_driver
+			includes_vendor_driver,
+			tracking_override,
+			tank_capacity_liters,
+			baseline_km_per_liter,
+			default_fuel_type_code,
+			annual_fixed_cost_idr
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
 			$11::public.vehicle_category,
@@ -242,10 +257,20 @@ func (r *Repository) CreateVehicle(ctx context.Context, tx pgx.Tx, tenantID uuid
 			NULLIF($21, '')::date, $22, $23,
 			$24::public.vehicle_ownership,
 			$25, $26, NULLIF($27, '')::date, NULLIF($28, '')::date, $29, $30,
-			$31, $32, $33
+			$31, $32, $33,
+			COALESCE(NULLIF($34, ''), 'DEFAULT'), $35, $36, NULLIF($37, ''), $38
 		)
 		RETURNING %s
 	`, vehicleSelectColumns)
+
+	trackingOverride := "DEFAULT"
+	if req.TrackingOverride != nil && strings.TrimSpace(*req.TrackingOverride) != "" {
+		trackingOverride = strings.ToUpper(strings.TrimSpace(*req.TrackingOverride))
+	}
+	annualFixed := 0.0
+	if req.AnnualFixedCostIDR != nil && *req.AnnualFixedCostIDR >= 0 {
+		annualFixed = *req.AnnualFixedCostIDR
+	}
 
 	return scanVehicle(tx.QueryRow(
 		ctx,
@@ -283,6 +308,11 @@ func (r *Repository) CreateVehicle(ctx context.Context, tx pgx.Tx, tenantID uuid
 		allowPersonal,
 		allowExternal,
 		includesVendor,
+		trackingOverride,
+		req.TankCapacityLiters,
+		req.BaselineKMPerLiter,
+		ptrStr(req.DefaultFuelTypeCode),
+		annualFixed,
 	))
 }
 
@@ -303,11 +333,17 @@ func (r *Repository) UpdateVehicle(ctx context.Context, tx pgx.Tx, v Vehicle) (*
 			contract_start_date = NULLIF($12, '')::date,
 			contract_end_date = NULLIF($13, '')::date,
 			monthly_rental_cost = $14,
+			monthly_depreciation = $20,
 			km_quota_limit = $15,
 			allow_personal_trip = $16,
 			allow_external_driver = $17,
 			includes_vendor_driver = $18,
-			is_active = $19
+			is_active = $19,
+			tracking_override = COALESCE(NULLIF($21, ''), 'DEFAULT'),
+			tank_capacity_liters = $22,
+			baseline_km_per_liter = $23,
+			default_fuel_type_code = NULLIF($24, ''),
+			annual_fixed_cost_idr = $25
 		WHERE tenant_id = $1 AND id = $2
 		RETURNING %s
 	`, vehicleSelectColumns)
@@ -334,6 +370,12 @@ func (r *Repository) UpdateVehicle(ctx context.Context, tx pgx.Tx, v Vehicle) (*
 		v.AllowExternalDriver,
 		v.IncludesVendorDriver,
 		v.IsActive,
+		v.MonthlyDepreciation,
+		v.TrackingOverride,
+		v.TankCapacityLiters,
+		v.BaselineKMPerLiter,
+		ptrStr(v.DefaultFuelTypeCode),
+		v.AnnualFixedCostIDR,
 	))
 }
 

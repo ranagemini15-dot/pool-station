@@ -102,6 +102,32 @@ func (s *Service) CreateGeofence(ctx context.Context, req CreateGeofenceRequest)
 	return created, nil
 }
 
+// GetTrackingConfig resolves the effective 3-layer GPS tracking config for a vehicle & driver mode.
+func (s *Service) GetTrackingConfig(ctx context.Context, vehicleID *uuid.UUID, driverMode string) (*EffectiveTrackingConfig, error) {
+	meta, ok := middleware.GetRequestMeta(ctx)
+	if !ok || meta.TenantID == uuid.Nil {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TENANT_ID", "Header X-Tenant-ID wajib diisi")
+	}
+
+	var cfg EffectiveTrackingConfig
+	err := pkg.WithTenantTx(ctx, s.pool, meta.TenantID, func(tx pgx.Tx) error {
+		pol, err := LoadTrackingPolicy(ctx, tx, meta.TenantID)
+		if err != nil {
+			return err
+		}
+		ov := "DEFAULT"
+		if vehicleID != nil && *vehicleID != uuid.Nil {
+			ov = LoadVehicleTrackingOverride(ctx, tx, meta.TenantID, *vehicleID)
+		}
+		cfg = ResolveTrackingConfig(pol, ov, driverMode)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 func (s *Service) IngestTelemetry(ctx context.Context, req TelemetryIngestRequest) (*TelemetryLocation, *GeofenceAlert, error) {
 	meta, ok := middleware.GetRequestMeta(ctx)
 	if !ok || meta.TenantID == uuid.Nil {
@@ -142,9 +168,26 @@ func (s *Service) IngestTelemetry(ctx context.Context, req TelemetryIngestReques
 			}
 			return err
 		}
-		a, err := s.repo.CheckOperationalZoneAlert(ctx, tx, meta.TenantID, req)
-		if err != nil {
-			return err
+
+		// Evaluasi kebijakan tracking 3 lapis sebelum membuat alert geofence/penalti
+		pol, _ := LoadTrackingPolicy(ctx, tx, meta.TenantID)
+		ov := LoadVehicleTrackingOverride(ctx, tx, meta.TenantID, req.VehicleID)
+		driverMode := ""
+		if req.BookingID != nil && *req.BookingID != uuid.Nil {
+			var dm sql.NullString
+			_ = tx.QueryRow(ctx, `SELECT driver_mode::text FROM bkg_bookings WHERE tenant_id = $1 AND id = $2`, meta.TenantID, *req.BookingID).Scan(&dm)
+			if dm.Valid {
+				driverMode = dm.String
+			}
+		}
+		eff := ResolveTrackingConfig(pol, ov, driverMode)
+
+		var a *GeofenceAlert
+		if eff.TrackingActive && eff.WatchdogMode == "STRICT_ALERT" {
+			a, err = s.repo.CheckOperationalZoneAlert(ctx, tx, meta.TenantID, req)
+			if err != nil {
+				return err
+			}
 		}
 		s.updateTripTelemetryMetrics(ctx, tx, meta.TenantID, req.BookingID, req.DriverAssignmentID, req.SpeedKMH, req.BatteryLevel, req.IsCharging, req.IsMockLocation, req.RecordedAt)
 		saved = loc

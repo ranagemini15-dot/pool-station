@@ -309,24 +309,34 @@ func (r *Repository) InsertTripExpense(ctx context.Context, tx pgx.Tx, tenantID,
 	const query = `
 		INSERT INTO ops_trip_expenses (
 			tenant_id, booking_id, vehicle_id, fleet_card_id, expense_type,
-			amount, liters, cost_center_code, receipt_url, billed_to, submitted_by
+			amount, liters, fuel_type_code, unit_price_per_liter, is_full_tank,
+			cost_center_code, receipt_url, billed_to, submitted_by
 		) VALUES (
 			$1, $2, $3, $4, $5::public.expense_type,
-			$6, $7, $8, $9, $10::public.cost_bearer_type, $11
+			$6, $7, NULLIF($8, ''), $9, $10,
+			$11, $12, $13::public.cost_bearer_type, $14
 		)
 		RETURNING
 			id, tenant_id, booking_id, vehicle_id, fleet_card_id, expense_type::text,
-			amount::double precision, liters::double precision, cost_center_code,
-			receipt_url, billed_to::text, submitted_by, created_at
+			amount::double precision, liters::double precision,
+			fuel_type_code, unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE),
+			cost_center_code, receipt_url, billed_to::text, submitted_by, created_at
 	`
+	fuelCode := ""
+	if req.FuelTypeCode != nil {
+		fuelCode = strings.ToUpper(strings.TrimSpace(*req.FuelTypeCode))
+	}
 	var e TripExpense
 	err := tx.QueryRow(
 		ctx, query,
 		tenantID, bookingID, vehicleID, req.FleetCardID, req.ExpenseType,
-		req.Amount, req.Liters, req.CostCenterCode, req.ReceiptURL, req.BilledTo, submittedBy,
+		req.Amount, req.Liters, fuelCode, req.UnitPricePerLiter, req.IsFullTank,
+		req.CostCenterCode, req.ReceiptURL, req.BilledTo, submittedBy,
 	).Scan(
 		&e.ID, &e.TenantID, &e.BookingID, &e.VehicleID, &e.FleetCardID, &e.ExpenseType,
-		&e.Amount, &e.Liters, &e.CostCenterCode, &e.ReceiptURL, &e.BilledTo, &e.SubmittedBy, &e.CreatedAt,
+		&e.Amount, &e.Liters,
+		&e.FuelTypeCode, &e.UnitPricePerLiter, &e.IsFullTank,
+		&e.CostCenterCode, &e.ReceiptURL, &e.BilledTo, &e.SubmittedBy, &e.CreatedAt,
 	)
 	if err != nil {
 		return nil, err

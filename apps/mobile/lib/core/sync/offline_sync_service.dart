@@ -347,14 +347,18 @@ class OfflineSyncNotifier extends Notifier<OfflineSyncState> {
     final payload = item.decodedPayload;
     payload['client_created_at'] = item.clientCreatedAt;
     if (uploadedUrls.isNotEmpty) {
-      final existingRaw = payload['photo_urls'];
-      final existing = existingRaw is List
-          ? existingRaw.map((e) => e.toString()).toList()
-          : <String>[];
-      for (final u in uploadedUrls) {
-        if (!existing.contains(u)) existing.add(u);
+      if (item.actionType == 'DRIVER_EXPENSE') {
+        payload['receipt_image_url'] = uploadedUrls.first;
+      } else {
+        final existingRaw = payload['photo_urls'];
+        final existing = existingRaw is List
+            ? existingRaw.map((e) => e.toString()).toList()
+            : <String>[];
+        for (final u in uploadedUrls) {
+          if (!existing.contains(u)) existing.add(u);
+        }
+        payload['photo_urls'] = existing;
       }
-      payload['photo_urls'] = existing;
     }
 
     await db.updateSyncItemStatus(

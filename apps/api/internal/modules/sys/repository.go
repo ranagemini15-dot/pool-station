@@ -32,6 +32,13 @@ func defaultPolicy(tenantID uuid.UUID) TenantPolicy {
 		TelemetryRetentionDays:    180,
 		AllowPersonalTripGlobal:   true,
 		AllowExternalDriverGlobal: true,
+		LiveTrackingEnabled:       true,
+		GPSWatchdogMode:           "SHADOW_LOG_ONLY",
+		TrackingInternalDriver:    true,
+		TrackingSelfDrive:         false,
+		TrackingExternalDriver:    false,
+		GPSPingMovingSec:          30,
+		GPSPingIdleSec:            180,
 	}
 }
 
@@ -52,6 +59,13 @@ func (r *Repository) GetPolicy(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 			telemetry_retention_days,
 			allow_personal_trip_global,
 			allow_external_driver_global,
+			live_tracking_enabled,
+			gps_watchdog_mode,
+			tracking_internal_driver,
+			tracking_self_drive,
+			tracking_external_driver,
+			gps_ping_moving_sec,
+			gps_ping_idle_sec,
 			updated_at
 		FROM sys_tenant_policies
 		WHERE tenant_id = $1
@@ -72,6 +86,13 @@ func (r *Repository) GetPolicy(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 		&p.TelemetryRetentionDays,
 		&p.AllowPersonalTripGlobal,
 		&p.AllowExternalDriverGlobal,
+		&p.LiveTrackingEnabled,
+		&p.GPSWatchdogMode,
+		&p.TrackingInternalDriver,
+		&p.TrackingSelfDrive,
+		&p.TrackingExternalDriver,
+		&p.GPSPingMovingSec,
+		&p.GPSPingIdleSec,
 		&p.UpdatedAt,
 	)
 	if err != nil {
@@ -99,9 +120,17 @@ func (r *Repository) UpsertPolicy(ctx context.Context, tx pgx.Tx, p TenantPolicy
 			pii_retention_days,
 			telemetry_retention_days,
 			allow_personal_trip_global,
-			allow_external_driver_global
+			allow_external_driver_global,
+			live_tracking_enabled,
+			gps_watchdog_mode,
+			tracking_internal_driver,
+			tracking_self_drive,
+			tracking_external_driver,
+			gps_ping_moving_sec,
+			gps_ping_idle_sec
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+			$14, $15, $16, $17, $18, $19, $20
 		)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			default_buffer_minutes = EXCLUDED.default_buffer_minutes,
@@ -115,7 +144,14 @@ func (r *Repository) UpsertPolicy(ctx context.Context, tx pgx.Tx, p TenantPolicy
 			pii_retention_days = EXCLUDED.pii_retention_days,
 			telemetry_retention_days = EXCLUDED.telemetry_retention_days,
 			allow_personal_trip_global = EXCLUDED.allow_personal_trip_global,
-			allow_external_driver_global = EXCLUDED.allow_external_driver_global
+			allow_external_driver_global = EXCLUDED.allow_external_driver_global,
+			live_tracking_enabled = EXCLUDED.live_tracking_enabled,
+			gps_watchdog_mode = EXCLUDED.gps_watchdog_mode,
+			tracking_internal_driver = EXCLUDED.tracking_internal_driver,
+			tracking_self_drive = EXCLUDED.tracking_self_drive,
+			tracking_external_driver = EXCLUDED.tracking_external_driver,
+			gps_ping_moving_sec = EXCLUDED.gps_ping_moving_sec,
+			gps_ping_idle_sec = EXCLUDED.gps_ping_idle_sec
 		RETURNING
 			tenant_id,
 			default_buffer_minutes,
@@ -130,6 +166,13 @@ func (r *Repository) UpsertPolicy(ctx context.Context, tx pgx.Tx, p TenantPolicy
 			telemetry_retention_days,
 			allow_personal_trip_global,
 			allow_external_driver_global,
+			live_tracking_enabled,
+			gps_watchdog_mode,
+			tracking_internal_driver,
+			tracking_self_drive,
+			tracking_external_driver,
+			gps_ping_moving_sec,
+			gps_ping_idle_sec,
 			updated_at
 	`
 
@@ -150,6 +193,13 @@ func (r *Repository) UpsertPolicy(ctx context.Context, tx pgx.Tx, p TenantPolicy
 		p.TelemetryRetentionDays,
 		p.AllowPersonalTripGlobal,
 		p.AllowExternalDriverGlobal,
+		p.LiveTrackingEnabled,
+		p.GPSWatchdogMode,
+		p.TrackingInternalDriver,
+		p.TrackingSelfDrive,
+		p.TrackingExternalDriver,
+		p.GPSPingMovingSec,
+		p.GPSPingIdleSec,
 	).Scan(
 		&saved.TenantID,
 		&saved.DefaultBufferMinutes,
@@ -164,6 +214,13 @@ func (r *Repository) UpsertPolicy(ctx context.Context, tx pgx.Tx, p TenantPolicy
 		&saved.TelemetryRetentionDays,
 		&saved.AllowPersonalTripGlobal,
 		&saved.AllowExternalDriverGlobal,
+		&saved.LiveTrackingEnabled,
+		&saved.GPSWatchdogMode,
+		&saved.TrackingInternalDriver,
+		&saved.TrackingSelfDrive,
+		&saved.TrackingExternalDriver,
+		&saved.GPSPingMovingSec,
+		&saved.GPSPingIdleSec,
 		&saved.UpdatedAt,
 	)
 	if err != nil {

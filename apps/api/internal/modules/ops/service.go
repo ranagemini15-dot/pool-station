@@ -2,8 +2,10 @@ package ops
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -458,6 +460,39 @@ func (s *Service) CreateExpense(ctx context.Context, bookingID uuid.UUID, req Cr
 		if req.CostCenterCode == nil && bc.CostCenterCode != nil {
 			req.CostCenterCode = bc.CostCenterCode
 		}
+		if req.ExpenseType == "FUEL" {
+			var fuelCode string
+			if req.FuelTypeCode != nil {
+				fuelCode = strings.ToUpper(strings.TrimSpace(*req.FuelTypeCode))
+			}
+			if fuelCode == "" {
+				var defCode sql.NullString
+				_ = tx.QueryRow(ctx, `SELECT default_fuel_type_code FROM flt_vehicles WHERE tenant_id = $1 AND id = $2`, meta.TenantID, bc.VehicleID).Scan(&defCode)
+				if defCode.Valid && strings.TrimSpace(defCode.String) != "" {
+					fuelCode = strings.ToUpper(strings.TrimSpace(defCode.String))
+				}
+			}
+			if fuelCode != "" {
+				req.FuelTypeCode = &fuelCode
+			}
+			if (req.UnitPricePerLiter == nil || *req.UnitPricePerLiter <= 0) && fuelCode != "" {
+				var refPrice sql.NullFloat64
+				_ = tx.QueryRow(ctx, `
+					SELECT COALESCE((metadata->>'price_per_liter')::double precision, 0)
+					FROM sys_reference_items
+					WHERE tenant_id = $1 AND category = 'FUEL_TYPE' AND code = $2 AND is_active = TRUE
+					LIMIT 1
+				`, meta.TenantID, fuelCode).Scan(&refPrice)
+				if refPrice.Valid && refPrice.Float64 > 0 {
+					p := math.Round(refPrice.Float64*100) / 100
+					req.UnitPricePerLiter = &p
+				}
+			}
+			if (req.Liters == nil || *req.Liters <= 0) && req.UnitPricePerLiter != nil && *req.UnitPricePerLiter > 0 && req.Amount > 0 {
+				l := math.Round((req.Amount / *req.UnitPricePerLiter)*100) / 100
+				req.Liters = &l
+			}
+		}
 
 		expense, err := s.repo.InsertTripExpense(ctx, tx, meta.TenantID, bookingID, bc.VehicleID, *meta.UserID, req)
 		if err != nil {
@@ -468,13 +503,17 @@ func (s *Service) CreateExpense(ctx context.Context, bookingID uuid.UUID, req Cr
 				INSERT INTO ops_driver_expense_reports (
 					tenant_id, task_kind, booking_id, trip_expense_id,
 					driver_user_id, expense_category, amount, liters,
+					fuel_type_code, unit_price_per_liter, is_full_tank,
 					receipt_image_url, billed_to, status, expense_date
 				) VALUES (
 					$1, 'POOL_BOOKING', $2, $3,
 					$4, $5, $6, $7,
-					$8, $9, 'VERIFIED', NOW()
+					NULLIF($8, ''), $9, $10,
+					$11, $12, 'VERIFIED', NOW()
 				)
-			`, meta.TenantID, bookingID, expense.ID, *meta.UserID, req.ExpenseType, req.Amount, req.Liters, *req.ReceiptURL, req.BilledTo)
+			`, meta.TenantID, bookingID, expense.ID, *meta.UserID, req.ExpenseType, req.Amount, req.Liters,
+				deref(req.FuelTypeCode), req.UnitPricePerLiter, req.IsFullTank,
+				*req.ReceiptURL, req.BilledTo)
 		}
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "ops", "TRIP_EXPENSE_CREATED", "ops_trip_expenses", expense.ID.String(), nil, expense, "")); err != nil {
 			return err

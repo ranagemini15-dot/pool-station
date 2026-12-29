@@ -96,6 +96,9 @@ type DriverExpenseReportItem struct {
 	ExpenseCategory    string     `json:"expense_category"`
 	Amount             float64    `json:"amount"`
 	Liters             *float64   `json:"liters,omitempty"`
+	FuelTypeCode       *string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter  *float64   `json:"unit_price_per_liter,omitempty"`
+	IsFullTank         bool       `json:"is_full_tank"`
 	MerchantName       string     `json:"merchant_name,omitempty"`
 	Description        string     `json:"description,omitempty"`
 	ReceiptImageURL    string     `json:"receipt_image_url"`
@@ -118,6 +121,9 @@ type CreateDriverExpenseRequest struct {
 	ExpenseCategory    string     `json:"expense_category"`
 	Amount             float64    `json:"amount"`
 	Liters             *float64   `json:"liters,omitempty"`
+	FuelTypeCode       *string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter  *float64   `json:"unit_price_per_liter,omitempty"`
+	IsFullTank         bool       `json:"is_full_tank"`
 	MerchantName       string     `json:"merchant_name,omitempty"`
 	Description        string     `json:"description,omitempty"`
 	ReceiptImageURL    string     `json:"receipt_image_url"`
@@ -126,10 +132,13 @@ type CreateDriverExpenseRequest struct {
 }
 
 type UpdateDriverExpenseRequest struct {
-	ExpenseCategory *string    `json:"expense_category,omitempty"`
-	Amount          *float64   `json:"amount,omitempty"`
-	Liters          *float64   `json:"liters,omitempty"`
-	MerchantName    *string    `json:"merchant_name,omitempty"`
+	ExpenseCategory   *string    `json:"expense_category,omitempty"`
+	Amount            *float64   `json:"amount,omitempty"`
+	Liters            *float64   `json:"liters,omitempty"`
+	FuelTypeCode      *string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter *float64   `json:"unit_price_per_liter,omitempty"`
+	IsFullTank        *bool      `json:"is_full_tank,omitempty"`
+	MerchantName      *string    `json:"merchant_name,omitempty"`
 	Description     *string    `json:"description,omitempty"`
 	ReceiptImageURL *string    `json:"receipt_image_url,omitempty"`
 	BilledTo        *string    `json:"billed_to,omitempty"`
@@ -1530,6 +1539,7 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 	err = h.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var tripExpenseID *uuid.UUID
 		var resolvedTaskCode, resolvedTaskLabel string
+		var vehIDPtr *uuid.UUID
 		if taskKind == "POOL_BOOKING" {
 			var vehicleID uuid.UUID
 			var costCenter sql.NullString
@@ -1542,23 +1552,38 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			`, tenantID, *req.BookingID).Scan(&vehicleID, &costCenter, &resolvedTaskCode, &plate, &dest); err != nil {
 				return errors.New("NOT_FOUND:Booking pool tidak ditemukan.")
 			}
+			vehIDPtr = &vehicleID
 			if plate != "" {
 				resolvedTaskLabel = plate + " · " + dest
 			} else {
 				resolvedTaskLabel = dest
 			}
+		}
 
+		resFuelCode, resUnitPrice, resLiters := resolveFuelPriceAndLiters(
+			ctx, tx, tenantID, cat, req.Amount, vehIDPtr, req.FuelTypeCode, req.UnitPricePerLiter, req.Liters,
+		)
+		fuelCodeStr := ""
+		if resFuelCode != nil {
+			fuelCodeStr = *resFuelCode
+		}
+
+		if taskKind == "POOL_BOOKING" && vehIDPtr != nil {
+			var costCenter sql.NullString
+			_ = tx.QueryRow(ctx, `SELECT cost_center_code FROM bkg_bookings WHERE tenant_id = $1 AND id = $2`, tenantID, *req.BookingID).Scan(&costCenter)
 			var teID uuid.UUID
 			coreType := mapToCoreExpenseType(cat)
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO ops_trip_expenses (
 					tenant_id, booking_id, vehicle_id, expense_type,
-					amount, liters, cost_center_code, receipt_url, billed_to, submitted_by
+					amount, liters, fuel_type_code, unit_price_per_liter, is_full_tank,
+					cost_center_code, receipt_url, billed_to, submitted_by
 				) VALUES (
 					$1, $2, $3, $4::public.expense_type,
-					$5, $6, NULLIF($7, ''), $8, $9::public.cost_bearer_type, $10
+					$5, $6, NULLIF($7, ''), $8, $9,
+					NULLIF($10, ''), $11, $12::public.cost_bearer_type, $13
 				) RETURNING id
-			`, tenantID, *req.BookingID, vehicleID, coreType, req.Amount, req.Liters, costCenter.String, receiptURL, billedTo, *actorID).Scan(&teID); err == nil {
+			`, tenantID, *req.BookingID, *vehIDPtr, coreType, req.Amount, resLiters, fuelCodeStr, resUnitPrice, req.IsFullTank, costCenter.String, receiptURL, billedTo, *actorID).Scan(&teID); err == nil {
 				tripExpenseID = &teID
 			}
 		} else {
@@ -1580,34 +1605,52 @@ func (h *Handler) CreateDriverExpense(w http.ResponseWriter, r *http.Request) {
 		_ = tx.QueryRow(ctx, `SELECT COALESCE(full_name, '-') FROM emp_user WHERE tenant_id = $1 AND id = $2`, tenantID, *actorID).Scan(&reporterName)
 
 		var litersVal sql.NullFloat64
+		var unitPriceVal sql.NullFloat64
+		var fuelCodeVal sql.NullString
 		var bkgID, daID, teID uuid.NullUUID
 		err := tx.QueryRow(ctx, `
 			INSERT INTO ops_driver_expense_reports (
 				tenant_id, task_kind, booking_id, driver_assignment_id, trip_expense_id,
-				driver_user_id, expense_category, amount, liters, merchant_name, description,
+				driver_user_id, expense_category, amount, liters,
+				fuel_type_code, unit_price_per_liter, is_full_tank,
+				merchant_name, description,
 				receipt_image_url, billed_to, status, expense_date
 			) VALUES (
 				$1, $2, $3, $4, $5,
-				$6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''),
-				$12, $13, $14, $15
+				$6, $7, $8, $9,
+				NULLIF($10, ''), $11, $12,
+				NULLIF($13, ''), NULLIF($14, ''),
+				$15, $16, $17, $18
 			)
 			RETURNING id, task_kind, booking_id, driver_assignment_id, trip_expense_id,
 			          expense_category, amount::double precision, liters::double precision,
+			          fuel_type_code, unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE),
 			          COALESCE(merchant_name, ''), COALESCE(description, ''),
 			          receipt_image_url, billed_to, status, expense_date, created_at, updated_at
 		`,
 			tenantID, taskKind, req.BookingID, req.DriverAssignmentID, tripExpenseID,
-			*actorID, cat, req.Amount, req.Liters, strings.TrimSpace(req.MerchantName), strings.TrimSpace(req.Description),
+			*actorID, cat, req.Amount, resLiters,
+			fuelCodeStr, resUnitPrice, req.IsFullTank,
+			strings.TrimSpace(req.MerchantName), strings.TrimSpace(req.Description),
 			receiptURL, billedTo, initialStatus, expDate,
 		).Scan(
 			&created.ID, &created.TaskKind, &bkgID, &daID, &teID,
 			&created.ExpenseCategory, &created.Amount, &litersVal,
+			&fuelCodeVal, &unitPriceVal, &created.IsFullTank,
 			&created.MerchantName, &created.Description,
 			&created.ReceiptImageURL, &created.BilledTo, &created.Status,
 			&created.ExpenseDate, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
 			return err
+		}
+		if fuelCodeVal.Valid {
+			c := fuelCodeVal.String
+			created.FuelTypeCode = &c
+		}
+		if unitPriceVal.Valid {
+			p := unitPriceVal.Float64
+			created.UnitPricePerLiter = &p
 		}
 		created.TaskCode = resolvedTaskCode
 		created.TaskLabel = resolvedTaskLabel
@@ -1780,13 +1823,80 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			litersArg = nextLiters.Float64
 		}
 
+		// Muat & update metadata BBM bila dikirim
+		var curFuelCode sql.NullString
+		var curUnitPrice sql.NullFloat64
+		var curIsFull bool
+		var curBkgID uuid.NullUUID
+		_ = tx.QueryRow(ctx, `
+			SELECT fuel_type_code, unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE), booking_id
+			FROM ops_driver_expense_reports WHERE tenant_id = $1 AND id = $2
+		`, tenantID, expenseID).Scan(&curFuelCode, &curUnitPrice, &curIsFull, &curBkgID)
+
+		var inFuelCode *string
+		if curFuelCode.Valid {
+			s := curFuelCode.String
+			inFuelCode = &s
+		}
+		if req.FuelTypeCode != nil {
+			s := strings.ToUpper(strings.TrimSpace(*req.FuelTypeCode))
+			if s == "" {
+				inFuelCode = nil
+			} else {
+				inFuelCode = &s
+			}
+		}
+		var inUnitPrice *float64
+		if curUnitPrice.Valid {
+			v := curUnitPrice.Float64
+			inUnitPrice = &v
+		}
+		if req.UnitPricePerLiter != nil {
+			if *req.UnitPricePerLiter > 0 {
+				v := *req.UnitPricePerLiter
+				inUnitPrice = &v
+			} else {
+				inUnitPrice = nil
+			}
+		}
+		var inLiters *float64
+		if nextLiters.Valid {
+			v := nextLiters.Float64
+			inLiters = &v
+		}
+		var vehPtr *uuid.UUID
+		if curBkgID.Valid {
+			var vid uuid.UUID
+			if qErr := tx.QueryRow(ctx, `SELECT vehicle_id FROM bkg_bookings WHERE tenant_id = $1 AND id = $2`, tenantID, curBkgID.UUID).Scan(&vid); qErr == nil {
+				vehPtr = &vid
+			}
+		}
+		resFuelCode, resUnitPrice, resLiters := resolveFuelPriceAndLiters(
+			ctx, tx, tenantID, nextCat, nextAmount, vehPtr, inFuelCode, inUnitPrice, inLiters,
+		)
+		if resLiters != nil {
+			litersArg = *resLiters
+		}
+		fuelCodeStr := ""
+		if resFuelCode != nil {
+			fuelCodeStr = *resFuelCode
+		}
+		nextIsFull := curIsFull
+		if req.IsFullTank != nil {
+			nextIsFull = *req.IsFullTank
+		}
+
 		var bkgID, daID, outTeID uuid.NullUUID
-		var outLiters sql.NullFloat64
+		var outLiters, outUnitPrice sql.NullFloat64
+		var outFuelCode sql.NullString
 		if err := tx.QueryRow(ctx, `
 			UPDATE ops_driver_expense_reports
 			SET expense_category = $3,
 			    amount = $4,
 			    liters = $5,
+			    fuel_type_code = NULLIF($12, ''),
+			    unit_price_per_liter = $13,
+			    is_full_tank = $14,
 			    merchant_name = NULLIF($6, ''),
 			    description = NULLIF($7, ''),
 			    receipt_image_url = $8,
@@ -1797,16 +1907,26 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 			WHERE tenant_id = $1 AND id = $2
 			RETURNING id, task_kind, booking_id, driver_assignment_id, trip_expense_id,
 			          expense_category, amount::double precision, liters::double precision,
+			          fuel_type_code, unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE),
 			          COALESCE(merchant_name, ''), COALESCE(description, ''),
 			          receipt_image_url, billed_to, status, expense_date, created_at, updated_at
-		`, tenantID, expenseID, nextCat, nextAmount, litersArg, nextMerchant, nextDesc, nextReceipt, nextBilled, nextStatus, nextDate).Scan(
+		`, tenantID, expenseID, nextCat, nextAmount, litersArg, nextMerchant, nextDesc, nextReceipt, nextBilled, nextStatus, nextDate, fuelCodeStr, resUnitPrice, nextIsFull).Scan(
 			&updated.ID, &updated.TaskKind, &bkgID, &daID, &outTeID,
 			&updated.ExpenseCategory, &updated.Amount, &outLiters,
+			&outFuelCode, &outUnitPrice, &updated.IsFullTank,
 			&updated.MerchantName, &updated.Description,
 			&updated.ReceiptImageURL, &updated.BilledTo, &updated.Status,
 			&updated.ExpenseDate, &updated.CreatedAt, &updated.UpdatedAt,
 		); err != nil {
 			return err
+		}
+		if outFuelCode.Valid {
+			c := outFuelCode.String
+			updated.FuelTypeCode = &c
+		}
+		if outUnitPrice.Valid {
+			p := outUnitPrice.Float64
+			updated.UnitPricePerLiter = &p
 		}
 		updated.ReceiptImageURL = h.signMediaURL(updated.ReceiptImageURL, 2*time.Hour)
 		if bkgID.Valid {
@@ -1834,10 +1954,13 @@ func (h *Handler) UpdateDriverExpense(w http.ResponseWriter, r *http.Request) {
 				SET expense_type = $3::public.expense_type,
 				    amount = $4,
 				    liters = $5,
+				    fuel_type_code = NULLIF($8, ''),
+				    unit_price_per_liter = $9,
+				    is_full_tank = $10,
 				    receipt_url = $6,
 				    billed_to = $7::public.cost_bearer_type
 				WHERE tenant_id = $1 AND id = $2
-			`, tenantID, teID.UUID, coreType, nextAmount, litersArg, nextReceipt, nextBilled)
+			`, tenantID, teID.UUID, coreType, nextAmount, litersArg, nextReceipt, nextBilled, fuelCodeStr, resUnitPrice, nextIsFull)
 		}
 
 		writeAuditLog(ctx, tx, tenantID, "USER", actorID, role, "EXPENSE", auditAction, "ops_driver_expense_reports", expenseID.String(), map[string]any{

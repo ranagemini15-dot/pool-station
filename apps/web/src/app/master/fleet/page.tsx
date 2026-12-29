@@ -21,6 +21,7 @@ import {
   getFleetCards,
   getMaintenancePrograms,
   getPools,
+  getReferences,
   getRentalVendors,
   getVehicleDocuments,
   getVehicles,
@@ -32,6 +33,7 @@ import type {
   FleetCard,
   MaintenanceProgram,
   Pool,
+  ReferenceItem,
   RentalVendor,
   Vehicle,
   VehicleCategory,
@@ -100,6 +102,15 @@ function FleetMasterContent() {
   const [vehStatus, setVehStatus] = React.useState("AVAILABLE");
   const [allowPersonal, setAllowPersonal] = React.useState(true);
   const [allowExternal, setAllowExternal] = React.useState(true);
+  const [fuelRefs, setFuelRefs] = React.useState<ReferenceItem[]>([]);
+  const [trackingOverride, setTrackingOverride] = React.useState<
+    "DEFAULT" | "FORCE_ON" | "FORCE_OFF" | "HARDWARE_GPS"
+  >("DEFAULT");
+  const [tankCapacity, setTankCapacity] = React.useState("");
+  const [baselineKml, setBaselineKml] = React.useState("");
+  const [defaultFuelCode, setDefaultFuelCode] = React.useState("");
+  const [annualFixedCost, setAnnualFixedCost] = React.useState("");
+  const [monthlyDep, setMonthlyDep] = React.useState("");
   const [cfValues, setCfValues] = React.useState<Record<string, unknown>>({});
   const [cfDefs, setCfDefs] = React.useState<CustomFieldDef[]>([]);
   const [cfErrors, setCfErrors] = React.useState<Record<string, string>>({});
@@ -145,6 +156,9 @@ function FleetMasterContent() {
       setVendors(vendorList);
       setCards(cardList);
       setPrograms(pmList);
+      getReferences({ category: "FUEL_TYPE", is_active: true })
+        .then(setFuelRefs)
+        .catch(() => setFuelRefs([]));
 
       const docArrays = await Promise.all(
         vehRes.items.map((v) =>
@@ -189,6 +203,12 @@ function FleetMasterContent() {
     setVehStatus("AVAILABLE");
     setAllowPersonal(true);
     setAllowExternal(true);
+    setTrackingOverride("DEFAULT");
+    setTankCapacity("");
+    setBaselineKml("");
+    setDefaultFuelCode("");
+    setAnnualFixedCost("");
+    setMonthlyDep("");
     setFormError(null);
     setVehModal(true);
   };
@@ -213,6 +233,12 @@ function FleetMasterContent() {
     setVehStatus(v.status);
     setAllowPersonal(v.allow_personal_trip);
     setAllowExternal(v.allow_external_driver);
+    setTrackingOverride(v.tracking_override ?? "DEFAULT");
+    setTankCapacity(v.tank_capacity_liters ? String(v.tank_capacity_liters) : "");
+    setBaselineKml(v.baseline_km_per_liter ? String(v.baseline_km_per_liter) : "");
+    setDefaultFuelCode(v.default_fuel_type_code ?? "");
+    setAnnualFixedCost(v.annual_fixed_cost_idr ? String(v.annual_fixed_cost_idr) : "");
+    setMonthlyDep(v.monthly_depreciation ? String(v.monthly_depreciation) : "");
     setFormError(null);
     setVehModal(true);
   };
@@ -244,6 +270,12 @@ function FleetMasterContent() {
           next_service_date: nextServiceDate || null,
           allow_personal_trip: allowPersonal,
           allow_external_driver: allowExternal,
+          tracking_override: trackingOverride,
+          tank_capacity_liters: tankCapacity ? Number(tankCapacity) : null,
+          baseline_km_per_liter: baselineKml ? Number(baselineKml) : null,
+          default_fuel_type_code: defaultFuelCode || "",
+          annual_fixed_cost_idr: annualFixedCost ? Number(annualFixedCost) : 0,
+          monthly_depreciation: monthlyDep ? Number(monthlyDep) : undefined,
         });
       } else {
         const created = await createVehicle({
@@ -258,6 +290,7 @@ function FleetMasterContent() {
           contract_start_date: ownership === "RENTED" && contractStart ? contractStart : null,
           contract_end_date: ownership === "RENTED" && contractEnd ? contractEnd : null,
           monthly_rental_cost: ownership === "RENTED" && monthlyRent ? Number(monthlyRent) : undefined,
+          monthly_depreciation: ownership === "OWNED" && monthlyDep ? Number(monthlyDep) : undefined,
           km_quota_limit: ownership === "RENTED" && kmQuota ? Number(kmQuota) : null,
           service_interval_km: serviceIntervalKm ? Number(serviceIntervalKm) : 10000,
           next_service_km: nextServiceKm ? Number(nextServiceKm) : null,
@@ -265,6 +298,11 @@ function FleetMasterContent() {
           status: vehStatus,
           allow_personal_trip: allowPersonal,
           allow_external_driver: allowExternal,
+          tracking_override: trackingOverride,
+          tank_capacity_liters: tankCapacity ? Number(tankCapacity) : null,
+          baseline_km_per_liter: baselineKml ? Number(baselineKml) : null,
+          default_fuel_type_code: defaultFuelCode || null,
+          annual_fixed_cost_idr: annualFixedCost ? Number(annualFixedCost) : 0,
         });
         savedId = created.id;
       }
@@ -981,6 +1019,100 @@ function FleetMasterContent() {
               </div>
             </div>
           )}
+          <div className="space-y-3 rounded-lg border border-primary/20 bg-accent/30 p-3">
+            <p className="text-[11px] font-bold text-primary">
+              Tracking GPS, Kapasitas Tangki &amp; Biaya Tetap True TCO
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-[11px]">Override Tracking GPS</Label>
+                <Select
+                  value={trackingOverride}
+                  onChange={(e) =>
+                    setTrackingOverride(
+                      e.target.value as
+                        | "DEFAULT"
+                        | "FORCE_ON"
+                        | "FORCE_OFF"
+                        | "HARDWARE_GPS"
+                    )
+                  }
+                >
+                  <option value="DEFAULT">DEFAULT (Ikuti Policy)</option>
+                  <option value="FORCE_ON">FORCE_ON (Wajib GPS)</option>
+                  <option value="FORCE_OFF">FORCE_OFF (Nonaktif)</option>
+                  <option value="HARDWARE_GPS">HARDWARE_GPS</option>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">BBM Default</Label>
+                <Select
+                  value={defaultFuelCode}
+                  onChange={(e) => setDefaultFuelCode(e.target.value)}
+                >
+                  <option value="">-- Belum Diatur --</option>
+                  {fuelRefs.map((r) => (
+                    <option key={r.id} value={r.code}>
+                      {r.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-[11px]">Kapasitas Tangki (Liter)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  className="font-mono tabular-nums"
+                  value={tankCapacity}
+                  onChange={(e) => setTankCapacity(e.target.value)}
+                  placeholder="Contoh: 60"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Baseline Efisiensi (km/L)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  className="font-mono tabular-nums"
+                  value={baselineKml}
+                  onChange={(e) => setBaselineKml(e.target.value)}
+                  placeholder="Contoh: 11.5"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-[11px]">Pajak/STNK/Asuransi / Thn (Rp)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  className="font-mono tabular-nums"
+                  value={annualFixedCost}
+                  onChange={(e) => setAnnualFixedCost(e.target.value)}
+                  placeholder="Contoh: 6000000"
+                />
+              </div>
+              {ownership === "OWNED" && (
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Penyusutan / Bulan (Rp)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    className="font-mono tabular-nums"
+                    value={monthlyDep}
+                    onChange={(e) => setMonthlyDep(e.target.value)}
+                    placeholder="Contoh: 3000000"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
           <div className="space-y-2 pt-1 text-xs">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={allowPersonal} onChange={(e) => setAllowPersonal(e.target.checked)} className="h-4 w-4 accent-primary" />

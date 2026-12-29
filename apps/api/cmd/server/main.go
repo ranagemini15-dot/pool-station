@@ -456,7 +456,8 @@ func main() {
 			protected.With(appmw.RequireAnyPermission("incident:view", "incident:manage")).Get("/traffic-fines", opsHandler.ListTrafficFines)
 			protected.With(appmw.RequirePermission("incident:manage")).Post("/traffic-fines", opsHandler.CreateTrafficFine)
 
-			// 10. geo: Geofences, Telemetry & Alerts
+			// 10. geo: Geofences, Telemetry, Tracking Config & Alerts
+			protected.Get("/geo/tracking-config", geoHandler.GetTrackingConfig)
 			protected.With(appmw.RequireAnyPermission("map:view", "fleet:view")).Get("/geofences", geoHandler.ListGeofences)
 			protected.With(appmw.RequirePermission("master:manage")).Post("/geofences", geoHandler.CreateGeofence)
 			protected.With(appmw.Idempotency).Post("/telemetry/ingest", geoHandler.IngestTelemetry)

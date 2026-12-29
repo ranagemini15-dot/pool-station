@@ -425,6 +425,37 @@ function FleetContent() {
                       : []),
                   ],
                 },
+                {
+                  title: "Pelacakan GPS & Efisiensi BBM",
+                  fields: [
+                    {
+                      label: "Tracking Override",
+                      value: selectedVehicle.tracking_override || "DEFAULT",
+                    },
+                    {
+                      label: "Kapasitas Tangki",
+                      value: selectedVehicle.tank_capacity_liters
+                        ? `${selectedVehicle.tank_capacity_liters} Liter`
+                        : "Belum diatur",
+                    },
+                    {
+                      label: "Baseline Efisiensi",
+                      value: selectedVehicle.baseline_km_per_liter
+                        ? `${selectedVehicle.baseline_km_per_liter} km/L`
+                        : "Belum diatur",
+                    },
+                    {
+                      label: "BBM Default",
+                      value: selectedVehicle.default_fuel_type_code || "-",
+                    },
+                    {
+                      label: "Biaya Tetap Tahunan (STNK/Asuransi)",
+                      value: selectedVehicle.annual_fixed_cost_idr
+                        ? formatCurrencyIDR(selectedVehicle.annual_fixed_cost_idr)
+                        : "-",
+                    },
+                  ],
+                },
               ]}
             />
 

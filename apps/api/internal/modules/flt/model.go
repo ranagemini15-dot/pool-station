@@ -42,6 +42,11 @@ type Vehicle struct {
 	AllowPersonalTrip    bool       `json:"allow_personal_trip"`
 	AllowExternalDriver  bool       `json:"allow_external_driver"`
 	IncludesVendorDriver bool       `json:"includes_vendor_driver"`
+	TrackingOverride     string     `json:"tracking_override"`
+	TankCapacityLiters   *float64   `json:"tank_capacity_liters,omitempty"`
+	BaselineKMPerLiter   *float64   `json:"baseline_km_per_liter,omitempty"`
+	DefaultFuelTypeCode  *string    `json:"default_fuel_type_code,omitempty"`
+	AnnualFixedCostIDR   float64    `json:"annual_fixed_cost_idr"`
 	IsReplacementUnit    bool       `json:"is_replacement_unit"`
 	ReplacesVehicleID    *uuid.UUID `json:"replaces_vehicle_id,omitempty"`
 	IsActive             bool       `json:"is_active"`
@@ -92,6 +97,11 @@ type CreateVehicleRequest struct {
 	AllowPersonalTrip    *bool      `json:"allow_personal_trip,omitempty"`
 	AllowExternalDriver  *bool      `json:"allow_external_driver,omitempty"`
 	IncludesVendorDriver *bool      `json:"includes_vendor_driver,omitempty"`
+	TrackingOverride     *string    `json:"tracking_override,omitempty"`
+	TankCapacityLiters   *float64   `json:"tank_capacity_liters,omitempty"`
+	BaselineKMPerLiter   *float64   `json:"baseline_km_per_liter,omitempty"`
+	DefaultFuelTypeCode  *string    `json:"default_fuel_type_code,omitempty"`
+	AnnualFixedCostIDR   *float64   `json:"annual_fixed_cost_idr,omitempty"`
 }
 
 // UpdateVehicleRequest is the payload for PATCH /api/v1/vehicles/{id}.
@@ -108,10 +118,16 @@ type UpdateVehicleRequest struct {
 	ContractStartDate    *string    `json:"contract_start_date,omitempty"`
 	ContractEndDate      *string    `json:"contract_end_date,omitempty"`
 	MonthlyRentalCost    *float64   `json:"monthly_rental_cost,omitempty"`
+	MonthlyDepreciation  *float64   `json:"monthly_depreciation,omitempty"`
 	KMQuotaLimit         *int       `json:"km_quota_limit,omitempty"`
 	AllowPersonalTrip    *bool      `json:"allow_personal_trip,omitempty"`
 	AllowExternalDriver  *bool      `json:"allow_external_driver,omitempty"`
 	IncludesVendorDriver *bool      `json:"includes_vendor_driver,omitempty"`
+	TrackingOverride     *string    `json:"tracking_override,omitempty"`
+	TankCapacityLiters   *float64   `json:"tank_capacity_liters,omitempty"`
+	BaselineKMPerLiter   *float64   `json:"baseline_km_per_liter,omitempty"`
+	DefaultFuelTypeCode  *string    `json:"default_fuel_type_code,omitempty"`
+	AnnualFixedCostIDR   *float64   `json:"annual_fixed_cost_idr,omitempty"`
 	IsActive             *bool      `json:"is_active,omitempty"`
 	Reason               string     `json:"reason,omitempty"`
 }

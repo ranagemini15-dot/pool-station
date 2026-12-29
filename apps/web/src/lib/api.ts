@@ -253,7 +253,9 @@ export async function getTenantPolicies(): Promise<TenantPolicy> {
 }
 
 export async function updateTenantPolicies(
-  payload: Partial<Omit<TenantPolicy, "tenant_id" | "updated_at">>
+  payload: Partial<Omit<TenantPolicy, "tenant_id" | "updated_at">> & {
+    reason?: string;
+  }
 ): Promise<TenantPolicy> {
   const res = await apiFetch<TenantPolicy>("/tenants/policies", {
     method: "PUT",
@@ -1355,6 +1357,7 @@ export async function createReference(payload: {
   description?: string;
   sort_order: number;
   is_active?: boolean;
+  metadata?: Record<string, unknown>;
 }): Promise<ReferenceItem> {
   const res = await apiFetch<ReferenceItem>("/references", {
     method: "POST",
@@ -1370,6 +1373,7 @@ export async function updateReference(
     description?: string;
     sort_order?: number;
     is_active?: boolean;
+    metadata?: Record<string, unknown>;
   }
 ): Promise<ReferenceItem> {
   const res = await apiFetch<ReferenceItem>(`/references/${id}`, {
@@ -2023,5 +2027,63 @@ export async function testPushSettings(payload?: {
       body: JSON.stringify(payload ?? {}),
     }
   );
+  return res.data;
+}
+
+export async function getTrackingConfig(params?: {
+  vehicle_id?: string;
+  driver_mode?: string;
+}): Promise<import("./types").EffectiveTrackingConfig> {
+  const qs = buildQuery({
+    vehicle_id: params?.vehicle_id,
+    driver_mode: params?.driver_mode,
+  });
+  const res = await apiFetch<import("./types").EffectiveTrackingConfig>(
+    `/geo/tracking-config${qs}`
+  );
+  return res.data;
+}
+
+export async function getFleetEfficiency(params?: {
+  from?: string;
+  to?: string;
+  category?: string;
+  ownership?: string;
+  pool_id?: string;
+  sort_by?: string;
+}): Promise<import("./types").FleetEfficiencyResponse> {
+  const qs = buildQuery({
+    from: params?.from,
+    to: params?.to,
+    category: params?.category,
+    ownership: params?.ownership,
+    pool_id: params?.pool_id,
+    sort_by: params?.sort_by,
+  });
+  const res = await apiFetch<import("./types").FleetEfficiencyResponse>(
+    `/reports/fleet-efficiency${qs}`
+  );
+  return res.data;
+}
+
+export async function getVehicleDriverEfficiency(
+  vehicleId: string,
+  params?: { from?: string; to?: string }
+): Promise<{
+  vehicle_id: string;
+  period_from: string;
+  period_to: string;
+  drivers: import("./types").DriverEfficiencyItem[];
+}> {
+  const qs = buildQuery({
+    from: params?.from,
+    to: params?.to,
+  });
+  const res = await apiFetch<{
+    vehicle_id: string;
+    period_from: string;
+    period_to: string;
+    drivers: import("./types").DriverEfficiencyItem[];
+  }>(`/reports/fleet-efficiency/${vehicleId}/drivers${qs}`);
   return res.data;
 }

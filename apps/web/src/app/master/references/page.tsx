@@ -11,7 +11,7 @@ import {
   updateReference,
 } from "@/lib/api";
 import type { ReferenceItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, formatCurrencyIDR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -47,6 +47,7 @@ function ReferencesContent() {
   const [label, setLabel] = React.useState("");
   const [desc, setDesc] = React.useState("");
   const [sortOrder, setSortOrder] = React.useState("10");
+  const [fuelPrice, setFuelPrice] = React.useState("");
   const [isActive, setIsActive] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<ReferenceItem | null>(null);
@@ -74,6 +75,7 @@ function ReferencesContent() {
     setLabel("");
     setDesc("");
     setSortOrder(String((items.length + 1) * 10));
+    setFuelPrice("");
     setIsActive(true);
     setModalOpen(true);
   };
@@ -84,6 +86,8 @@ function ReferencesContent() {
     setLabel(it.label);
     setDesc(it.description || "");
     setSortOrder(String(it.sort_order));
+    const metaPrice = Number(it.metadata?.price_per_liter);
+    setFuelPrice(Number.isFinite(metaPrice) && metaPrice > 0 ? String(metaPrice) : "");
     setIsActive(it.is_active);
     setModalOpen(true);
   };
@@ -93,12 +97,20 @@ function ReferencesContent() {
     setSaving(true);
     setErrorMsg(null);
     try {
+      const metadata: Record<string, unknown> = { ...(editing?.metadata ?? {}) };
+      if (activeCat === "FUEL_TYPE") {
+        const parsed = Number(fuelPrice);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          metadata.price_per_liter = parsed;
+        }
+      }
       if (editing) {
         await updateReference(editing.id, {
           label: label.trim(),
           description: desc.trim() || undefined,
           sort_order: Number(sortOrder) || 0,
           is_active: isActive,
+          metadata,
         });
       } else {
         await createReference({
@@ -108,6 +120,7 @@ function ReferencesContent() {
           description: desc.trim() || undefined,
           sort_order: Number(sortOrder) || 0,
           is_active: isActive,
+          metadata,
         });
       }
       setModalOpen(false);
@@ -172,6 +185,22 @@ function ReferencesContent() {
           </div>
         ),
       },
+      ...(activeCat === "FUEL_TYPE"
+        ? [
+            {
+              id: "price_per_liter",
+              header: "Harga Acuan / Liter",
+              cell: ({ row }: { row: { original: ReferenceItem } }) => {
+                const p = Number(row.original.metadata?.price_per_liter);
+                return (
+                  <span className="font-mono text-xs font-semibold text-primary tabular-nums">
+                    {Number.isFinite(p) && p > 0 ? formatCurrencyIDR(p) : "-"}
+                  </span>
+                );
+              },
+            },
+          ]
+        : []),
       {
         accessorKey: "is_active",
         header: "Status",
@@ -210,7 +239,7 @@ function ReferencesContent() {
           ) : null,
       },
     ],
-    [canEdit]
+    [canEdit, activeCat]
   );
 
   return (
@@ -310,6 +339,23 @@ function ReferencesContent() {
             <Label>Label</Label>
             <Input value={label} onChange={(e) => setLabel(e.target.value)} required />
           </div>
+          {activeCat === "FUEL_TYPE" && (
+            <div className="space-y-1.5">
+              <Label htmlFor="ref-fuel-price">Harga Acuan / Liter (Rp)</Label>
+              <Input
+                id="ref-fuel-price"
+                type="number"
+                min={0}
+                value={fuelPrice}
+                onChange={(e) => setFuelPrice(e.target.value)}
+                placeholder="Contoh: 10000"
+                className="font-mono tabular-nums"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Dipakai otomatis saat input bon BBM di Web &amp; Mobile bila kolom liter dikosongkan.
+              </p>
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label>Deskripsi</Label>
             <Textarea value={desc} onChange={(e) => setDesc(e.target.value)} />

@@ -130,6 +130,42 @@ func (s *Service) UpdatePolicy(ctx context.Context, req UpdateTenantPolicyReques
 		if req.AllowExternalDriverGlobal != nil {
 			next.AllowExternalDriverGlobal = *req.AllowExternalDriverGlobal
 		}
+		if req.LiveTrackingEnabled != nil {
+			if before.LiveTrackingEnabled && !*req.LiveTrackingEnabled && strings.TrimSpace(req.Reason) == "" {
+				return pkg.NewAppError(http.StatusBadRequest, "TRACKING_DISABLE_REASON_REQUIRED", "Alasan wajib diisi saat mematikan pelacakan GPS global")
+			}
+			next.LiveTrackingEnabled = *req.LiveTrackingEnabled
+		}
+		if req.GPSWatchdogMode != nil {
+			mode := strings.ToUpper(strings.TrimSpace(*req.GPSWatchdogMode))
+			switch mode {
+			case "OFF", "SHADOW_LOG_ONLY", "STRICT_ALERT":
+				next.GPSWatchdogMode = mode
+			default:
+				return pkg.NewAppError(http.StatusBadRequest, "INVALID_WATCHDOG_MODE", "gps_watchdog_mode harus OFF, SHADOW_LOG_ONLY, atau STRICT_ALERT")
+			}
+		}
+		if req.TrackingInternalDriver != nil {
+			next.TrackingInternalDriver = *req.TrackingInternalDriver
+		}
+		if req.TrackingSelfDrive != nil {
+			next.TrackingSelfDrive = *req.TrackingSelfDrive
+		}
+		if req.TrackingExternalDriver != nil {
+			next.TrackingExternalDriver = *req.TrackingExternalDriver
+		}
+		if req.GPSPingMovingSec != nil {
+			if *req.GPSPingMovingSec < 5 || *req.GPSPingMovingSec > 600 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "gps_ping_moving_sec harus di antara 5 dan 600 detik")
+			}
+			next.GPSPingMovingSec = *req.GPSPingMovingSec
+		}
+		if req.GPSPingIdleSec != nil {
+			if *req.GPSPingIdleSec < 15 || *req.GPSPingIdleSec > 3600 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "gps_ping_idle_sec harus di antara 15 dan 3600 detik")
+			}
+			next.GPSPingIdleSec = *req.GPSPingIdleSec
+		}
 
 		updated, err := s.repo.UpsertPolicy(ctx, tx, next)
 		if err != nil {
@@ -140,15 +176,23 @@ func (s *Service) UpdatePolicy(ctx context.Context, req UpdateTenantPolicyReques
 		if existed {
 			beforeData = before
 		}
+		auditAction := "TENANT_POLICY_UPDATED"
+		if before.LiveTrackingEnabled != updated.LiveTrackingEnabled ||
+			before.GPSWatchdogMode != updated.GPSWatchdogMode ||
+			before.TrackingInternalDriver != updated.TrackingInternalDriver ||
+			before.TrackingSelfDrive != updated.TrackingSelfDrive ||
+			before.TrackingExternalDriver != updated.TrackingExternalDriver {
+			auditAction = "TRACKING_POLICY_UPDATED"
+		}
 		entry := aud.NewEntryFromContext(
 			ctx,
 			"sys",
-			"TENANT_POLICY_UPDATED",
+			auditAction,
 			"sys_tenant_policies",
 			meta.TenantID.String(),
 			beforeData,
 			updated,
-			"",
+			strings.TrimSpace(req.Reason),
 		)
 		if err := aud.WriteLog(ctx, tx, entry); err != nil {
 			return err

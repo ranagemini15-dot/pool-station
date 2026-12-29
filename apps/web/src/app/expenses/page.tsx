@@ -19,6 +19,7 @@ import {
   getBookings,
   getDriverAssignments,
   getDriverExpenses,
+  getReferences,
   getVehicles,
   getWorkOrders,
   resolveMediaUrl,
@@ -34,6 +35,7 @@ import type {
   DriverExpenseReport,
   DriverExpenseStatus,
   MediaUploadResult,
+  ReferenceItem,
   Vehicle,
   WorkOrder,
 } from "@/lib/types";
@@ -107,6 +109,10 @@ function ExpensesContent() {
   const [expType, setExpType] = React.useState<DriverExpenseCategory>("FUEL");
   const [amount, setAmount] = React.useState("150000");
   const [liters, setLiters] = React.useState("");
+  const [fuelRefs, setFuelRefs] = React.useState<ReferenceItem[]>([]);
+  const [fuelTypeCode, setFuelTypeCode] = React.useState("");
+  const [isFullTank, setIsFullTank] = React.useState(false);
+  const [litersManual, setLitersManual] = React.useState(false);
   const [merchantName, setMerchantName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [billedTo, setBilledTo] = React.useState<"COMPANY" | "PERSONAL">(
@@ -141,6 +147,12 @@ function ExpensesContent() {
       setAssignments(aRes.items);
       setExpenseFeed(eRes);
       setTco(tcoRes);
+      getReferences({ category: "FUEL_TYPE", is_active: true })
+        .then((refs) => {
+          setFuelRefs(refs);
+          if (refs.length > 0) setFuelTypeCode((prev) => prev || refs[0].code);
+        })
+        .catch(() => setFuelRefs([]));
       if (bRes.items.length > 0) {
         setBookingId((prev) => prev || bRes.items[0].id);
       }
@@ -250,6 +262,20 @@ function ExpensesContent() {
     });
   }, [expenseFeed, receiptSearch, receiptCategoryFilter, receiptStatusFilter]);
 
+  const selectedFuelPrice = React.useMemo(() => {
+    const ref = fuelRefs.find((r) => r.code === fuelTypeCode);
+    const p = Number(ref?.metadata?.price_per_liter);
+    return Number.isFinite(p) && p > 0 ? p : 0;
+  }, [fuelRefs, fuelTypeCode]);
+
+  React.useEffect(() => {
+    if (expType !== "FUEL" || litersManual) return;
+    const amt = Number(amount);
+    if (amt > 0 && selectedFuelPrice > 0) {
+      setLiters((amt / selectedFuelPrice).toFixed(2));
+    }
+  }, [expType, amount, selectedFuelPrice, litersManual]);
+
   const handleReceiptUpload = async (file: File | null) => {
     if (!file) return;
     if (!selectedTripCode) {
@@ -307,6 +333,10 @@ function ExpensesContent() {
           expense_category: expType,
           amount: numericAmount,
           liters: numericLiters,
+          fuel_type_code: expType === "FUEL" && fuelTypeCode ? fuelTypeCode : undefined,
+          unit_price_per_liter:
+            expType === "FUEL" && selectedFuelPrice > 0 ? selectedFuelPrice : undefined,
+          is_full_tank: expType === "FUEL" ? isFullTank : false,
           merchant_name: merchantName.trim() || undefined,
           description: description.trim() || undefined,
           receipt_image_url: uploadedReceipt.receipt_image_url,
@@ -320,6 +350,10 @@ function ExpensesContent() {
           expense_type: mapCoreExpenseType(expType),
           amount: numericAmount,
           liters: numericLiters,
+          fuel_type_code: expType === "FUEL" && fuelTypeCode ? fuelTypeCode : undefined,
+          unit_price_per_liter:
+            expType === "FUEL" && selectedFuelPrice > 0 ? selectedFuelPrice : undefined,
+          is_full_tank: expType === "FUEL" ? isFullTank : false,
           billed_to: billedTo,
         });
         setSuccessMsg(
@@ -682,6 +716,47 @@ function ExpensesContent() {
                 </div>
               </div>
 
+              {expType === "FUEL" && (
+                <div className="space-y-2.5 rounded-lg border border-primary/20 bg-accent/30 p-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="exp-fuel-type" className="text-[11px]">
+                      Jenis BBM (Auto-Hitung Liter)
+                    </Label>
+                    <Select
+                      id="exp-fuel-type"
+                      value={fuelTypeCode}
+                      onChange={(e) => {
+                        setFuelTypeCode(e.target.value);
+                        setLitersManual(false);
+                      }}
+                      className="h-8 text-xs"
+                    >
+                      <option value="">-- Pilih Jenis BBM --</option>
+                      {fuelRefs.map((r) => {
+                        const p = Number(r.metadata?.price_per_liter);
+                        return (
+                          <option key={r.id} value={r.code}>
+                            {r.label}
+                            {Number.isFinite(p) && p > 0
+                              ? ` (${formatCurrencyIDR(p)}/L)`
+                              : ""}
+                          </option>
+                        );
+                      })}
+                    </Select>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isFullTank}
+                      onChange={(e) => setIsFullTank(e.target.checked)}
+                      className="h-4 w-4 accent-primary"
+                    />
+                    Isi Penuh (Full Tank) — untuk kalkulasi Full-to-Full
+                  </label>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="exp-amount">Nominal (Rp)</Label>
@@ -696,14 +771,17 @@ function ExpensesContent() {
                 </div>
                 {expType === "FUEL" && (
                   <div className="space-y-1.5">
-                    <Label htmlFor="exp-liters">Liter BBM (Opsional)</Label>
+                    <Label htmlFor="exp-liters">Liter BBM (Bisa Edit Manual)</Label>
                     <Input
                       id="exp-liters"
                       type="number"
-                      step="0.1"
+                      step="0.01"
                       placeholder="15.5"
                       value={liters}
-                      onChange={(e) => setLiters(e.target.value)}
+                      onChange={(e) => {
+                        setLiters(e.target.value);
+                        setLitersManual(true);
+                      }}
                       className="font-mono tabular-nums"
                     />
                   </div>

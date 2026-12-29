@@ -2466,6 +2466,70 @@ paths:
         "200":
           description: Perjalanan berhasil ditutup darurat
 
+  /geo/tracking-config:
+    get:
+      tags: [Geolocation]
+      summary: Resolusi kebijakan pelacakan GPS efektif 3 lapis (Global -> Vehicle Override -> Driver Mode)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: vehicle_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: driver_mode
+          in: query
+          schema: { type: string, enum: [INTERNAL_DRIVER, SELF, EXTERNAL_DRIVER, VENDOR_DRIVER] }
+      responses:
+        "200":
+          description: Konfigurasi pelacakan efektif (tracking_active, watchdog_mode, ping_moving_sec, ping_idle_sec, reason_label)
+
+  /reports/fleet-efficiency:
+    get:
+      tags: [Reports]
+      summary: Leaderboard efisiensi armada & True TCO (OWNED vs RENTED) lintas periode
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: ownership
+          in: query
+          schema: { type: string, enum: [OWNED, RENTED] }
+        - name: pool_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: sort_by
+          in: query
+          schema: { type: string, enum: [true_tco_per_km, running_cost_per_km, avg_km_per_liter, total_km, utilization_pct] }
+      responses:
+        "200":
+          description: Summary, ownership_comparison (OWNED vs RENTED), dan peringkat kendaraan
+
+  /reports/fleet-efficiency/{vehicle_id}/drivers:
+    get:
+      tags: [Reports]
+      summary: Korelasi efisiensi BBM per supir pada 1 unit kendaraan
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: vehicle_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Daftar performa konsumsi BBM dan jumlah anomali per supir
+
   /drivers/fatigue-summary:
     get:
       tags: [Drivers]

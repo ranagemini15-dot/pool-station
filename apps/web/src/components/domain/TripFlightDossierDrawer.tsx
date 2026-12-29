@@ -80,7 +80,11 @@ const SLOT_LABELS: Record<TripFlightPhoto["slot"], string> = {
 };
 
 const FUEL_FLAG_LABELS: Record<string, string> = {
+  OVER_TANK_CAPACITY: "Melebihi Kapasitas Tangki",
+  LOW_EFFICIENCY_OUTLIER: "Efisiensi di Bawah Standar",
+  OUTSIDE_TRIP_WINDOW: "Bon di Luar Jam Trip",
   ODOMETER_ROLLBACK: "Odometer Mundur",
+  GPS_ODOMETER_MISMATCH: "Selisih Jarak GPS vs Odo > 25%",
   UNREALISTIC_CONSUMPTION: "Konsumsi BBM Tidak Wajar",
   RECEIPT_OUTSIDE_TRIP_WINDOW: "Bon di Luar Jam Trip",
 };
@@ -860,6 +864,126 @@ export function TripFlightDossierDrawer({
                 ))}
               </div>
             )}
+
+            {/* Integrated Distance & Fuel Efficiency Analytics (Printable) */}
+            {dossier.fuel_efficiency_analytics && (() => {
+              const fa = dossier.fuel_efficiency_analytics;
+              return (
+                <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Fuel className="h-4 w-4 text-primary" />
+                      <h3 className="text-xs font-bold text-foreground">
+                        Analitik Jarak &amp; Efisiensi BBM
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        status={
+                          fa.tank_adjusted_status === "OK" ? "AVAILABLE" : "DUE_SOON"
+                        }
+                        label={
+                          fa.tank_adjusted_status === "OK"
+                            ? "Tank-Adjusted Valid"
+                            : "Data Tangki Kurang"
+                        }
+                      />
+                      {fa.full_to_full_status === "OK" && (
+                        <StatusBadge status="COMPLETED" label="Full-to-Full Valid" />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+                      <p className="text-[10px] font-medium text-muted-foreground">
+                        Jarak Odometer vs GPS
+                      </p>
+                      <p className="mt-0.5 font-mono text-sm font-bold text-foreground tabular-nums">
+                        {fa.odometer_delta_km != null
+                          ? `${formatNumberID(fa.odometer_delta_km)} km`
+                          : "-"}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {fa.gps_distance_km != null
+                          ? `GPS: ${fa.gps_distance_km.toFixed(1)} km${
+                              fa.distance_variance_pct != null
+                                ? ` (Δ ${fa.distance_variance_pct.toFixed(1)}%)`
+                                : ""
+                            }`
+                          : fa.gps_point_count < 2
+                            ? "Tracking nonaktif / titik < 2"
+                            : "GPS belum tersedia"}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+                      <p className="text-[10px] font-medium text-muted-foreground">
+                        Biaya BBM Kas (Cash-Out)
+                      </p>
+                      <p className="mt-0.5 font-mono text-sm font-bold text-foreground tabular-nums">
+                        {fa.cash_out_fuel_cost_per_km != null
+                          ? `${formatCurrencyIDR(fa.cash_out_fuel_cost_per_km)}/km`
+                          : "-"}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {fa.raw_km_per_liter != null
+                          ? `Mentah: ${fa.raw_km_per_liter.toFixed(2)} km/L · ${fa.total_fuel_liters.toFixed(2)} L`
+                          : `${formatCurrencyIDR(fa.total_fuel_cost_idr)}`}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+                      <p className="text-[10px] font-medium text-muted-foreground">
+                        Total Biaya Perjalanan
+                      </p>
+                      <p className="mt-0.5 font-mono text-sm font-bold text-foreground tabular-nums">
+                        {fa.cash_out_total_cost_per_km != null
+                          ? `${formatCurrencyIDR(fa.cash_out_total_cost_per_km)}/km`
+                          : "-"}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        Total: {formatCurrencyIDR(fa.total_trip_cost_idr)}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-primary/25 bg-accent/40 p-2.5">
+                      <p className="text-[10px] font-semibold text-primary">
+                        Efisiensi Terkoreksi Tangki
+                      </p>
+                      <p className="mt-0.5 font-mono text-sm font-bold text-primary tabular-nums">
+                        {fa.tank_adjusted_status === "OK" &&
+                        fa.tank_adjusted_km_per_liter != null
+                          ? `${fa.tank_adjusted_km_per_liter.toFixed(2)} km/L`
+                          : "INSUFFICIENT_DATA"}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {fa.tank_adjusted_cost_per_km != null
+                          ? `${formatCurrencyIDR(fa.tank_adjusted_cost_per_km)}/km · ~${(fa.estimated_liters_used ?? 0).toFixed(1)} L`
+                          : "Lengkapi tangki & % BBM"}
+                      </p>
+                    </div>
+                  </div>
+
+                  {fa.full_to_full_status === "OK" &&
+                    fa.full_to_full_km_per_liter != null && (
+                      <p className="rounded-lg border border-status-available/30 bg-status-available-soft px-3 py-2 text-[11px] font-medium text-status-available tabular-nums">
+                        Metode <strong>Full-to-Full</strong>:{" "}
+                        <strong>{fa.full_to_full_km_per_liter.toFixed(2)} km/L</strong>
+                        {fa.full_to_full_cost_per_km != null
+                          ? ` (${formatCurrencyIDR(fa.full_to_full_cost_per_km)}/km)`
+                          : ""}
+                      </p>
+                    )}
+
+                  {fa.tank_remaining_note && (
+                    <p className="rounded-lg border border-status-booked/25 bg-status-booked-soft px-3 py-2 text-[11px] text-status-booked">
+                      {fa.tank_remaining_note}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 2D Car Damage Map (Read-Only SVG) */}
             <CarDamageMapSvg

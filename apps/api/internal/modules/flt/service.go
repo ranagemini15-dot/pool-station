@@ -174,6 +174,24 @@ func (s *Service) CreateVehicle(ctx context.Context, req CreateVehicleRequest) (
 	if req.CurrentOdometerKM < 0 {
 		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "current_odometer_km harus >= 0")
 	}
+	if req.TrackingOverride != nil && strings.TrimSpace(*req.TrackingOverride) != "" {
+		ov := strings.ToUpper(strings.TrimSpace(*req.TrackingOverride))
+		switch ov {
+		case "DEFAULT", "FORCE_ON", "FORCE_OFF", "HARDWARE_GPS":
+			req.TrackingOverride = &ov
+		default:
+			return nil, pkg.NewAppError(http.StatusBadRequest, "INVALID_TRACKING_OVERRIDE", "tracking_override harus DEFAULT, FORCE_ON, FORCE_OFF, atau HARDWARE_GPS")
+		}
+	}
+	if req.TankCapacityLiters != nil && *req.TankCapacityLiters < 0 {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "tank_capacity_liters harus >= 0")
+	}
+	if req.BaselineKMPerLiter != nil && *req.BaselineKMPerLiter < 0 {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "baseline_km_per_liter harus >= 0")
+	}
+	if req.AnnualFixedCostIDR != nil && *req.AnnualFixedCostIDR < 0 {
+		return nil, pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "annual_fixed_cost_idr harus >= 0")
+	}
 
 	allowPersonal := true
 	if req.AllowPersonalTrip != nil {
@@ -310,6 +328,12 @@ func (s *Service) UpdateVehicle(ctx context.Context, vehicleID uuid.UUID, req Up
 		if req.MonthlyRentalCost != nil {
 			next.MonthlyRentalCost = *req.MonthlyRentalCost
 		}
+		if req.MonthlyDepreciation != nil {
+			if *req.MonthlyDepreciation < 0 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "monthly_depreciation harus >= 0")
+			}
+			next.MonthlyDepreciation = *req.MonthlyDepreciation
+		}
 		if req.KMQuotaLimit != nil {
 			if *req.KMQuotaLimit <= 0 {
 				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "km_quota_limit harus > 0")
@@ -325,6 +349,41 @@ func (s *Service) UpdateVehicle(ctx context.Context, vehicleID uuid.UUID, req Up
 		if req.IncludesVendorDriver != nil {
 			next.IncludesVendorDriver = *req.IncludesVendorDriver
 		}
+		if req.TrackingOverride != nil {
+			ov := strings.ToUpper(strings.TrimSpace(*req.TrackingOverride))
+			switch ov {
+			case "DEFAULT", "FORCE_ON", "FORCE_OFF", "HARDWARE_GPS":
+				next.TrackingOverride = ov
+			default:
+				return pkg.NewAppError(http.StatusBadRequest, "INVALID_TRACKING_OVERRIDE", "tracking_override harus DEFAULT, FORCE_ON, FORCE_OFF, atau HARDWARE_GPS")
+			}
+		}
+		if req.TankCapacityLiters != nil {
+			if *req.TankCapacityLiters < 0 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "tank_capacity_liters harus >= 0")
+			}
+			next.TankCapacityLiters = req.TankCapacityLiters
+		}
+		if req.BaselineKMPerLiter != nil {
+			if *req.BaselineKMPerLiter < 0 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "baseline_km_per_liter harus >= 0")
+			}
+			next.BaselineKMPerLiter = req.BaselineKMPerLiter
+		}
+		if req.DefaultFuelTypeCode != nil {
+			c := strings.ToUpper(strings.TrimSpace(*req.DefaultFuelTypeCode))
+			if c == "" {
+				next.DefaultFuelTypeCode = nil
+			} else {
+				next.DefaultFuelTypeCode = &c
+			}
+		}
+		if req.AnnualFixedCostIDR != nil {
+			if *req.AnnualFixedCostIDR < 0 {
+				return pkg.NewAppError(http.StatusBadRequest, "VALIDATION_ERROR", "annual_fixed_cost_idr harus >= 0")
+			}
+			next.AnnualFixedCostIDR = *req.AnnualFixedCostIDR
+		}
 		if req.IsActive != nil {
 			next.IsActive = *req.IsActive
 		}
@@ -338,7 +397,11 @@ func (s *Service) UpdateVehicle(ctx context.Context, vehicleID uuid.UUID, req Up
 			return err
 		}
 
-		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "flt", "VEHICLE_UPDATED", "flt_vehicles", after.ID.String(), before, after, req.Reason)); err != nil {
+		auditAction := "VEHICLE_UPDATED"
+		if before.TrackingOverride != after.TrackingOverride {
+			auditAction = "VEHICLE_TRACKING_OVERRIDE_UPDATED"
+		}
+		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "flt", auditAction, "flt_vehicles", after.ID.String(), before, after, req.Reason)); err != nil {
 			return err
 		}
 		updated = after

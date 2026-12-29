@@ -14,7 +14,6 @@ import '../storage/offline_db.dart';
 
 const String _kOfflineQueueKey = 'sop_gps_offline_queue_v2';
 const int _kMaxOfflineQueueSize = 300;
-const Duration _kWatchdogFallbackGap = Duration(seconds: 25);
 
 class DriverGpsState {
   const DriverGpsState({
@@ -32,6 +31,11 @@ class DriverGpsState {
     this.isPermissionDeniedForever = false,
     this.lastAutoStoppedBookingId,
     this.autoStopSignal = 0,
+    this.trackingDisabledByPolicy = false,
+    this.watchdogMode = 'SHADOW_LOG_ONLY',
+    this.pingMovingSec = 30,
+    this.pingIdleSec = 180,
+    this.policyReasonLabel,
     this.statusLabel = 'Siaga (GPS non-aktif di luar perjalanan)',
   });
 
@@ -49,6 +53,11 @@ class DriverGpsState {
   final bool isPermissionDeniedForever;
   final String? lastAutoStoppedBookingId;
   final int autoStopSignal;
+  final bool trackingDisabledByPolicy;
+  final String watchdogMode;
+  final int pingMovingSec;
+  final int pingIdleSec;
+  final String? policyReasonLabel;
   final String statusLabel;
 
   int get silentMinutes {
@@ -74,6 +83,12 @@ class DriverGpsState {
     bool? isPermissionDeniedForever,
     String? lastAutoStoppedBookingId,
     int? autoStopSignal,
+    bool? trackingDisabledByPolicy,
+    String? watchdogMode,
+    int? pingMovingSec,
+    int? pingIdleSec,
+    String? policyReasonLabel,
+    bool clearPolicyReason = false,
     String? statusLabel,
   }) {
     return DriverGpsState(
@@ -97,6 +112,14 @@ class DriverGpsState {
       lastAutoStoppedBookingId:
           lastAutoStoppedBookingId ?? this.lastAutoStoppedBookingId,
       autoStopSignal: autoStopSignal ?? this.autoStopSignal,
+      trackingDisabledByPolicy:
+          trackingDisabledByPolicy ?? this.trackingDisabledByPolicy,
+      watchdogMode: watchdogMode ?? this.watchdogMode,
+      pingMovingSec: pingMovingSec ?? this.pingMovingSec,
+      pingIdleSec: pingIdleSec ?? this.pingIdleSec,
+      policyReasonLabel: clearPolicyReason
+          ? null
+          : (policyReasonLabel ?? this.policyReasonLabel),
       statusLabel: statusLabel ?? this.statusLabel,
     );
   }
@@ -107,6 +130,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
   StreamSubscription<ServiceStatus>? _svcSub;
   Timer? _heartbeatTimer;
   DateTime? _lastStreamFixAt;
+  double _lastSpeedKmh = 0;
   bool _sending = false;
   final List<SopTelemetryPoint> _offlineQueue = <SopTelemetryPoint>[];
   final Battery _battery = Battery();
@@ -291,13 +315,57 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     return true;
   }
 
-  /// Auto-start saat perjalanan berstatus CHECKED_OUT_ON_TRIP & requiresGpsTracking = true
+  /// Auto-start saat perjalanan aktif sesuai kebijakan 3 lapis Admin (/geo/tracking-config + cache SQLite)
   Future<void> startForTrip({
     required String bookingId,
     required String bookingCode,
     required String plateNumber,
+    String? vehicleId,
+    String? driverMode,
   }) async {
-    if (state.isTracking && state.activeBookingId == bookingId) return;
+    final cacheKey =
+        '${(vehicleId ?? '').isNotEmpty ? vehicleId : 'any'}:${(driverMode ?? '').isNotEmpty ? driverMode!.toUpperCase() : 'INTERNAL_DRIVER'}';
+    TrackingConfigModel cfg = const TrackingConfigModel();
+    try {
+      cfg = await ref.read(poolStationApiProvider).getTrackingConfig(
+            vehicleId: vehicleId,
+            driverMode: driverMode,
+          );
+      await OfflineDb.instance.saveTrackingConfigCache(cacheKey, cfg.toJson());
+    } catch (_) {
+      final cached = await OfflineDb.instance.getTrackingConfigCache(cacheKey);
+      if (cached != null) {
+        cfg = TrackingConfigModel.fromJson(cached);
+      }
+    }
+
+    if (!cfg.trackingActive) {
+      _teardownStreams();
+      state = state.copyWith(
+        isTracking: false,
+        clearBooking: true,
+        clearWarning: true,
+        trackingDisabledByPolicy: true,
+        watchdogMode: 'OFF',
+        policyReasonLabel: cfg.reasonLabel.isNotEmpty
+            ? cfg.reasonLabel
+            : 'Pelacakan GPS nonaktif sesuai kebijakan Admin',
+        statusLabel: 'Pelacakan GPS nonaktif sesuai kebijakan Admin',
+      );
+      return;
+    }
+
+    if (state.isTracking &&
+        state.activeBookingId == bookingId &&
+        state.pingMovingSec == cfg.pingMovingSec &&
+        state.pingIdleSec == cfg.pingIdleSec &&
+        state.watchdogMode == cfg.watchdogMode) {
+      return;
+    }
+
+    final modeLabel = cfg.watchdogMode == 'SHADOW_LOG_ONLY'
+        ? 'GPS Aktif (Mode Uji Coba) · $plateNumber ($bookingCode)'
+        : 'GPS Aktif · $plateNumber ($bookingCode)';
 
     _teardownStreams();
     state = state.copyWith(
@@ -307,25 +375,41 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       activePlateNumber: plateNumber,
       lastPingSuccessAt: DateTime.now(),
       queuedOfflineCount: _queueCountFor(bookingId),
-      statusLabel: 'GPS Aktif · $plateNumber ($bookingCode)',
+      trackingDisabledByPolicy: false,
+      watchdogMode: cfg.watchdogMode,
+      pingMovingSec: cfg.pingMovingSec,
+      pingIdleSec: cfg.pingIdleSec,
+      policyReasonLabel: cfg.reasonLabel,
+      statusLabel: modeLabel,
       clearWarning: true,
     );
 
     final ready = await ensureLocationReady();
     if (!ready) {
-      await _reportDeviceEvent(bookingId, 'GPS_DISABLED');
+      if (cfg.watchdogMode == 'STRICT_ALERT') {
+        await _reportDeviceEvent(bookingId, 'GPS_DISABLED');
+      }
     } else {
-      _attachStreams(bookingId, bookingCode, plateNumber);
+      _attachStreams(bookingId, bookingCode, plateNumber, cfg);
       await pingNow();
     }
 
-    // Watchdog hemat baterai: hanya memanggil getCurrentPosition bila stream tidak mengirim fix dalam 25 detik.
-    _heartbeatTimer = Timer.periodic(_kWatchdogFallbackGap, (_) {
-      _onPeriodicTick();
-    });
+    // Watchdog dinamis hemat baterai (pakai pingMovingSec vs pingIdleSec pada _onPeriodicTick).
+    _heartbeatTimer = Timer.periodic(
+      Duration(seconds: cfg.pingMovingSec.clamp(10, 600)),
+      (_) => _onPeriodicTick(),
+    );
   }
 
-  void _attachStreams(String bookingId, String bookingCode, String plateNumber) {
+  void _attachStreams(
+    String bookingId,
+    String bookingCode,
+    String plateNumber,
+    TrackingConfigModel cfg,
+  ) {
+    final activeLabel = cfg.watchdogMode == 'SHADOW_LOG_ONLY'
+        ? 'GPS Aktif (Mode Uji Coba) · $plateNumber ($bookingCode)'
+        : 'GPS Aktif · $plateNumber ($bookingCode)';
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       try {
         _svcSub = Geolocator.getServiceStatusStream().listen((svcStatus) {
@@ -333,17 +417,20 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
             state = state.copyWith(
               isGpsDisabled: true,
               isServiceDisabled: true,
-              warningMessage:
-                  'PERINGATAN: GPS perangkat dimatikan saat perjalanan aktif! Kejadian ini dicatat ke audit.',
+              warningMessage: cfg.watchdogMode == 'STRICT_ALERT'
+                  ? 'PERINGATAN: GPS perangkat dimatikan saat perjalanan aktif! Kejadian ini dicatat ke audit.'
+                  : 'GPS perangkat sedang mati (Mode Uji Coba — tanpa penalti).',
               statusLabel: 'GPS MATI — Aktifkan segera!',
             );
-            _reportDeviceEvent(bookingId, 'GPS_DISABLED');
+            if (cfg.watchdogMode == 'STRICT_ALERT') {
+              _reportDeviceEvent(bookingId, 'GPS_DISABLED');
+            }
           } else {
             state = state.copyWith(
               isGpsDisabled: false,
               isServiceDisabled: false,
               clearWarning: true,
-              statusLabel: 'GPS Aktif · $plateNumber ($bookingCode)',
+              statusLabel: activeLabel,
             );
             pingNow();
           }
@@ -358,9 +445,11 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       locSettings = AndroidSettings(
         accuracy: LocationAccuracy.high,
         distanceFilter: 15,
-        intervalDuration: const Duration(seconds: 20),
+        intervalDuration: Duration(seconds: cfg.pingMovingSec.clamp(10, 600)),
         foregroundNotificationConfig: ForegroundNotificationConfig(
-          notificationTitle: 'Pool Station — Perjalanan Aktif',
+          notificationTitle: cfg.watchdogMode == 'SHADOW_LOG_ONLY'
+              ? 'Pool Station — GPS Aktif (Mode Uji Coba)'
+              : 'Pool Station — Perjalanan Aktif',
           notificationText:
               'Melacak unit $plateNumber ($bookingCode) · Auto-stop saat masuk pool',
           enableWakeLock: true,
@@ -391,7 +480,7 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
     final bkgId = state.activeBookingId;
     if (!state.isTracking || bkgId == null) return;
 
-    if (state.silentMinutes >= 10) {
+    if (state.watchdogMode == 'STRICT_ALERT' && state.silentMinutes >= 10) {
       state = state.copyWith(
         warningMessage:
             'PERINGATAN: Lokasi kendaraan tidak terdeteksi >= ${state.silentMinutes} menit. Pastikan GPS & internet aktif untuk audit.',
@@ -404,9 +493,12 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
       if (!state.isTracking) return;
     }
 
-    // Optimasi baterai: skip getCurrentPosition() jika stream baru saja mengirim posisi segar (< 25 detik).
+    // Interval dinamis: pingMovingSec saat bergerak (> 5 km/jam), pingIdleSec saat diam.
+    final dynamicGap = _lastSpeedKmh > 5
+        ? Duration(seconds: state.pingMovingSec.clamp(10, 600))
+        : Duration(seconds: state.pingIdleSec.clamp(15, 3600));
     final lastFix = _lastStreamFixAt;
-    if (lastFix != null && DateTime.now().difference(lastFix) < _kWatchdogFallbackGap) {
+    if (lastFix != null && DateTime.now().difference(lastFix) < dynamicGap) {
       return;
     }
 
@@ -473,11 +565,13 @@ class DriverGpsTrackerNotifier extends Notifier<DriverGpsState> {
 
   Future<void> _handlePosition(String bookingId, Position pos) async {
     final bat = await _readBatteryInfo();
+    final speedKmh = (pos.speed.isFinite && pos.speed > 0) ? pos.speed * 3.6 : 0.0;
+    _lastSpeedKmh = speedKmh;
     final pt = SopTelemetryPoint(
       bookingId: bookingId,
       latitude: pos.latitude,
       longitude: pos.longitude,
-      speedKmh: (pos.speed.isFinite && pos.speed > 0) ? pos.speed * 3.6 : 0,
+      speedKmh: speedKmh,
       heading: (pos.heading.isFinite && pos.heading >= 0) ? pos.heading : 0,
       batteryLevel: bat.level,
       isCharging: bat.isCharging,

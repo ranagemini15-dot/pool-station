@@ -187,3 +187,24 @@ func (h *Handler) AcknowledgeAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	pkg.RespondOK(w, http.StatusOK, "Alert geofence berhasil dikonfirmasi (acknowledged)", alert, nil)
 }
+
+// GetTrackingConfig handles GET /api/v1/geo/tracking-config?vehicle_id=...&driver_mode=...
+func (h *Handler) GetTrackingConfig(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var vehicleID *uuid.UUID
+	if rawVeh := strings.TrimSpace(q.Get("vehicle_id")); rawVeh != "" {
+		parsed, err := uuid.Parse(rawVeh)
+		if err != nil {
+			pkg.RespondError(w, http.StatusBadRequest, "INVALID_VEHICLE_ID", "Query parameter vehicle_id harus berupa UUID valid")
+			return
+		}
+		vehicleID = &parsed
+	}
+	driverMode := strings.TrimSpace(q.Get("driver_mode"))
+	cfg, err := h.svc.GetTrackingConfig(r.Context(), vehicleID, driverMode)
+	if err != nil {
+		pkg.HandleError(w, err)
+		return
+	}
+	pkg.RespondOK(w, http.StatusOK, "Konfigurasi pelacakan GPS efektif berhasil dimuat", cfg, nil)
+}

@@ -740,6 +740,9 @@ class DriverExpenseReportModel {
     this.bookingId,
     this.driverAssignmentId,
     this.liters,
+    this.fuelTypeCode,
+    this.unitPricePerLiter,
+    this.isFullTank = false,
     this.merchantName,
     this.description,
     this.expenseDate,
@@ -755,6 +758,9 @@ class DriverExpenseReportModel {
   final String expenseCategory;
   final double amount;
   final double? liters;
+  final String? fuelTypeCode;
+  final double? unitPricePerLiter;
+  final bool isFullTank;
   final String? merchantName;
   final String? description;
   final String receiptImageUrl;
@@ -776,6 +782,9 @@ class DriverExpenseReportModel {
       expenseCategory: _sopStr(json['expense_category'], 'OTHER').toUpperCase(),
       amount: _sopOptDouble(json['amount']) ?? 0,
       liters: _sopOptDouble(json['liters']),
+      fuelTypeCode: _sopOptStr(json['fuel_type_code']),
+      unitPricePerLiter: _sopOptDouble(json['unit_price_per_liter']),
+      isFullTank: json['is_full_tank'] == true,
       merchantName: _sopOptStr(json['merchant_name']),
       description: _sopOptStr(json['description']),
       receiptImageUrl: _sopStr(json['receipt_image_url']),
@@ -1106,4 +1115,81 @@ class PreflightContextModel {
               .toList(),
     );
   }
+}
+
+class TrackingConfigModel {
+  const TrackingConfigModel({
+    this.trackingActive = true,
+    this.watchdogMode = 'SHADOW_LOG_ONLY',
+    this.pingMovingSec = 30,
+    this.pingIdleSec = 180,
+    this.vehicleOverride = 'DEFAULT',
+    this.driverMode = 'INTERNAL_DRIVER',
+    this.reasonLabel = '',
+  });
+
+  final bool trackingActive;
+  final String watchdogMode; // OFF | SHADOW_LOG_ONLY | STRICT_ALERT
+  final int pingMovingSec;
+  final int pingIdleSec;
+  final String vehicleOverride;
+  final String driverMode;
+  final String reasonLabel;
+
+  factory TrackingConfigModel.fromJson(SopJsonMap json) {
+    final moving = _sopOptInt(json['ping_moving_sec']) ?? 30;
+    final idle = _sopOptInt(json['ping_idle_sec']) ?? 180;
+    return TrackingConfigModel(
+      trackingActive: json['tracking_active'] != false,
+      watchdogMode: _sopStr(json['watchdog_mode'], 'SHADOW_LOG_ONLY').toUpperCase(),
+      pingMovingSec: moving < 5 ? 30 : moving,
+      pingIdleSec: idle < 15 ? 180 : idle,
+      vehicleOverride: _sopStr(json['vehicle_override'], 'DEFAULT').toUpperCase(),
+      driverMode: _sopStr(json['driver_mode'], 'INTERNAL_DRIVER').toUpperCase(),
+      reasonLabel: _sopStr(json['reason_label']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'tracking_active': trackingActive,
+        'watchdog_mode': watchdogMode,
+        'ping_moving_sec': pingMovingSec,
+        'ping_idle_sec': pingIdleSec,
+        'vehicle_override': vehicleOverride,
+        'driver_mode': driverMode,
+        'reason_label': reasonLabel,
+      };
+}
+
+class FuelTypeRefModel {
+  const FuelTypeRefModel({
+    required this.code,
+    required this.label,
+    this.pricePerLiter = 0,
+  });
+
+  final String code;
+  final String label;
+  final double pricePerLiter;
+
+  factory FuelTypeRefModel.fromJson(SopJsonMap json) {
+    final meta = json['metadata'];
+    double price = 0;
+    if (meta is Map) {
+      price = _sopOptDouble(meta['price_per_liter']) ?? 0;
+    } else {
+      price = _sopOptDouble(json['price_per_liter']) ?? 0;
+    }
+    return FuelTypeRefModel(
+      code: _sopStr(json['code']).toUpperCase(),
+      label: _sopStr(json['label']),
+      pricePerLiter: price,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'code': code,
+        'label': label,
+        'price_per_liter': pricePerLiter,
+      };
 }

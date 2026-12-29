@@ -153,17 +153,17 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
             assignments: activeAssignments,
           );
 
-      // Sinkronisasi Auto-Start / Auto-Stop GPS Foreground Service (hanya untuk supir aktual, bukan Admin GA)
+      // Sinkronisasi Auto-Start / Auto-Stop GPS Foreground Service sesuai kebijakan 3 lapis Admin
       if (!isAdminViewer) {
-        final onTripGps = loaded
-            .where((w) => w.isOnTrip && w.requiresGpsTracking)
-            .firstOrNull;
+        final onTrip = loaded.where((w) => w.isOnTrip).firstOrNull;
         final tracker = ref.read(driverGpsTrackerProvider.notifier);
-        if (onTripGps != null) {
+        if (onTrip != null) {
           await tracker.startForTrip(
-            bookingId: onTripGps.bookingId,
-            bookingCode: onTripGps.bookingCode,
-            plateNumber: onTripGps.plateNumber,
+            bookingId: onTrip.bookingId,
+            bookingCode: onTrip.bookingCode,
+            plateNumber: onTrip.plateNumber,
+            vehicleId: onTrip.vehicleId,
+            driverMode: onTrip.driverMode,
           );
         } else if (ref.read(driverGpsTrackerProvider).isTracking) {
           await tracker.stopTracking(
@@ -3964,9 +3964,13 @@ class _DriverTasksScreenState extends ConsumerState<DriverTasksScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  gps.isTracking
-                                      ? 'GPS Perjalanan AKTIF (Foreground)'
-                                      : 'Pelacakan GPS Siaga',
+                                  gps.trackingDisabledByPolicy
+                                      ? 'Pelacakan GPS Nonaktif (Kebijakan Admin)'
+                                      : gps.isTracking
+                                          ? (gps.watchdogMode == 'SHADOW_LOG_ONLY'
+                                              ? 'GPS Aktif (Mode Uji Coba)'
+                                              : 'GPS Perjalanan AKTIF (Foreground)')
+                                          : 'Pelacakan GPS Siaga',
                                   style: const TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w700,

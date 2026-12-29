@@ -111,6 +111,8 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/reports/trips", h.ListTripFlightReports)
 	r.Get("/reports/trips/{kind}/{id}", h.GetTripFlightDossier)
 	r.With(middleware.Idempotency).Post("/reports/trips/{kind}/{id}/fallback-close", h.FallbackCloseTrip)
+	r.With(middleware.RequireAnyPermission("expense:view", "report:view", "fleet:view")).Get("/reports/fleet-efficiency", h.GetFleetEfficiencyReport)
+	r.With(middleware.RequireAnyPermission("expense:view", "report:view", "fleet:view")).Get("/reports/fleet-efficiency/{vehicle_id}/drivers", h.GetVehicleDriverEfficiency)
 	r.Get("/drivers/fatigue-summary", h.GetDriversFatigueSummary)
 	r.Get("/sop/preflight-context", h.GetPreflightContext)
 	r.Get("/driver/schedule", h.GetDriverUnifiedSchedule)

@@ -53,16 +53,19 @@ type TripFlightPhase struct {
 
 // TripFlightExpense represents an expense receipt attached to the trip.
 type TripFlightExpense struct {
-	ID              uuid.UUID `json:"id"`
-	ExpenseCategory string    `json:"expense_category"`
-	Amount          float64   `json:"amount"`
-	Liters          *float64  `json:"liters,omitempty"`
-	MerchantName    string    `json:"merchant_name,omitempty"`
-	Description     string    `json:"description,omitempty"`
-	ReceiptImageURL string    `json:"receipt_image_url"`
-	BilledTo        string    `json:"billed_to"`
-	Status          string    `json:"status"`
-	ExpenseDate     time.Time `json:"expense_date"`
+	ID                uuid.UUID `json:"id"`
+	ExpenseCategory   string    `json:"expense_category"`
+	Amount            float64   `json:"amount"`
+	Liters            *float64  `json:"liters,omitempty"`
+	FuelTypeCode      string    `json:"fuel_type_code,omitempty"`
+	UnitPricePerLiter *float64  `json:"unit_price_per_liter,omitempty"`
+	IsFullTank        bool      `json:"is_full_tank"`
+	MerchantName      string    `json:"merchant_name,omitempty"`
+	Description       string    `json:"description,omitempty"`
+	ReceiptImageURL   string    `json:"receipt_image_url"`
+	BilledTo          string    `json:"billed_to"`
+	Status            string    `json:"status"`
+	ExpenseDate       time.Time `json:"expense_date"`
 }
 
 // TripFlightLinkedIssue represents an ops_issues maintenance ticket linked to the trip's vehicle.
@@ -175,9 +178,10 @@ type TripFlightDossier struct {
 	PreFlight          TripFlightPhase          `json:"pre_flight"`
 	PostFlight         TripFlightPhase          `json:"post_flight"`
 	Expenses           []TripFlightExpense      `json:"expenses"`
-	LinkedIssues       []TripFlightLinkedIssue  `json:"linked_issues"`
-	ImpactedBookings   []ImpactedBookingSummary `json:"impacted_bookings"`
-	ActiveWarranties   []VehicleWarrantyInfo    `json:"active_warranties"`
+	LinkedIssues            []TripFlightLinkedIssue  `json:"linked_issues"`
+	ImpactedBookings        []ImpactedBookingSummary `json:"impacted_bookings"`
+	ActiveWarranties        []VehicleWarrantyInfo    `json:"active_warranties"`
+	FuelEfficiencyAnalytics *FuelEfficiencyAnalytics `json:"fuel_efficiency_analytics,omitempty"`
 }
 
 var defaultChecklistLabels = map[string]string{
@@ -1428,7 +1432,9 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.SortTime = updAt
 
 			eRows, eErr := tx.Query(ctx, `
-				SELECT id, expense_category, amount, liters, COALESCE(merchant_name, ''),
+				SELECT id, expense_category, amount, liters,
+				       COALESCE(fuel_type_code, ''), unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE),
+				       COALESCE(merchant_name, ''),
 				       COALESCE(description, ''), receipt_image_url, billed_to, status, expense_date
 				FROM ops_driver_expense_reports
 				WHERE tenant_id = $1 AND booking_id = $2
@@ -1438,8 +1444,11 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				for eRows.Next() {
 					var ex TripFlightExpense
 					var lit sql.NullFloat64
+					var uPrice sql.NullFloat64
 					if sErr := eRows.Scan(
-						&ex.ID, &ex.ExpenseCategory, &ex.Amount, &lit, &ex.MerchantName,
+						&ex.ID, &ex.ExpenseCategory, &ex.Amount, &lit,
+						&ex.FuelTypeCode, &uPrice, &ex.IsFullTank,
+						&ex.MerchantName,
 						&ex.Description, &ex.ReceiptImageURL, &ex.BilledTo, &ex.Status, &ex.ExpenseDate,
 					); sErr == nil {
 						if lit.Valid {
@@ -1448,6 +1457,10 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 							if strings.EqualFold(ex.ExpenseCategory, "FUEL") && v > 0 {
 								fuelLiters += v
 							}
+						}
+						if uPrice.Valid && uPrice.Float64 > 0 {
+							up := uPrice.Float64
+							ex.UnitPricePerLiter = &up
 						}
 						expenseDates = append(expenseDates, ex.ExpenseDate)
 						ex.ReceiptImageURL = h.signMediaURL(ex.ReceiptImageURL, 2*time.Hour)
@@ -1458,6 +1471,99 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				eRows.Close()
 			}
 			dossier.ExpenseCount = len(dossier.Expenses)
+
+			// Hitung FuelEfficiencyAnalytics terintegrasi (Cash-Out, Tank-Adjusted, Full-to-Full, PostGIS GPS vs Odo)
+			var tankCap, baseKML sql.NullFloat64
+			var defFuel sql.NullString
+			_ = tx.QueryRow(ctx, `
+				SELECT tank_capacity_liters::double precision, baseline_km_per_liter::double precision, default_fuel_type_code
+				FROM flt_vehicles WHERE tenant_id = $1 AND id = $2
+			`, tenantID, vehID).Scan(&tankCap, &baseKML, &defFuel)
+			var tankCapPtr, baseKMLPtr *float64
+			if tankCap.Valid && tankCap.Float64 > 0 {
+				v := tankCap.Float64
+				tankCapPtr = &v
+			}
+			if baseKML.Valid && baseKML.Float64 > 0 {
+				v := baseKML.Float64
+				baseKMLPtr = &v
+			}
+			var fallbackUnitPrice float64
+			if defFuel.Valid && strings.TrimSpace(defFuel.String) != "" {
+				_ = tx.QueryRow(ctx, `
+					SELECT COALESCE((metadata->>'price_per_liter')::double precision, 0)
+					FROM sys_reference_items
+					WHERE tenant_id = $1 AND category = 'FUEL_TYPE' AND code = $2 AND is_active = TRUE
+					LIMIT 1
+				`, tenantID, strings.ToUpper(strings.TrimSpace(defFuel.String))).Scan(&fallbackUnitPrice)
+			}
+			gpsDistKM, gpsCount := loadTripGPSDistanceKM(ctx, tx, tenantID, &taskID, &vehID, dossier.EffectiveStartAt, dossier.EffectiveEndAt)
+			samples := make([]FuelExpenseSample, 0, len(dossier.Expenses))
+			hasFull := false
+			for _, ex := range dossier.Expenses {
+				samples = append(samples, FuelExpenseSample{
+					Category:          ex.ExpenseCategory,
+					Amount:            ex.Amount,
+					Liters:            ex.Liters,
+					UnitPricePerLiter: ex.UnitPricePerLiter,
+					IsFullTank:        ex.IsFullTank,
+					ExpenseDate:       ex.ExpenseDate,
+				})
+				if ex.IsFullTank && strings.EqualFold(ex.ExpenseCategory, "FUEL") {
+					hasFull = true
+				}
+			}
+			var prevFullOdo *int
+			var fullLitersSince, fullCostSince float64
+			if hasFull {
+				var prevOdoVal sql.NullInt32
+				var prevFullAt sql.NullTime
+				_ = tx.QueryRow(ctx, `
+					SELECT COALESCE(w.post_odometer_km, w.pre_odometer_km), e.created_at
+					FROM ops_trip_expenses e
+					LEFT JOIN bkg_sop_workflows w ON w.tenant_id = e.tenant_id AND w.booking_id = e.booking_id
+					WHERE e.tenant_id = $1 AND e.vehicle_id = $2
+					  AND e.booking_id <> $3 AND e.is_full_tank = TRUE
+					  AND e.expense_type = 'FUEL'::public.expense_type
+					ORDER BY e.created_at DESC
+					LIMIT 1
+				`, tenantID, vehID, taskID).Scan(&prevOdoVal, &prevFullAt)
+				if prevOdoVal.Valid {
+					v := int(prevOdoVal.Int32)
+					prevFullOdo = &v
+				}
+				if prevFullAt.Valid {
+					_ = tx.QueryRow(ctx, `
+						SELECT COALESCE(SUM(liters), 0)::double precision, COALESCE(SUM(amount), 0)::double precision
+						FROM ops_trip_expenses
+						WHERE tenant_id = $1 AND vehicle_id = $2
+						  AND expense_type = 'FUEL'::public.expense_type
+						  AND created_at > $3
+					`, tenantID, vehID, prevFullAt.Time).Scan(&fullLitersSince, &fullCostSince)
+				}
+			}
+			analytics := ComputeTripFuelAnalytics(TripFuelAnalyticsInput{
+				StartOdometerKM:      dossier.StartOdometerKM,
+				EndOdometerKM:        dossier.EndOdometerKM,
+				GPSDistanceKM:        gpsDistKM,
+				GPSPointCount:        gpsCount,
+				TankCapacityLiters:   tankCapPtr,
+				BaselineKMPerLiter:   baseKMLPtr,
+				StartFuelPct:         dossier.StartFuelPct,
+				EndFuelPct:           dossier.EndFuelPct,
+				FallbackUnitPriceIDR: fallbackUnitPrice,
+				WindowStart:          dossier.GateCheckoutAt,
+				WindowEnd:            dossier.GateReturnedAt,
+				Expenses:             samples,
+				HasFullTankInTrip:    hasFull,
+				PrevFullTankOdoKM:    prevFullOdo,
+				FullTankLitersSince:  fullLitersSince,
+				FullTankCostSinceIDR: fullCostSince,
+			})
+			dossier.FuelEfficiencyAnalytics = &analytics
+			for _, f := range analytics.AnomalyFlags {
+				dossier.FuelAnomalyFlags = appendUniqueFlag(dossier.FuelAnomalyFlags, f)
+			}
 
 			iRows, iErr := tx.Query(ctx, `
 				SELECT id, issue_number, title, category, priority, status, COALESCE(is_unsafe_to_drive, FALSE), created_at
@@ -1747,7 +1853,9 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 			dossier.SortTime = updAt
 
 			eRows, eErr := tx.Query(ctx, `
-				SELECT id, expense_category, amount, liters, COALESCE(merchant_name, ''),
+				SELECT id, expense_category, amount, liters,
+				       COALESCE(fuel_type_code, ''), unit_price_per_liter::double precision, COALESCE(is_full_tank, FALSE),
+				       COALESCE(merchant_name, ''),
 				       COALESCE(description, ''), receipt_image_url, billed_to, status, expense_date
 				FROM ops_driver_expense_reports
 				WHERE tenant_id = $1 AND driver_assignment_id = $2
@@ -1757,8 +1865,11 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				for eRows.Next() {
 					var ex TripFlightExpense
 					var lit sql.NullFloat64
+					var uPrice sql.NullFloat64
 					if sErr := eRows.Scan(
-						&ex.ID, &ex.ExpenseCategory, &ex.Amount, &lit, &ex.MerchantName,
+						&ex.ID, &ex.ExpenseCategory, &ex.Amount, &lit,
+						&ex.FuelTypeCode, &uPrice, &ex.IsFullTank,
+						&ex.MerchantName,
 						&ex.Description, &ex.ReceiptImageURL, &ex.BilledTo, &ex.Status, &ex.ExpenseDate,
 					); sErr == nil {
 						if lit.Valid {
@@ -1767,6 +1878,10 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 							if strings.EqualFold(ex.ExpenseCategory, "FUEL") && v > 0 {
 								fuelLiters += v
 							}
+						}
+						if uPrice.Valid && uPrice.Float64 > 0 {
+							up := uPrice.Float64
+							ex.UnitPricePerLiter = &up
 						}
 						expenseDates = append(expenseDates, ex.ExpenseDate)
 						ex.ReceiptImageURL = h.signMediaURL(ex.ReceiptImageURL, 2*time.Hour)
@@ -1777,6 +1892,31 @@ func (h *Handler) GetTripFlightDossier(w http.ResponseWriter, r *http.Request) {
 				eRows.Close()
 			}
 			dossier.ExpenseCount = len(dossier.Expenses)
+
+			samples := make([]FuelExpenseSample, 0, len(dossier.Expenses))
+			for _, ex := range dossier.Expenses {
+				samples = append(samples, FuelExpenseSample{
+					Category:          ex.ExpenseCategory,
+					Amount:            ex.Amount,
+					Liters:            ex.Liters,
+					UnitPricePerLiter: ex.UnitPricePerLiter,
+					IsFullTank:        ex.IsFullTank,
+					ExpenseDate:       ex.ExpenseDate,
+				})
+			}
+			analytics := ComputeTripFuelAnalytics(TripFuelAnalyticsInput{
+				StartOdometerKM: dossier.StartOdometerKM,
+				EndOdometerKM:   dossier.EndOdometerKM,
+				StartFuelPct:    dossier.StartFuelPct,
+				EndFuelPct:      dossier.EndFuelPct,
+				WindowStart:     dossier.GateCheckoutAt,
+				WindowEnd:       dossier.GateReturnedAt,
+				Expenses:        samples,
+			})
+			dossier.FuelEfficiencyAnalytics = &analytics
+			for _, f := range analytics.AnomalyFlags {
+				dossier.FuelAnomalyFlags = appendUniqueFlag(dossier.FuelAnomalyFlags, f)
+			}
 		}
 
 		if f, ok := fatigueMap[dossier.DriverID]; ok {

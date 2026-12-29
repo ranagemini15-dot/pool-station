@@ -8,7 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 const String _kDbName = 'pool_station_offline.db';
-const int _kDbVersion = 2;
+const int _kDbVersion = 3;
 const Uuid _kUuid = Uuid();
 
 /// Item pada tabel `offline_sync_queue`.
@@ -69,6 +69,8 @@ class OfflineSyncItem {
         return 'Laporan Insiden';
       case 'ISSUE_REPORT':
         return 'Laporan Kerusakan / Issue';
+      case 'DRIVER_EXPENSE':
+        return 'Laporan Biaya Perjalanan';
       default:
         return actionType;
     }
@@ -251,6 +253,22 @@ class OfflineDb {
         )
       ''');
     }
+    if (oldVersion < 3) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cached_tracking_config (
+          cache_key TEXT PRIMARY KEY,
+          config_json TEXT NOT NULL,
+          cached_at TEXT NOT NULL
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cached_fuel_types (
+          cache_key TEXT PRIMARY KEY,
+          items_json TEXT NOT NULL,
+          cached_at TEXT NOT NULL
+        )
+      ''');
+    }
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -326,6 +344,22 @@ class OfflineDb {
         phase TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cached_tracking_config (
+        cache_key TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
+        cached_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cached_fuel_types (
+        cache_key TEXT PRIMARY KEY,
+        items_json TEXT NOT NULL,
+        cached_at TEXT NOT NULL
       )
     ''');
   }
@@ -783,5 +817,91 @@ class OfflineDb {
       where: 'draft_key = ?',
       whereArgs: [draftKey],
     );
+  }
+
+  // --------------------------------------------------------------------------
+  // cached_tracking_config & cached_fuel_types (v3)
+  // --------------------------------------------------------------------------
+
+  Future<String> saveBytesToLocalMedia(Uint8List bytes, String filename) async {
+    final docDir = await getApplicationDocumentsDirectory();
+    final mediaDir = Directory(p.join(docDir.path, 'offline_media'));
+    if (!await mediaDir.exists()) {
+      await mediaDir.create(recursive: true);
+    }
+    final safeName = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final filePath = p.join(
+      mediaDir.path,
+      '${DateTime.now().millisecondsSinceEpoch}_${_kUuid.v4().substring(0, 8)}_$safeName',
+    );
+    await File(filePath).writeAsBytes(bytes, flush: true);
+    return filePath;
+  }
+
+  Future<void> saveTrackingConfigCache(
+    String key,
+    Map<String, dynamic> configJson,
+  ) async {
+    final db = await database;
+    await db.insert(
+      'cached_tracking_config',
+      {
+        'cache_key': key,
+        'config_json': jsonEncode(configJson),
+        'cached_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<Map<String, dynamic>?> getTrackingConfigCache(String key) async {
+    final db = await database;
+    final rows = await db.query(
+      'cached_tracking_config',
+      where: 'cache_key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final raw = jsonDecode((rows.first['config_json'] ?? '{}').toString());
+      if (raw is Map<String, dynamic>) return Map<String, dynamic>.from(raw);
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> saveFuelTypesCache(List<Map<String, dynamic>> items) async {
+    final db = await database;
+    await db.insert(
+      'cached_fuel_types',
+      {
+        'cache_key': 'FUEL_TYPE',
+        'items_json': jsonEncode(items),
+        'cached_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getFuelTypesCache() async {
+    final db = await database;
+    final rows = await db.query(
+      'cached_fuel_types',
+      where: 'cache_key = ?',
+      whereArgs: ['FUEL_TYPE'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return const [];
+    try {
+      final raw = jsonDecode((rows.first['items_json'] ?? '[]').toString());
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
   }
 }

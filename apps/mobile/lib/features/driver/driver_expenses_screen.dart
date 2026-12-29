@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/sop_workflow_models.dart';
 import '../../core/network/api_error.dart';
 import '../../core/network/pool_station_api.dart';
+import '../../core/storage/offline_db.dart';
+import '../../core/sync/offline_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../shared/widgets/app_card.dart';
 
@@ -69,6 +71,7 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   DriverExpenseListResponse? _feed;
   List<_TaskOption> _taskOptions = const [];
+  List<FuelTypeRefModel> _fuelTypes = const [];
 
   @override
   void initState() {
@@ -124,10 +127,22 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
           ),
       ];
 
+      List<FuelTypeRefModel> fuelTypes = const [];
+      try {
+        fuelTypes = await api.getFuelTypeReferences();
+        await OfflineDb.instance.saveFuelTypesCache(
+          fuelTypes.map((f) => f.toJson()).toList(),
+        );
+      } catch (_) {
+        final cached = await OfflineDb.instance.getFuelTypesCache();
+        fuelTypes = cached.map(FuelTypeRefModel.fromJson).toList();
+      }
+
       if (!mounted) return;
       setState(() {
         _feed = feed;
         _taskOptions = options;
+        _fuelTypes = fuelTypes;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -154,6 +169,10 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
 
     String category = existing?.expenseCategory ?? 'FUEL';
     String billedTo = existing?.billedTo ?? 'COMPANY';
+    String selectedFuelCode = existing?.fuelTypeCode ??
+        (_fuelTypes.isNotEmpty ? _fuelTypes.first.code : '');
+    bool isFullTank = existing?.isFullTank ?? false;
+    bool litersManual = isEdit && existing.liters != null;
     final amountCtrl = TextEditingController(
       text: existing != null ? existing.amount.round().toString() : '',
     );
@@ -164,8 +183,24 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
         TextEditingController(text: existing?.merchantName ?? '');
     final descCtrl = TextEditingController(text: existing?.description ?? '');
 
+    double selectedFuelPrice() {
+      final found =
+          _fuelTypes.where((f) => f.code == selectedFuelCode).firstOrNull;
+      return found?.pricePerLiter ?? 0;
+    }
+
+    void recalcLiters() {
+      if (category != 'FUEL' || litersManual) return;
+      final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
+      final price = selectedFuelPrice();
+      if (amt > 0 && price > 0) {
+        litersCtrl.text = (amt / price).toStringAsFixed(2);
+      }
+    }
+
     String uploadedUrl = existing?.receiptImageUrl ?? '';
     Uint8List? localPreviewBytes;
+    String? localReceiptFilename;
     bool uploading = false;
     bool submitting = false;
     String? sheetErr;
@@ -210,12 +245,13 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
         final bytes = await shot.readAsBytes();
         setSheetState(() {
           localPreviewBytes = bytes;
+          localReceiptFilename = shot.name.isNotEmpty ? shot.name : 'nota.jpg';
           uploading = true;
           sheetErr = null;
         });
         final serverUrl = await api.uploadExpenseReceipt(
           bytes: bytes,
-          filename: shot.name.isNotEmpty ? shot.name : 'nota.jpg',
+          filename: localReceiptFilename!,
           bookingId: bindBookingId,
           driverAssignmentId: bindAssignmentId,
           tripCode: bindTripCode,
@@ -228,7 +264,9 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
       } on ApiException catch (e) {
         setSheetState(() {
           uploading = false;
-          sheetErr = e.message;
+          sheetErr = (!isEdit && e.isNetworkError)
+              ? 'Sedang offline — foto nota akan disimpan & diunggah otomatis saat sinyal kembali.'
+              : e.message;
         });
       } catch (e) {
         setSheetState(() {
@@ -360,6 +398,40 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                       ],
                     ),
                     const SizedBox(height: AppTokens.s3),
+                    if (category == 'FUEL' && _fuelTypes.isNotEmpty) ...[
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('fuel_$selectedFuelCode'),
+                        initialValue: _fuelTypes
+                                .any((f) => f.code == selectedFuelCode)
+                            ? selectedFuelCode
+                            : _fuelTypes.first.code,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Jenis BBM (Auto-Hitung Liter)',
+                        ),
+                        items: _fuelTypes
+                            .map(
+                              (f) => DropdownMenuItem(
+                                value: f.code,
+                                child: Text(
+                                  f.pricePerLiter > 0
+                                      ? '${f.label} (${_rupiah.format(f.pricePerLiter)}/L)'
+                                      : f.label,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: submitting
+                            ? null
+                            : (v) => setSheetState(() {
+                                  selectedFuelCode = v ?? '';
+                                  litersManual = false;
+                                  recalcLiters();
+                                }),
+                      ),
+                      const SizedBox(height: AppTokens.s2),
+                    ],
                     Row(
                       children: [
                         Expanded(
@@ -367,6 +439,11 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                           child: TextField(
                             controller: amountCtrl,
                             keyboardType: TextInputType.number,
+                            onChanged: (_) {
+                              if (category == 'FUEL' && !litersManual) {
+                                setSheetState(recalcLiters);
+                              }
+                            },
                             decoration: const InputDecoration(
                               labelText: 'Nominal (Rp) *',
                               hintText: 'Contoh: 150000',
@@ -382,6 +459,7 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                                   const TextInputType.numberWithOptions(
                                 decimal: true,
                               ),
+                              onChanged: (_) => litersManual = true,
                               decoration: const InputDecoration(
                                 labelText: 'Liter',
                                 hintText: '15.5',
@@ -391,6 +469,32 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                         ],
                       ],
                     ),
+                    if (category == 'FUEL') ...[
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        activeThumbColor: AppTokens.primary,
+                        title: const Text(
+                          'Isi Penuh (Full Tank)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.textPrimary,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Aktifkan untuk analitik efisiensi Full-to-Full',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppTokens.textSecondary,
+                          ),
+                        ),
+                        value: isFullTank,
+                        onChanged: submitting
+                            ? null
+                            : (v) => setSheetState(() => isFullTank = v),
+                      ),
+                    ],
                     const SizedBox(height: AppTokens.s2),
                     TextField(
                       controller: merchantCtrl,
@@ -573,7 +677,8 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                                 );
                                 return;
                               }
-                              if (uploadedUrl.isEmpty) {
+                              if (uploadedUrl.isEmpty &&
+                                  (isEdit || localPreviewBytes == null)) {
                                 setSheetState(
                                   () => sheetErr =
                                       'Wajib unggah foto nota terlebih dahulu.',
@@ -582,10 +687,83 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                               }
                               final liters =
                                   double.tryParse(litersCtrl.text.trim());
+                              final unitPrice = selectedFuelPrice() > 0
+                                  ? selectedFuelPrice()
+                                  : null;
                               setSheetState(() {
                                 submitting = true;
                                 sheetErr = null;
                               });
+
+                              Future<void> queueOffline(
+                                String tKind,
+                                String tId,
+                              ) async {
+                                final mediaDrafts = <OfflineMediaDraft>[];
+                                if (uploadedUrl.isEmpty &&
+                                    localPreviewBytes != null) {
+                                  final localPath = await OfflineDb.instance
+                                      .saveBytesToLocalMedia(
+                                    localPreviewBytes!,
+                                    localReceiptFilename ?? 'nota.jpg',
+                                  );
+                                  mediaDrafts.add(
+                                    OfflineMediaDraft(
+                                      localFilePath: localPath,
+                                      category: 'RECEIPT',
+                                    ),
+                                  );
+                                }
+                                await ref
+                                    .read(offlineSyncProvider.notifier)
+                                    .enqueueTransaction(
+                                      bookingId:
+                                          tKind == 'POOL_BOOKING' ? tId : null,
+                                      actionType: 'DRIVER_EXPENSE',
+                                      endpoint: '/driver/expenses',
+                                      method: 'POST',
+                                      payload: <String, dynamic>{
+                                        'task_kind': tKind,
+                                        if (tKind == 'POOL_BOOKING')
+                                          'booking_id': tId,
+                                        if (tKind == 'DRIVER_ASSIGNMENT')
+                                          'driver_assignment_id': tId,
+                                        'expense_category': category,
+                                        'amount': amount,
+                                        if (category == 'FUEL' &&
+                                            liters != null &&
+                                            liters > 0)
+                                          'liters': liters,
+                                        if (category == 'FUEL' &&
+                                            selectedFuelCode.isNotEmpty)
+                                          'fuel_type_code': selectedFuelCode,
+                                        if (category == 'FUEL' &&
+                                            unitPrice != null)
+                                          'unit_price_per_liter': unitPrice,
+                                        'is_full_tank':
+                                            category == 'FUEL' && isFullTank,
+                                        if (merchantCtrl.text.trim().isNotEmpty)
+                                          'merchant_name':
+                                              merchantCtrl.text.trim(),
+                                        if (descCtrl.text.trim().isNotEmpty)
+                                          'description': descCtrl.text.trim(),
+                                        if (uploadedUrl.isNotEmpty)
+                                          'receipt_image_url': uploadedUrl,
+                                        'billed_to': billedTo,
+                                      },
+                                      media: mediaDrafts,
+                                    );
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Tersimpan Offline — akan disinkronkan otomatis saat sinyal kembali.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+
                               try {
                                 if (isEdit) {
                                   await api.updateDriverExpense(
@@ -593,6 +771,16 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                                     expenseCategory: category,
                                     amount: amount,
                                     liters: category == 'FUEL' ? liters : 0,
+                                    fuelTypeCode: category == 'FUEL' &&
+                                            selectedFuelCode.isNotEmpty
+                                        ? selectedFuelCode
+                                        : null,
+                                    unitPricePerLiter: category == 'FUEL'
+                                        ? unitPrice
+                                        : null,
+                                    isFullTank: category == 'FUEL'
+                                        ? isFullTank
+                                        : false,
                                     merchantName: merchantCtrl.text.trim(),
                                     description: descCtrl.text.trim(),
                                     receiptImageUrl: uploadedUrl,
@@ -610,22 +798,51 @@ class _DriverExpensesScreenState extends ConsumerState<DriverExpensesScreen> {
                                   final split = safeKey.split(':');
                                   final tKind = split[0];
                                   final tId = split[1];
-                                  await api.createDriverExpense(
-                                    taskKind: tKind,
-                                    bookingId:
-                                        tKind == 'POOL_BOOKING' ? tId : null,
-                                    driverAssignmentId:
-                                        tKind == 'DRIVER_ASSIGNMENT'
-                                            ? tId
-                                            : null,
-                                    expenseCategory: category,
-                                    amount: amount,
-                                    liters: category == 'FUEL' ? liters : null,
-                                    merchantName: merchantCtrl.text.trim(),
-                                    description: descCtrl.text.trim(),
-                                    receiptImageUrl: uploadedUrl,
-                                    billedTo: billedTo,
-                                  );
+                                  if (uploadedUrl.isEmpty &&
+                                      localPreviewBytes != null) {
+                                    await queueOffline(tKind, tId);
+                                    if (ctx.mounted) {
+                                      Navigator.of(ctx).pop(true);
+                                    }
+                                    return;
+                                  }
+                                  try {
+                                    await api.createDriverExpense(
+                                      taskKind: tKind,
+                                      bookingId:
+                                          tKind == 'POOL_BOOKING' ? tId : null,
+                                      driverAssignmentId:
+                                          tKind == 'DRIVER_ASSIGNMENT'
+                                              ? tId
+                                              : null,
+                                      expenseCategory: category,
+                                      amount: amount,
+                                      liters:
+                                          category == 'FUEL' ? liters : null,
+                                      fuelTypeCode: category == 'FUEL' &&
+                                              selectedFuelCode.isNotEmpty
+                                          ? selectedFuelCode
+                                          : null,
+                                      unitPricePerLiter: category == 'FUEL'
+                                          ? unitPrice
+                                          : null,
+                                      isFullTank:
+                                          category == 'FUEL' && isFullTank,
+                                      merchantName: merchantCtrl.text.trim(),
+                                      description: descCtrl.text.trim(),
+                                      receiptImageUrl: uploadedUrl,
+                                      billedTo: billedTo,
+                                    );
+                                  } on ApiException catch (netErr) {
+                                    if (netErr.isNetworkError) {
+                                      await queueOffline(tKind, tId);
+                                      if (ctx.mounted) {
+                                        Navigator.of(ctx).pop(true);
+                                      }
+                                      return;
+                                    }
+                                    rethrow;
+                                  }
                                 }
                                 if (ctx.mounted) Navigator.of(ctx).pop(true);
                               } on ApiException catch (e) {
