@@ -507,6 +507,26 @@ SET is_available = TRUE
 	return err
 }
 
+// SetDriverUnavailable marks an existing emp_driver profile unavailable when the user no longer holds an active DRIVER scope.
+func (r *Repository) SetDriverUnavailable(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+UPDATE emp_driver
+SET is_available = FALSE
+WHERE tenant_id = $1 AND user_id = $2
+`, tenantID, userID)
+	return err
+}
+
+// UpdateUserPrimaryRole synchronizes emp_user.role with the highest-precedence active built-in scope role.
+func (r *Repository) UpdateUserPrimaryRole(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, roleCode string) error {
+	_, err := tx.Exec(ctx, `
+UPDATE emp_user
+SET role = $3::user_role, updated_at = NOW()
+WHERE tenant_id = $1 AND id = $2
+`, tenantID, userID, strings.ToUpper(strings.TrimSpace(roleCode)))
+	return err
+}
+
 func scanScope(row pgx.Row) (*UserScope, error) {
 	var (
 		s         UserScope
@@ -587,7 +607,7 @@ ORDER BY s.created_at DESC
 func (r *Repository) GetScopeByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, forUpdate bool) (*UserScope, error) {
 	lock := ""
 	if forUpdate {
-		lock = " FOR UPDATE"
+		lock = " FOR UPDATE OF s"
 	}
 	q := fmt.Sprintf(`
 SELECT %s

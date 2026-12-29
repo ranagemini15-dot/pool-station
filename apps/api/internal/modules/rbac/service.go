@@ -734,10 +734,8 @@ func (s *Service) CreateScope(ctx context.Context, req CreateUserScopeRequest) (
 		if err != nil {
 			return mapPgConstraintError(err)
 		}
-		if strings.EqualFold(req.RoleCode, "DRIVER") && isActive {
-			if err := s.repo.EnsureDriverProfile(ctx, tx, meta.TenantID, req.UserID); err != nil {
-				return err
-			}
+		if err := s.syncUserPrimaryRoleAndDriverProfile(ctx, tx, meta.TenantID, req.UserID); err != nil {
+			return err
 		}
 		_ = s.repo.BumpPermVersion(ctx, tx, meta.TenantID, req.UserID)
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "USER_SCOPE_CREATED", "sys_user_scopes", sc.ID.String(), nil, sc, "")); err != nil {
@@ -853,10 +851,8 @@ func (s *Service) UpdateScope(ctx context.Context, id uuid.UUID, req UpdateUserS
 		if err != nil {
 			return mapPgConstraintError(err)
 		}
-		if strings.EqualFold(after.RoleCode, "DRIVER") && after.IsActive {
-			if err := s.repo.EnsureDriverProfile(ctx, tx, meta.TenantID, after.UserID); err != nil {
-				return err
-			}
+		if err := s.syncUserPrimaryRoleAndDriverProfile(ctx, tx, meta.TenantID, after.UserID); err != nil {
+			return err
 		}
 		_ = s.repo.BumpPermVersion(ctx, tx, meta.TenantID, after.UserID)
 		if err := aud.WriteLog(ctx, tx, aud.NewEntryFromContext(ctx, "rbac", "USER_SCOPE_UPDATED", "sys_user_scopes", id.String(), before, after, "")); err != nil {
@@ -882,6 +878,9 @@ func (s *Service) DeleteScope(ctx context.Context, id uuid.UUID) error {
 			return pkg.NewAppError(http.StatusNotFound, "SCOPE_NOT_FOUND", "Data scope pengguna tidak ditemukan")
 		}
 		if err := s.repo.DeleteScope(ctx, tx, meta.TenantID, id); err != nil {
+			return err
+		}
+		if err := s.syncUserPrimaryRoleAndDriverProfile(ctx, tx, meta.TenantID, before.UserID); err != nil {
 			return err
 		}
 		_ = s.repo.BumpPermVersion(ctx, tx, meta.TenantID, before.UserID)
@@ -1193,6 +1192,60 @@ func rolePrecedence(role string) int {
 	default:
 		return 5
 	}
+}
+
+func isBuiltInUserRole(role string) bool {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case "SUPER_ADMIN", "ADMIN_GA", "APPROVER", "SECURITY", "DRIVER", "USER":
+		return true
+	default:
+		return false
+	}
+}
+
+func selectBuiltInPrimaryRole(scopes []UserScope) string {
+	bestRole := "USER"
+	bestRank := rolePrecedence("USER")
+	for _, sc := range scopes {
+		if !sc.IsActive {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(sc.RoleCode))
+		if !isBuiltInUserRole(code) {
+			continue
+		}
+		rank := rolePrecedence(code)
+		if rank < bestRank {
+			bestRank = rank
+			bestRole = code
+		}
+	}
+	return bestRole
+}
+
+func hasActiveDriverScope(scopes []UserScope) bool {
+	for _, sc := range scopes {
+		if sc.IsActive && strings.EqualFold(strings.TrimSpace(sc.RoleCode), "DRIVER") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) syncUserPrimaryRoleAndDriverProfile(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	activeOnly := true
+	activeScopes, err := s.repo.ListScopes(ctx, tx, tenantID, UserScopeFilter{UserID: &userID, IsActive: &activeOnly})
+	if err != nil {
+		return err
+	}
+	primaryRole := selectBuiltInPrimaryRole(activeScopes)
+	if err := s.repo.UpdateUserPrimaryRole(ctx, tx, tenantID, userID, primaryRole); err != nil {
+		return err
+	}
+	if hasActiveDriverScope(activeScopes) {
+		return s.repo.EnsureDriverProfile(ctx, tx, tenantID, userID)
+	}
+	return s.repo.SetDriverUnavailable(ctx, tx, tenantID, userID)
 }
 
 func collectRoles(primary string, scopes []UserScope) []string {
