@@ -15,6 +15,12 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
+export interface EmployeeSearchComboboxSelfOption {
+  id: string;
+  label: string;
+  sublabel?: string;
+}
+
 export interface EmployeeSearchComboboxProps {
   employees: Employee[];
   value: string;
@@ -22,6 +28,7 @@ export interface EmployeeSearchComboboxProps {
   disabled?: boolean;
   placeholder?: string;
   excludeIds?: string[];
+  selfOption?: EmployeeSearchComboboxSelfOption;
   assignedRolesByUserId?: Map<string, string[]>;
   id?: string;
 }
@@ -35,6 +42,7 @@ export function EmployeeSearchCombobox({
   disabled = false,
   placeholder = "Cari dan pilih karyawan (emp_mstr)...",
   excludeIds,
+  selfOption,
   assignedRolesByUserId,
   id,
 }: EmployeeSearchComboboxProps) {
@@ -53,24 +61,48 @@ export function EmployeeSearchCombobox({
     [employees, value]
   );
 
+  const isSelfSelected = Boolean(
+    selfOption && value === selfOption.id && !selected
+  );
+
   const eligible = React.useMemo(
     () => employees.filter((e) => !excludedSet.has(e.id) || e.id === value),
     [employees, excludedSet, value]
   );
 
+  const queryTokens = React.useMemo(
+    () =>
+      query
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean),
+    [query]
+  );
+
+  const showSelfOption = React.useMemo(() => {
+    if (!selfOption) return false;
+    if (queryTokens.length === 0) return true;
+    const hay = `${selfOption.label} ${selfOption.sublabel ?? ""}`.toLowerCase();
+    return queryTokens.every((t) => hay.includes(t));
+  }, [selfOption, queryTokens]);
+
   const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return eligible;
+    if (queryTokens.length === 0) return eligible;
     return eligible.filter((e) => {
-      return (
-        e.full_name.toLowerCase().includes(q) ||
-        e.employee_id.toLowerCase().includes(q) ||
-        (e.email?.toLowerCase().includes(q) ?? false) ||
-        (e.department?.toLowerCase().includes(q) ?? false) ||
-        (e.job_title?.toLowerCase().includes(q) ?? false)
-      );
+      const hay = [
+        e.full_name,
+        e.employee_id,
+        e.email ?? "",
+        e.department ?? "",
+        e.job_title ?? "",
+        e.role ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return queryTokens.every((t) => hay.includes(t));
     });
-  }, [eligible, query]);
+  }, [eligible, queryTokens]);
 
   const visibleItems = React.useMemo(
     () => filtered.slice(0, MAX_RENDERED_ITEMS),
@@ -135,6 +167,22 @@ export function EmployeeSearchCombobox({
               </p>
             </div>
           </div>
+        ) : isSelfSelected && selfOption ? (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-primary">
+              {getInitials(selfOption.label.replace(/^Diri Sendiri\s*[—-]\s*/i, ""))}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-foreground">
+                {selfOption.label}
+              </p>
+              {selfOption.sublabel && (
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {selfOption.sublabel}
+                </p>
+              )}
+            </div>
+          </div>
         ) : (
           <span className="text-muted-foreground">{placeholder}</span>
         )}
@@ -178,7 +226,46 @@ export function EmployeeSearchCombobox({
           </div>
 
           <div className="max-h-64 overflow-y-auto p-1">
-            {visibleItems.length === 0 ? (
+            {showSelfOption && selfOption && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(selfOption.id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "mb-0.5 flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors",
+                  value === selfOption.id
+                    ? "border-primary/20 bg-accent text-foreground"
+                    : "hover:bg-muted"
+                )}
+              >
+                <span
+                  className={cn(
+                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold",
+                    value === selfOption.id
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-foreground"
+                  )}
+                >
+                  {getInitials(selfOption.label.replace(/^Diri Sendiri\s*[—-]\s*/i, ""))}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold text-foreground">
+                    {selfOption.label}
+                  </p>
+                  {selfOption.sublabel && (
+                    <p className="truncate font-mono text-[10px] text-muted-foreground">
+                      {selfOption.sublabel}
+                    </p>
+                  )}
+                </div>
+                {value === selfOption.id && (
+                  <Check className="h-4 w-4 shrink-0 text-primary" />
+                )}
+              </button>
+            )}
+            {visibleItems.length === 0 && !(showSelfOption && selfOption) ? (
               <p className="px-3 py-6 text-center text-xs text-muted-foreground">
                 Tidak ada karyawan yang cocok dengan kata kunci &ldquo;{query}&rdquo;.
               </p>

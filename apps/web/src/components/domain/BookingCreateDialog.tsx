@@ -5,8 +5,8 @@ import { AlertCircle, ShieldAlert, UserCheck } from "lucide-react";
 import {
   ApiClientError,
   createBooking,
+  getAllEmployees,
   getAvailableDrivers,
-  getEmployees,
   getPools,
   getVehicles,
   upsertCustomFieldValues,
@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { EmployeeSearchCombobox } from "@/components/ui/EmployeeSearchCombobox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -126,16 +127,14 @@ export function BookingCreateDialog({
 
     setLoadingRefs(true);
     const empPromise = isGA
-      ? getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
-          items: [] as Employee[],
-        }))
-      : Promise.resolve({ items: [] as Employee[] });
+      ? getAllEmployees({ status: "ACTIVE" }).catch(() => [] as Employee[])
+      : Promise.resolve([] as Employee[]);
 
     Promise.all([getVehicles({ limit: 100 }), getPools(), empPromise])
-      .then(([vehRes, poolList, empRes]) => {
+      .then(([vehRes, poolList, empList]) => {
         setVehicles(vehRes.items);
         setPools(poolList);
-        setEmployees(empRes.items);
+        setEmployees(empList);
         const preferred =
           defaultVehicleId ||
           vehRes.items.find(
@@ -369,23 +368,20 @@ export function BookingCreateDialog({
                   Atas Nama Karyawan / Direktur (Mode On-Behalf)
                 </Label>
               </div>
-              <Select
+              <EmployeeSearchCombobox
                 id="bkg-requester"
+                employees={employees}
                 value={requesterId}
-                onChange={(e) => setRequesterId(e.target.value)}
+                onChange={setRequesterId}
                 disabled={loadingRefs}
-              >
-                <option value={persona.id}>
-                  Diri Sendiri — {persona.name} ({persona.role})
-                </option>
-                {employees
-                  .filter((emp) => emp.id !== persona.id)
-                  .map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.full_name} ({emp.employee_id} · {emp.job_title || emp.role})
-                    </option>
-                  ))}
-              </Select>
+                excludeIds={[persona.id]}
+                selfOption={{
+                  id: persona.id,
+                  label: `Diri Sendiri — ${persona.name}`,
+                  sublabel: persona.role,
+                }}
+                placeholder="Cari nama, NIK, departemen, atau jabatan..."
+              />
               {isOnBehalf ? (
                 <p className="text-xs text-muted-foreground">
                   Booking tercatat atas nama{" "}

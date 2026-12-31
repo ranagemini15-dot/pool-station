@@ -27,10 +27,10 @@ import {
   ApiClientError,
   approveBooking,
   cancelBooking,
+  getAllEmployees,
   getBookingPII,
   getBookings,
   getDriverSchedules,
-  getEmployees,
   getPools,
   getTenantPolicies,
   getVehicles,
@@ -339,7 +339,7 @@ function BoardContent() {
           items: [] as Booking[],
         })),
         getWorkOrders({ limit: 100 }),
-        getEmployees({ limit: 100 }).catch(() => ({ items: [] as Employee[] })),
+        getAllEmployees().catch(() => [] as Employee[]),
         getDriverSchedules({ limit: 100 }).catch(() => ({ items: [] })),
         getTenantPolicies().catch(() => null),
       ]);
@@ -360,7 +360,7 @@ function BoardContent() {
       setPools(poolList);
       setBookings(Array.from(mergedMap.values()));
       setWorkOrders(woRes.items);
-      setEmployees(empRes.items);
+      setEmployees(empRes);
       setDriverNameMap(drvMap);
       if (policy?.default_buffer_minutes != null) {
         setBufferMinutes(policy.default_buffer_minutes);

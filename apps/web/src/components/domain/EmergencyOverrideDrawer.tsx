@@ -13,11 +13,11 @@ import {
 import {
   ApiClientError,
   createEmergencyBooking,
+  getAllEmployees,
   getBookings,
   getDriverAssignments,
   getDriverSchedules,
   getDrivers,
-  getEmployees,
   getVehicles,
 } from "@/lib/api";
 import type {
@@ -38,6 +38,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { DateTimeRangePicker } from "@/components/ui/DateTimeRangePicker";
 import { DrawerModal } from "@/components/ui/DrawerModal";
+import { EmployeeSearchCombobox } from "@/components/ui/EmployeeSearchCombobox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -122,15 +123,15 @@ export function EmergencyOverrideDrawer({
     setLoadingRefs(true);
     Promise.all([
       getVehicles({ limit: 100 }),
-      getEmployees({ status: "ACTIVE", limit: 100 }),
+      getAllEmployees({ status: "ACTIVE" }),
       getDrivers(),
       getDriverSchedules({ limit: 200 }).catch(() => ({
         items: [] as DriverScheduleView[],
       })),
     ])
-      .then(([vehRes, empRes, drvList, schedRes]) => {
+      .then(([vehRes, empList, drvList, schedRes]) => {
         setVehicles(vehRes.items);
-        setEmployees(empRes.items);
+        setEmployees(empList);
         setDrivers(drvList);
         setSchedules(schedRes.items);
         const preferredVeh =
@@ -523,22 +524,20 @@ export function EmergencyOverrideDrawer({
           <Label htmlFor="emg-requester">
             Atas Perintah / Pejabat Pemohon
           </Label>
-          <Select
+          <EmployeeSearchCombobox
             id="emg-requester"
+            employees={employees}
             value={requesterId}
-            onChange={(e) => setRequesterId(e.target.value)}
+            onChange={setRequesterId}
             disabled={loadingRefs}
-          >
-            <option value={persona.id}>Diri Sendiri ({persona.name})</option>
-            {employees
-              .filter((e) => e.id !== persona.id)
-              .map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.full_name} — {e.department || e.job_title || e.role} (
-                  {e.employee_id})
-                </option>
-              ))}
-          </Select>
+            excludeIds={[persona.id]}
+            selfOption={{
+              id: persona.id,
+              label: `Diri Sendiri — ${persona.name}`,
+              sublabel: persona.role,
+            }}
+            placeholder="Cari nama pejabat / pemohon..."
+          />
         </div>
 
         <div className="space-y-1.5">

@@ -18,10 +18,10 @@ import {
   ApiClientError,
   approveBooking,
   dispatchBooking,
+  getAllEmployees,
   getAvailableDrivers,
   getBookings,
   getDriverSchedules,
-  getEmployees,
   getVehicles,
 } from "@/lib/api";
 import type {
@@ -102,15 +102,15 @@ function ApprovalsContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [bkgRes, vehRes, empRes, schedRes] = await Promise.all([
+      const [bkgRes, vehRes, empList, schedRes] = await Promise.all([
         getBookings({ status: "PENDING_APPROVAL", limit: 100 }),
         getVehicles({ limit: 100 }),
-        getEmployees({ limit: 100 }).catch(() => ({ items: [] as Employee[] })),
+        getAllEmployees().catch(() => [] as Employee[]),
         getDriverSchedules({ limit: 100 }).catch(() => ({ items: [] as DriverScheduleView[] })),
       ]);
       setBookings(bkgRes.items);
       setVehicles(vehRes.items);
-      setEmployees(empRes.items);
+      setEmployees(empList);
       setDriverSchedules(schedRes.items);
     } catch (err) {
       setErrorMsg(

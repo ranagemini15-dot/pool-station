@@ -30,6 +30,7 @@ import {
 import {
   ApiClientError,
   createDriverAssignment,
+  getAllEmployees,
   getAvailableDrivers,
   getBookings,
   getDriverAppeals,
@@ -38,7 +39,6 @@ import {
   getDriverSchedules,
   getDrivers,
   getDriversFatigueSummary,
-  getEmployees,
   getVehicles,
   rescheduleBooking,
   rescheduleDriverAssignment,
@@ -71,6 +71,7 @@ import { DrawerModal } from "@/components/ui/DrawerModal";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { EmployeeSearchCombobox } from "@/components/ui/EmployeeSearchCombobox";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Textarea } from "@/components/ui/textarea";
 import { BookingCreateDialog } from "@/components/domain/BookingCreateDialog";
@@ -278,10 +279,8 @@ function DriverScheduleContent() {
         })),
         getBookings({ limit: 200 }).catch(() => ({ items: [] as Booking[] })),
         isDriverOnly
-          ? Promise.resolve({ items: [] as Employee[] })
-          : getEmployees({ status: "ACTIVE", limit: 100 }).catch(() => ({
-              items: [] as Employee[],
-            })),
+          ? Promise.resolve([] as Employee[])
+          : getAllEmployees({ status: "ACTIVE" }).catch(() => [] as Employee[]),
         getVehicles({ limit: 100 }).catch(() => ({ items: [] as Vehicle[] })),
         fetchAllSchedules(),
         isDriverOnly
@@ -371,7 +370,7 @@ function DriverScheduleContent() {
         setDrivers(drvList);
         setAssignments(asgRes.items);
         setBookings(bkgRes.items);
-        setEmployees(empRes.items);
+        setEmployees(empRes);
         setVehicles(vehRes.items);
         setSchedules(schedItems);
         setAppeals(appealRes.items);
@@ -1755,21 +1754,13 @@ function DriverScheduleContent() {
 
           <div className="space-y-1.5">
             <Label htmlFor="asg-requester">Pejabat / Karyawan Didampingi</Label>
-            <Select
+            <EmployeeSearchCombobox
               id="asg-requester"
+              employees={employees}
               value={asgRequesterId}
-              onChange={(e) => setAsgRequesterId(e.target.value)}
-              required
-            >
-              <option value="">-- Pilih karyawan / Direksi --</option>
-              {employees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.full_name} —{" "}
-                  {emp.department || emp.job_title || emp.role} (
-                  {emp.employee_id})
-                </option>
-              ))}
-            </Select>
+              onChange={setAsgRequesterId}
+              placeholder="Cari nama karyawan / Direksi..."
+            />
           </div>
 
           <div className="space-y-1.5">

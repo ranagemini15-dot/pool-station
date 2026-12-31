@@ -15,9 +15,9 @@ import {
 import {
   ApiClientError,
   cancelBooking,
+  getAllEmployees,
   getBookingPII,
   getBookings,
-  getEmployees,
   getVehicles,
 } from "@/lib/api";
 import type { Booking, BookingPIIRecord, Employee, Vehicle } from "@/lib/types";
@@ -61,14 +61,14 @@ function BookingsContent() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [bkgRes, vehRes, empRes] = await Promise.all([
+      const [bkgRes, vehRes, empList] = await Promise.all([
         getBookings({ status: statusFilter || undefined, limit: 100 }),
         getVehicles({ limit: 100 }),
-        getEmployees({ limit: 100 }).catch(() => ({ items: [] as Employee[] })),
+        getAllEmployees().catch(() => [] as Employee[]),
       ]);
       setBookings(bkgRes.items);
       setVehicles(vehRes.items);
-      setEmployees(empRes.items);
+      setEmployees(empList);
     } catch (err) {
       setErrorMsg(err instanceof ApiClientError ? err.message : "Gagal memuat data booking.");
     } finally {
@@ -90,17 +90,30 @@ function BookingsContent() {
   );
 
   const filteredBookings = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return bookings;
+    const tokens = search
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return bookings;
     return bookings.filter((b) => {
       const v = vehMap.get(b.vehicle_id);
       const emp = empMap.get(b.requester_id);
-      return (
-        b.booking_code.toLowerCase().includes(q) ||
-        b.destination.toLowerCase().includes(q) ||
-        (v?.plate_number.toLowerCase().includes(q) ?? false) ||
-        (emp?.full_name.toLowerCase().includes(q) ?? false)
-      );
+      const haystack = [
+        b.booking_code,
+        b.destination,
+        b.driver_mode,
+        b.trip_purpose,
+        v?.plate_number ?? "",
+        v?.brand ?? "",
+        v?.model ?? "",
+        emp?.full_name ?? "",
+        emp?.employee_id ?? "",
+        emp?.department ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((t) => haystack.includes(t));
     });
   }, [bookings, search, vehMap, empMap]);
 
