@@ -1,7 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, ShieldAlert, UserCheck } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ShieldAlert,
+  Trash2,
+  Upload,
+  UserCheck,
+} from "lucide-react";
 import {
   ApiClientError,
   createBooking,
@@ -9,6 +17,8 @@ import {
   getAvailableDrivers,
   getPools,
   getVehicles,
+  resolveMediaUrl,
+  uploadMediaFile,
   upsertCustomFieldValues,
 } from "@/lib/api";
 import type {
@@ -101,7 +111,14 @@ export function BookingCreateDialog({
   const [extLicenseExpiry, setExtLicenseExpiry] = React.useState("");
   const [extKtpUrl, setExtKtpUrl] = React.useState("");
   const [extSimUrl, setExtSimUrl] = React.useState("");
+  const [ktpPreviewUrl, setKtpPreviewUrl] = React.useState("");
+  const [simPreviewUrl, setSimPreviewUrl] = React.useState("");
+  const [uploadingKtp, setUploadingKtp] = React.useState(false);
+  const [uploadingSim, setUploadingSim] = React.useState(false);
+  const [uploadDocError, setUploadDocError] = React.useState<string | null>(null);
   const [extWaiver, setExtWaiver] = React.useState(false);
+  const ktpInputRef = React.useRef<HTMLInputElement | null>(null);
+  const simInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Initialize defaults & load reference data when dialog opens
   React.useEffect(() => {
@@ -110,6 +127,11 @@ export function BookingCreateDialog({
     setRequesterId(persona.id);
     setDirectApprove(false);
     setOverrideReason("");
+    setExtKtpUrl("");
+    setExtSimUrl("");
+    setKtpPreviewUrl("");
+    setSimPreviewUrl("");
+    setUploadDocError(null);
 
     const tomorrowStart = new Date();
     tomorrowStart.setDate(tomorrowStart.getDate() + 1);
@@ -214,6 +236,47 @@ export function BookingCreateDialog({
   const isOnBehalf = isGA && Boolean(requesterId) && requesterId !== persona.id;
   const targetEmployee = employees.find((e) => e.id === requesterId);
 
+  const handleUploadExternalDoc = async (
+    kind: "KTP" | "SIM",
+    file: File | null
+  ) => {
+    if (!file) return;
+    setUploadDocError(null);
+    if (!file.type.startsWith("image/")) {
+      setUploadDocError(`File ${kind} harus berupa gambar (JPG, PNG, atau WebP).`);
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadDocError(`Ukuran foto ${kind} maksimal 10 MB.`);
+      return;
+    }
+    if (kind === "KTP") setUploadingKtp(true);
+    else setUploadingSim(true);
+    try {
+      const uploaded = await uploadMediaFile(file, "documents");
+      const url = (uploaded.media_url || uploaded.receipt_image_url || "").trim();
+      if (!url) {
+        throw new Error("Server tidak mengembalikan URL gambar.");
+      }
+      if (kind === "KTP") {
+        setExtKtpUrl(url);
+        setKtpPreviewUrl(url);
+      } else {
+        setExtSimUrl(url);
+        setSimPreviewUrl(url);
+      }
+    } catch (err) {
+      setUploadDocError(
+        err instanceof ApiClientError
+          ? `Gagal unggah foto ${kind}: ${err.message}`
+          : `Gagal mengunggah foto ${kind} ke penyimpanan.`
+      );
+    } finally {
+      if (kind === "KTP") setUploadingKtp(false);
+      else setUploadingSim(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -254,7 +317,7 @@ export function BookingCreateDialog({
         !extWaiver
       ) {
         setErrorMsg(
-          "Untuk supir eksternal, seluruh field identitas, dokumen KTP/SIM, dan persetujuan Digital Waiver wajib dilengkapi."
+          "Untuk supir eksternal, seluruh identitas, unggahan foto KTP & SIM, serta persetujuan Digital Waiver wajib dilengkapi."
         );
         return;
       }
@@ -309,6 +372,11 @@ export function BookingCreateDialog({
       setDestination("");
       setNotes("");
       setExtWaiver(false);
+      setExtKtpUrl("");
+      setExtSimUrl("");
+      setKtpPreviewUrl("");
+      setSimPreviewUrl("");
+      setUploadDocError(null);
       setDirectApprove(false);
       setOverrideReason("");
       setCfValues({});
@@ -340,7 +408,7 @@ export function BookingCreateDialog({
           <Button
             type="submit"
             form="create-booking-form"
-            disabled={submitting || loadingRefs}
+            disabled={submitting || loadingRefs || uploadingKtp || uploadingSim}
           >
             {submitting
               ? "Menyimpan..."
@@ -663,26 +731,189 @@ export function BookingCreateDialog({
                   required
                 />
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="ext-ktp-url">URL Foto KTP (Terenkripsi)</Label>
-                <Input
-                  id="ext-ktp-url"
-                  placeholder="s3://pool-pii/encrypted/ktp.enc"
-                  value={extKtpUrl}
-                  onChange={(e) => setExtKtpUrl(e.target.value)}
-                  required
-                />
+              <div className="sm:col-span-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {/* Upload Foto KTP */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="ext-ktp-file">Foto KTP Supir *</Label>
+                  <input
+                    ref={ktpInputRef}
+                    id="ext-ktp-file"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      e.target.value = "";
+                      void handleUploadExternalDoc("KTP", f);
+                    }}
+                  />
+                  {ktpPreviewUrl ? (
+                    <div className="overflow-hidden rounded-lg border border-status-available/40 bg-card">
+                      <a
+                        href={resolveMediaUrl(ktpPreviewUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block"
+                      >
+                        <img
+                          src={resolveMediaUrl(ktpPreviewUrl)}
+                          alt="Pratinjau Foto KTP Supir Eksternal"
+                          className="h-28 w-full object-cover"
+                        />
+                      </a>
+                      <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Terunggah
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px]"
+                            disabled={uploadingKtp}
+                            onClick={() => ktpInputRef.current?.click()}
+                          >
+                            Ganti
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-1.5 text-status-overdue hover:bg-status-overdue-soft"
+                            aria-label="Hapus foto KTP"
+                            onClick={() => {
+                              setExtKtpUrl("");
+                              setKtpPreviewUrl("");
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={uploadingKtp}
+                      onClick={() => ktpInputRef.current?.click()}
+                      className="flex h-28 w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border bg-card px-3 text-center transition-colors hover:border-primary/60 hover:bg-accent/40 disabled:opacity-60"
+                    >
+                      {uploadingKtp ? (
+                        <span className="text-xs font-medium text-primary">
+                          Mengunggah ke storage...
+                        </span>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+                            <Camera className="h-4 w-4" />
+                            Pilih / Foto KTP
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            JPG/PNG/WebP · maks. 10 MB
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {/* Upload Foto SIM */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="ext-sim-file">Foto SIM Supir *</Label>
+                  <input
+                    ref={simInputRef}
+                    id="ext-sim-file"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      e.target.value = "";
+                      void handleUploadExternalDoc("SIM", f);
+                    }}
+                  />
+                  {simPreviewUrl ? (
+                    <div className="overflow-hidden rounded-lg border border-status-available/40 bg-card">
+                      <a
+                        href={resolveMediaUrl(simPreviewUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block"
+                      >
+                        <img
+                          src={resolveMediaUrl(simPreviewUrl)}
+                          alt="Pratinjau Foto SIM Supir Eksternal"
+                          className="h-28 w-full object-cover"
+                        />
+                      </a>
+                      <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-status-available-soft px-2 py-0.5 text-[10px] font-semibold text-status-available">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Terunggah
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px]"
+                            disabled={uploadingSim}
+                            onClick={() => simInputRef.current?.click()}
+                          >
+                            Ganti
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-1.5 text-status-overdue hover:bg-status-overdue-soft"
+                            aria-label="Hapus foto SIM"
+                            onClick={() => {
+                              setExtSimUrl("");
+                              setSimPreviewUrl("");
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={uploadingSim}
+                      onClick={() => simInputRef.current?.click()}
+                      className="flex h-28 w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border bg-card px-3 text-center transition-colors hover:border-primary/60 hover:bg-accent/40 disabled:opacity-60"
+                    >
+                      {uploadingSim ? (
+                        <span className="text-xs font-medium text-primary">
+                          Mengunggah ke storage...
+                        </span>
+                      ) : (
+                        <>
+                          <span className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+                            <Upload className="h-4 w-4" />
+                            Pilih / Foto SIM
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            JPG/PNG/WebP · maks. 10 MB
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="ext-sim-url">URL Foto SIM (Terenkripsi)</Label>
-                <Input
-                  id="ext-sim-url"
-                  placeholder="s3://pool-pii/encrypted/sim.enc"
-                  value={extSimUrl}
-                  onChange={(e) => setExtSimUrl(e.target.value)}
-                  required
-                />
-              </div>
+              {uploadDocError && (
+                <div className="sm:col-span-2 flex items-start gap-2 rounded-lg border border-status-overdue/30 bg-status-overdue-soft px-3 py-2 text-xs text-status-overdue">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{uploadDocError}</span>
+                </div>
+              )}
             </div>
             <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer">
               <input

@@ -21,8 +21,14 @@ import (
 
 // Service provides read-only audit log queries and audited PII access.
 type Service struct {
-	pool *pgxpool.Pool
-	repo *Repository
+	pool         *pgxpool.Pool
+	repo         *Repository
+	mediaSignKey []byte
+}
+
+// SetMediaSigningKey configures the HMAC key used to sign KTP/SIM proxy URLs on PII access.
+func (s *Service) SetMediaSigningKey(key []byte) {
+	s.mediaSignKey = key
 }
 
 // NewService creates a new aud Service.
@@ -117,6 +123,16 @@ func (s *Service) AccessBookingPII(ctx context.Context, bookingID uuid.UUID, rea
 	})
 	if err != nil {
 		return nil, err
+	}
+	if rec != nil && len(s.mediaSignKey) > 0 {
+		if rec.ExternalDriverKTPURL != nil && strings.TrimSpace(*rec.ExternalDriverKTPURL) != "" {
+			signed := pkg.SignMediaProxyURL(s.mediaSignKey, *rec.ExternalDriverKTPURL, 30*time.Minute)
+			rec.ExternalDriverKTPURL = &signed
+		}
+		if rec.ExternalDriverSIMURL != nil && strings.TrimSpace(*rec.ExternalDriverSIMURL) != "" {
+			signed := pkg.SignMediaProxyURL(s.mediaSignKey, *rec.ExternalDriverSIMURL, 30*time.Minute)
+			rec.ExternalDriverSIMURL = &signed
+		}
 	}
 	return rec, nil
 }

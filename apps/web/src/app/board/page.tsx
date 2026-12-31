@@ -36,6 +36,7 @@ import {
   getVehicles,
   getWorkOrders,
   rescheduleBooking,
+  resolveMediaUrl,
 } from "@/lib/api";
 import type {
   Booking,
@@ -2102,24 +2103,57 @@ function BoardContent() {
                 </div>
                 {piiError && <p className="text-status-overdue">{piiError}</p>}
                 {piiData && (
-                  <div className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-[11px]">
-                    <p>
-                      <strong>{piiData.external_driver_name}</strong> (
-                      {piiData.external_driver_relation}) ·{" "}
-                      <span className="tabular-nums">
-                        {piiData.external_driver_phone}
-                      </span>
-                    </p>
-                    <p className="font-mono">
-                      SIM: {piiData.external_driver_license_no} (exp:{" "}
-                      {piiData.external_driver_license_expiry || "-"})
-                    </p>
-                    <p className="truncate font-mono text-muted-foreground">
-                      KTP: {piiData.external_driver_ktp_url}
-                    </p>
-                    <p className="truncate font-mono text-muted-foreground">
-                      SIM URL: {piiData.external_driver_sim_url}
-                    </p>
+                  <div className="space-y-2.5 rounded-lg border border-border bg-card p-3 text-[11px]">
+                    <div className="space-y-0.5">
+                      <p>
+                        <strong>{piiData.external_driver_name}</strong> (
+                        {piiData.external_driver_relation}) ·{" "}
+                        <span className="tabular-nums">
+                          {piiData.external_driver_phone}
+                        </span>
+                      </p>
+                      <p className="font-mono">
+                        SIM: {piiData.external_driver_license_no} (exp:{" "}
+                        {piiData.external_driver_license_expiry || "-"})
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([
+                        { label: "Foto KTP", url: piiData.external_driver_ktp_url },
+                        { label: "Foto SIM", url: piiData.external_driver_sim_url },
+                      ] as const).map((doc) => {
+                        const raw = (doc.url || "").trim();
+                        const canPreview =
+                          raw.startsWith("/") ||
+                          /^https?:\/\//i.test(raw);
+                        return (
+                          <div key={doc.label} className="space-y-1">
+                            <p className="font-semibold text-foreground">{doc.label}</p>
+                            {canPreview ? (
+                              <a
+                                href={resolveMediaUrl(raw)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="group block overflow-hidden rounded-lg border border-border bg-muted/40"
+                              >
+                                <img
+                                  src={resolveMediaUrl(raw)}
+                                  alt={doc.label}
+                                  className="h-24 w-full object-cover transition-transform group-hover:scale-105"
+                                />
+                                <span className="block border-t border-border bg-card px-2 py-1 text-center text-[10px] font-medium text-primary">
+                                  Klik untuk perbesar
+                                </span>
+                              </a>
+                            ) : (
+                              <p className="break-all rounded border border-border bg-muted/40 p-2 font-mono text-[10px] text-muted-foreground">
+                                {raw || "-"}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

@@ -483,8 +483,8 @@ func (s *Service) CreateBooking(ctx context.Context, req CreateBookingRequest) (
 			ExternalDriverPhone:         trimPtr(req.ExternalDriverPhone),
 			ExternalDriverLicenseNo:     trimPtr(req.ExternalDriverLicenseNo),
 			ExternalDriverLicenseExpiry: trimPtr(req.ExternalDriverLicenseExpiry),
-			ExternalDriverKTPURL:        trimPtr(req.ExternalDriverKTPURL),
-			ExternalDriverSIMURL:        trimPtr(req.ExternalDriverSIMURL),
+			ExternalDriverKTPURL:        stripMediaSigPtr(trimPtr(req.ExternalDriverKTPURL)),
+			ExternalDriverSIMURL:        stripMediaSigPtr(trimPtr(req.ExternalDriverSIMURL)),
 			PIIExpiresAt:                piiExpiresAt,
 			WaiverAcceptedAt:            waiverAcceptedAt,
 			Status:                      status,
@@ -2079,6 +2079,17 @@ func trimPtr(s *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+func stripMediaSigPtr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	clean := strings.TrimSpace(pkg.StripMediaSignature(*s))
+	if clean == "" {
+		return nil
+	}
+	return &clean
 }
 
 func trimValPtr(s string) *string {

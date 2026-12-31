@@ -153,7 +153,8 @@ func main() {
 	opsService := ops.NewService(pool, ops.NewRepository())
 	opsHandler := ops.NewHandler(opsService)
 	geoHandler := geo.NewHandler(geo.NewService(pool, geo.NewRepository()))
-	audHandler := aud.NewHandler(aud.NewService(pool, aud.NewRepository()))
+	audService := aud.NewService(pool, aud.NewRepository())
+	audHandler := aud.NewHandler(audService)
 	rbacHandler := rbac.NewHandler(rbac.NewService(pool, rbac.NewRepository(), cfg.JWTSecret))
 	dynHandler := dynmaster.NewHandler(dynmaster.NewService(pool, dynmaster.NewRepository()))
 
@@ -165,6 +166,7 @@ func main() {
 	mediaSignKey := pkg.DeriveMediaSigningKey(cfg.JWTSecret, cfg.IntegrationEncKey)
 	fleetioService.SetMediaSigningKey(mediaSignKey)
 	opsService.SetMediaSigningKey(mediaSignKey)
+	audService.SetMediaSigningKey(mediaSignKey)
 	sopHandler.SetMediaAuth(cfg.JWTSecret, mediaSignKey)
 
 	realtimeHub := pkg.NewRealtimeHub()
